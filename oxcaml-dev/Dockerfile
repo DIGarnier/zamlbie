@@ -1,7 +1,7 @@
 # An OxCaml development environment: the compiler, its tools, common libraries and a
 # project ready to be worked on in /workarea. See README.md.
 
-FROM ubuntu:24.04 AS builder
+FROM ubuntu:24.04 AS compiler
 
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \
@@ -23,8 +23,11 @@ RUN opam init --bare --disable-sandboxing --no-setup && \
       --repos "ox=git+https://github.com/oxcaml/opam-repository.git#${OXCAML_REPO_REV},default" && \
     opam clean
 
-# The tools. This version of ocaml-lsp-server doesn't build with a newer odoc-parser.
-RUN opam install dune merlin ocaml-lsp-server ocamlformat utop "odoc-parser<3.3" && \
+FROM compiler AS builder
+
+# The tools. This version of ocaml-lsp-server doesn't build with a newer odoc-parser,
+# and opam finds no solution if given a range of versions.
+RUN opam install dune merlin ocaml-lsp-server ocamlformat utop odoc-parser.3.2.2 && \
     opam clean
 
 # Common libraries, and from atdgen on what else zamlbie needs.
