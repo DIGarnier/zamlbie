@@ -1,0 +1,56 @@
+# An OxCaml development environment: the compiler, its tools, common libraries and a
+# project ready to be worked on in /workarea. See README.md.
+
+FROM ubuntu:24.04 AS builder
+
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends \
+      autoconf build-essential bzip2 ca-certificates curl git libgmp-dev m4 patch \
+      pkg-config python3 rsync unzip
+
+COPY --from=ocaml/opam:debian-12-opam /usr/bin/opam-2.6 /opt/oxcaml/bin/opam
+
+ENV PATH=/opt/oxcaml/bin:$PATH OPAMROOT=/opt/oxcaml/opam OPAMROOTISOK=1 OPAMYES=1
+
+# Commit of the OxCaml package repository, which decides the versions of the compiler
+# and of the libraries patched for it. Bump it deliberately.
+ARG OXCAML_REPO_REV=5ff118a6d20fc726ca45ec51f8b2d72428c096dd
+ARG OXCAML_VERSION=5.4.0+ox
+
+# The slow layer: about 20 minutes.
+RUN opam init --bare --disable-sandboxing --no-setup && \
+    opam switch create ox $OXCAML_VERSION \
+      --repos "ox=git+https://github.com/oxcaml/opam-repository.git#${OXCAML_REPO_REV},default" && \
+    opam clean
+
+# Tools, then libraries. The last two lines are what zamlbie needs.
+RUN opam install \
+      dune merlin ocaml-lsp-server ocamlformat utop \
+      core ppx_jane parallel eio_main cmdliner yojson \
+      angstrom atdgen atdgen-runtime base64 bigstringaf ca-certs cohttp-eio cstruct digestif \
+      domain-name faraday gluten-eio http httpun-types mtime notty-community tls-eio uri x509 && \
+    opam clean -a
+
+COPY slim.py /tmp/
+RUN python3 /tmp/slim.py /opt/oxcaml/opam
+
+COPY install.sh /opt/oxcaml/
+COPY template /opt/oxcaml/template
+
+FROM ubuntu:24.04
+
+# What opam needs to install more packages, and git for everyday work.
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends \
+      autoconf build-essential bzip2 ca-certificates curl git less libgmp-dev m4 patch \
+      pkg-config rsync unzip && \
+    rm -rf /var/lib/apt/lists/*
+
+# All of OxCaml is in this one layer, so that it can be downloaded without the rest of
+# the image: see claude-setup.sh.
+COPY --from=builder /opt/oxcaml /opt/oxcaml
+
+RUN /opt/oxcaml/install.sh && cd /workarea && dune build @default @runtest
+
+WORKDIR /workarea
+CMD ["bash"]

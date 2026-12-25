@@ -1,1 +1,4 @@
 (vendored_dirs vendor)
+
+; Another project, with its own Docker image
+(data_only_dirs oxcaml-dev)

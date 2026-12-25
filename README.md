@@ -177,7 +177,12 @@ You can customize various aspects of the game when creating a new session:
 
 ### Building and Running with Docker
 
-Build the Docker image:
+Run the published server image:
+```bash
+docker run -p 7777:7777 digarnier/zamlbie-server
+```
+
+Or build it yourself:
 ```bash
 docker build -t zamlbie-server .
 ```

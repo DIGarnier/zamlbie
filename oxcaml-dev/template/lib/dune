@@ -1,0 +1,3 @@
+(library
+ (name workarea)
+ (libraries stdlib_upstream_compatible))

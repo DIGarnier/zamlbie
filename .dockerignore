@@ -33,6 +33,9 @@ LICENSE
 # Test files
 test/
 
+# Another image
+oxcaml-dev/
+
 # OCaml build files
 setup.data
 setup.log
