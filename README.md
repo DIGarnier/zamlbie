@@ -11,7 +11,7 @@ Zamlbie is a networked multiplayer TUI (Text-based User Interface) zombie infect
 - **Multi-level Environment**: Navigate through multiple floors with various obstacles and strategies
 - **Customizable Settings**: Configure game parameters like map size, view distances, and time limits
 - **Scalable Architecture**: Designed to host hundreds of players simultaneously
-- **Terminal-based Interface**: Clean, efficient TUI designed for accessibility and performance
+- **2.5D in the terminal**: Lit rooms, brick walls and see-through windows, drawn with half blocks. Needs a terminal with 24-bit colours; 80×24 shows everything with the default settings
 
 ## Technical Stack
 - **Language**: [OxCaml](https://oxcaml.org) 5.4 (Jane Street's OCaml branch; multicore, effects-based concurrency)
@@ -19,6 +19,16 @@ Zamlbie is a networked multiplayer TUI (Text-based User Interface) zombie infect
 - **API**: REST + WebSockets ([httpun](https://github.com/anmonteiro/httpun) / [httpun-ws](vendor/httpun_ws/README.md) on the server, [cohttp-eio](https://github.com/mirage/ocaml-cohttp) + httpun-ws with [ocaml-tls](https://github.com/mirleft/ocaml-tls) on the client)
 - **Messages**: JSON defined with ATD for the REST API, a small [binary protocol](#websocket-protocol) during games
 - **Architecture**: Client-Server model
+
+## Client Rendering
+
+The client draws what the server sends, no more and no less:
+
+- `Scene` holds what there is around the player. It is made from one update, and is the
+  place to add more later, such as cells that were seen before.
+- `Picture` turns a scene into pixels, two per terminal cell. A wall is drawn low when the
+  player sees what is behind it, so nothing that was sent is ever hidden.
+  `test/test_picture.ml` checks that, whatever the tiles.
 
 ## Server Architecture
 

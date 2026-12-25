@@ -34,11 +34,12 @@ let attack (type p) (phase : p Protocol.phase) message =
      | Update view ->
        (* What the client does with it. *)
        let cells = ref 0 in
-       View.iter view ~f:(fun ~x ~y tile ->
-         ignore (World.tile_cell (Theme.of_floor (View.floor view)) tile : Notty.attr * Uchar.t);
+       View.iter view ~f:(fun ~x ~y _ ->
          if abs x > 128 || abs y > 128 then fail "impossible position" message;
          incr cells);
-       if String.length message <> 2 + (3 * !cells) then fail "cells were lost" message
+       if String.length message <> 2 + (3 * !cells) then fail "cells were lost" message;
+       if int 100 = 0
+       then ignore (Picture.draw (Scene.of_view view) ~width:80 ~height:46 : Picture.t)
      | Joined _ | Rejected _ | Game_over _ -> ())
 ;;
 

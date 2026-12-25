@@ -2,49 +2,17 @@ open Notty
 open Eio.Std
 
 open struct
-  let create_animated_fog x y center_x center_y =
-    let time = Unix.time () in
-    let noise_x = float_of_int (x + center_x) in
-    let noise_y = float_of_int (y + center_y) in
-    let noise_value =
-      (sin ((time *. 0.5) +. (noise_x *. 0.1) +. (noise_y *. 0.1)) *. 0.1)
-      +. (sin ((time *. 0.3) +. (noise_x *. 0.05)) *. 0.05)
-      +. (cos ((time *. 0.7) +. (noise_y *. 0.08)) *. 0.03)
-    in
-    let fog_alpha = 0.8 +. noise_value in
-    World.fog_cell Theme.default ~alpha:(Base.Float.clamp_exn fog_alpha ~min:0.6 ~max:1.0)
-  ;;
-
   let render ?(status = "") terminal view =
-    let window_width = (2 * View.max_offset) + 1 in
-    let window_height = window_width in
-    let center_x, center_y = (window_width / 2, window_height / 2) in
-    let theme = Theme.of_floor (View.floor view) in
-    let tiles = Array.make_matrix window_width window_height None in
-    View.iter view ~f:(fun ~x ~y tile ->
-      let x = x + center_x
-      and y = y + center_y in
-      if x >= 0 && x < window_width && y >= 0 && y < window_height
-      then tiles.(x).(y) <- Some tile);
-    let cell x y =
-      match tiles.(x).(y) with
-      | Some tile -> World.tile_cell theme tile
-      | None -> create_animated_fog (x - center_x) (y - center_y) center_x center_y
+    let columns, rows = Notty_eio.Term.size terminal in
+    let scene = Scene.of_view view in
+    (* The last line is for the status. *)
+    let picture = Picture.draw scene ~width:columns ~height:(2 * (rows - 1)) in
+    let status =
+      if Picture.shows picture scene
+      then status
+      else "Make the terminal larger to see everything. " ^ status
     in
-    (* Neighbours that look the same share one escape sequence. *)
-    let rec row y x acc =
-      if x = window_width
-      then I.hcat (List.rev acc)
-      else (
-        let ((attr, char) as first) = cell x y in
-        let rec until x' =
-          if x' < window_width && cell x' y = first then until (x' + 1) else x'
-        in
-        let next = until (x + 1) in
-        row y next (I.uchar attr char ((next - x) * 2) 1 :: acc))
-    in
-    let image = I.vcat (List.init window_height (fun y -> row y 0 [])) in
-    Notty_eio.Term.image terminal I.(image <-> string A.empty status)
+    Notty_eio.Term.image terminal I.(Picture.to_image picture <-> string A.empty status)
   ;;
 end
 

@@ -1,0 +1,316 @@
+(** Draws a scene in 2.5D: seen from above and a little from the front, so that walls
+    have a height. A terminal cell shows two pixels, one above the other. *)
+
+open struct
+  (* The ground of a cell, in pixels. *)
+  let cell_width = 6
+  let cell_height = 4
+
+  (* As high as a cell is deep: what a wall hides is exactly the cell behind it. *)
+  let wall_height = cell_height
+
+  (* The height of a wall that would otherwise hide something the player sees. *)
+  let low_wall_height = 1
+
+  (* Colours are computed as floats, from 0 to 255 when they can be shown. *)
+  type light =
+    { r : float;
+      g : float;
+      b : float
+    }
+
+  let light ({ r; g; b } : Theme.color) = { r = float r; g = float g; b = float b }
+  let rgb r g b = light { r; g; b }
+  let scale k { r; g; b } = { r = r *. k; g = g *. k; b = b *. k }
+
+  let mix a b ~amount =
+    let channel a b = a +. ((b -. a) *. amount) in
+    { r = channel a.r b.r; g = channel a.g b.g; b = channel a.b b.b }
+  ;;
+
+  let unseen = rgb 6 7 11
+  let black = rgb 0 0 0
+  let glass = rgb 120 190 230
+  let glass_frame = rgb 206 226 238
+  let gold = rgb 250 206 70
+
+  (* One letter per pixel. A dot is transparent, ['t'] is the shirt. *)
+  let human = [ ".hh."; ".ss."; "tttt"; "sTTs"; ".bb."; ".bb." ]
+  let zombie = [ ".dd."; ".gy."; "gttg"; "gTTg"; ".kk."; ".k.k" ]
+  let stairs_up = [ "..uu.."; ".uuuu."; "uu..uu"; "u....u" ]
+  let stairs_down = [ "v....v"; "vv..vv"; ".vvvv."; "..vv.." ]
+
+  let ink ~shirt = function
+    | 't' -> Some shirt
+    | 'T' -> Some (scale 0.8 shirt)
+    | 'h' -> Some (rgb 70 44 30)
+    | 's' -> Some (rgb 238 190 150)
+    | 'b' -> Some (rgb 48 62 110)
+    | 'd' -> Some (rgb 44 74 38)
+    | 'g' -> Some (rgb 126 200 84)
+    | 'y' -> Some (rgb 255 226 90)
+    | 'k' -> Some (rgb 70 66 50)
+    | 'u' -> Some (rgb 120 224 234)
+    | 'v' -> Some (rgb 226 130 234)
+    | _ -> None
+  ;;
+
+  let is_solid = function
+    | Some (Scene.Wall | Glass) -> true
+    | Some (Floor | Stairs_up | Stairs_down) | None -> false
+  ;;
+
+  let is_open = function
+    | Some (Scene.Floor | Stairs_up | Stairs_down) -> true
+    | Some (Wall | Glass) | None -> false
+  ;;
+
+  let every_cell f =
+    for y = -Scene.reach to Scene.reach do
+      for x = -Scene.reach to Scene.reach do
+        f ~x ~y
+      done
+    done
+  ;;
+end
+
+include (struct
+  type t =
+    { width : int;
+      height : int;
+      (* Row by row. *)
+      pixels : light array;
+      (* Where the player's cell starts. *)
+      left : int;
+      top : int
+    }
+
+  let create ~width ~height =
+    { width;
+      height;
+      pixels = Array.make (width * height) unseen;
+      left = (width - cell_width) / 2;
+      top = (height - cell_height + wall_height) / 2
+    }
+  ;;
+
+  (* Pixels are placed from the corner of a cell, and can be outside of it. *)
+  let paint ?(opacity = 1.) t ~x ~y ~dx ~dy color =
+    let px = t.left + (x * cell_width) + dx
+    and py = t.top + (y * cell_height) + dy in
+    if px >= 0 && px < t.width && py >= 0 && py < t.height
+    then (
+      let i = (py * t.width) + px in
+      t.pixels.(i) <- mix t.pixels.(i) color ~amount:opacity)
+  ;;
+
+  let paint_pattern t ~x ~y ~dx ~dy ~shirt ~brightness pattern =
+    List.iteri
+      (fun row line ->
+        String.iteri
+          (fun column letter ->
+            match ink ~shirt letter with
+            | None -> ()
+            | Some color ->
+              paint t ~x ~y ~dx:(dx + column) ~dy:(dy + row) (scale brightness color))
+          line)
+      pattern
+  ;;
+
+  (* The player carries a lamp, and zombies glow. *)
+  let lighting scene =
+    let zombies = ref [] in
+    every_cell (fun ~x ~y ->
+      match Scene.character scene ~x ~y with
+      | Some Zombie -> zombies := (float x, float y) :: !zombies
+      | Some Human | None -> ());
+    let brightness x y =
+      Float.max 0.2 (1.12 /. (1. +. Float.pow (Float.hypot x y /. 6.2) 2.2))
+    in
+    let shine ~x ~y ~dx ~dy { r; g; b } =
+      let x = float x +. ((float dx +. 0.5) /. float cell_width) -. 0.5
+      and y = float y +. ((float dy +. 0.5) /. float cell_height) -. 0.5 in
+      let k = brightness x y in
+      let lit = { r = r *. k *. 1.06; g = g *. k; b = b *. k *. 0.88 } in
+      let green = { r = 20. +. (50. *. k); g = 20. +. (190. *. k); b = 50. *. k } in
+      List.fold_left
+        (fun color (zx, zy) ->
+          let amount = 0.3 -. (0.13 *. Float.hypot (x -. zx) (y -. zy)) in
+          if amount > 0. then mix color green ~amount else color)
+        lit
+        !zombies
+    in
+    #(brightness, shine)
+  ;;
+
+  let draw scene ~width ~height =
+    let t = create ~width:(Int.max 0 width) ~height:(Int.max 0 height) in
+    let theme = Theme.of_floor (Scene.floor scene) in
+    let ground_color = light theme.ground
+    and top_color = light theme.wall_top
+    and face_color = light theme.wall_face in
+    let #(brightness, shine) = lighting scene in
+    let ground ~x ~y = Scene.ground scene ~x ~y in
+    let solid ~x ~y = is_solid (ground ~x ~y) in
+    let across f ~from_dy ~to_dy =
+      for dy = from_dy to to_dy do
+        for dx = 0 to cell_width - 1 do
+          f ~dx ~dy
+        done
+      done
+    in
+    let draw_ground ~x ~y =
+      let wall_behind = solid ~x ~y:(y - 1)
+      and wall_on_the_left = solid ~x:(x - 1) ~y in
+      across ~from_dy:0 ~to_dy:(cell_height - 1) (fun ~dx ~dy ->
+        let is_joint = dx = cell_width - 1 || dy = cell_height - 1 in
+        let shade = if is_joint then 0.84 else 1.04 in
+        let shade = if wall_behind then shade *. (0.6 +. (0.12 *. float dy)) else shade in
+        let shade =
+          if wall_on_the_left then shade *. Float.min 1. (0.7 +. (0.1 *. float dx)) else shade
+        in
+        paint t ~x ~y ~dx ~dy (shine ~x ~y ~dx ~dy (scale shade ground_color)))
+    in
+    let draw_stairs ~x ~y pattern =
+      across ~from_dy:0 ~to_dy:(cell_height - 1) (fun ~dx ~dy ->
+        paint t ~x ~y ~dx ~dy ~opacity:0.55 black);
+      let brightness = Float.max 0.55 (brightness (float x) (float y)) in
+      paint_pattern t ~x ~y ~dx:0 ~dy:0 ~shirt:black ~brightness pattern
+    in
+    let draw_wall ~x ~y =
+      let height = if is_open (ground ~x ~y:(y - 1)) then low_wall_height else wall_height in
+      across ~from_dy:(-height) ~to_dy:(cell_height - 1 - height) (fun ~dx ~dy ->
+        let is_edge =
+          (dy = -height && not (solid ~x ~y:(y - 1)))
+          || (dx = 0 && not (solid ~x:(x - 1) ~y))
+        in
+        let shade = if is_edge then 1.2 else 1. in
+        paint t ~x ~y ~dx ~dy (shine ~x ~y ~dx ~dy (scale shade top_color)));
+      (* The face of a wall is hidden if there is another one in front. *)
+      across ~from_dy:(cell_height - height) ~to_dy:(cell_height - 1) (fun ~dx ~dy ->
+        let row = dy - (cell_height - height) in
+        let is_mortar = row = 2 || dx = if row < 2 then 1 else 4 in
+        let shade = (if is_mortar then 0.6 else 0.95) *. (1.1 -. (0.1 *. float row)) in
+        paint t ~x ~y ~dx ~dy (shine ~x ~y ~dx ~dy (scale shade face_color)))
+    in
+    let draw_glass ~x ~y =
+      draw_ground ~x ~y;
+      let height = wall_height in
+      across ~from_dy:(-height) ~to_dy:(cell_height - 1 - height) (fun ~dx ~dy ->
+        paint t ~x ~y ~dx ~dy ~opacity:0.28 (shine ~x ~y ~dx ~dy glass));
+      across ~from_dy:(cell_height - height) ~to_dy:(cell_height - 1) (fun ~dx ~dy ->
+        let is_glint = dx + dy = 4 in
+        let color = if is_glint then glass_frame else glass in
+        let opacity = if is_glint then 0.6 else 0.4 in
+        paint t ~x ~y ~dx ~dy ~opacity (shine ~x ~y ~dx ~dy color))
+    in
+    let draw_character ~x ~y (role : Game.role) =
+      let is_player = x = 0 && y = 0 in
+      let pattern, shirt =
+        match role with
+        | Human -> (human, rgb 214 58 52)
+        | Zombie -> (zombie, rgb 104 96 76)
+      in
+      let feet = 2 in
+      for dx = 0 to cell_width - 1 do
+        let is_end = dx = 0 || dx = cell_width - 1 in
+        if is_player && is_end
+        then paint t ~x ~y ~dx ~dy:feet ~opacity:0.8 gold
+        else paint t ~x ~y ~dx ~dy:feet ~opacity:0.45 black;
+        if is_player && not is_end then paint t ~x ~y ~dx ~dy:(feet + 1) ~opacity:0.8 gold
+      done;
+      let brightness = Float.max 0.5 (brightness (float x) (float y)) in
+      paint_pattern
+        t
+        ~x
+        ~y
+        ~dx:1
+        ~dy:(feet + 1 - List.length pattern)
+        ~shirt:(if is_player then gold else shirt)
+        ~brightness
+        pattern
+    in
+    (* From the back to the front. The ground comes first, as it hides nothing. *)
+    every_cell (fun ~x ~y ->
+      match ground ~x ~y with
+      | None | Some (Wall | Glass) -> ()
+      | Some Floor -> draw_ground ~x ~y
+      | Some Stairs_up ->
+        draw_ground ~x ~y;
+        draw_stairs ~x ~y stairs_up
+      | Some Stairs_down ->
+        draw_ground ~x ~y;
+        draw_stairs ~x ~y stairs_down);
+    every_cell (fun ~x ~y ->
+      match ground ~x ~y with
+      | Some Wall -> draw_wall ~x ~y
+      | Some Glass -> draw_glass ~x ~y
+      | Some (Floor | Stairs_up | Stairs_down) | None ->
+        Option.iter (draw_character ~x ~y) (Scene.character scene ~x ~y));
+    t
+  ;;
+
+  let width t = t.width
+  let height t = t.height
+
+  let pixel t ~x ~y : Theme.color =
+    let { r; g; b } = t.pixels.((y * t.width) + x) in
+    (* In steps, so that neighbours are often the same and take less to send. *)
+    let channel c = Int.max 0 (Int.min 255 (4 * Float.to_int (Float.round (c /. 4.)))) in
+    { r = channel r; g = channel g; b = channel b }
+  ;;
+
+  let shows t scene =
+    let all = ref true in
+    every_cell (fun ~x ~y ->
+      if Option.is_some (Scene.ground scene ~x ~y)
+      then (
+        let left = t.left + (x * cell_width)
+        and top = t.top + (y * cell_height) in
+        (* Without the joint below it, a cell is still whole. *)
+        let bottom = top + cell_height - 1 in
+        if left < 0 || top < 0 || left + cell_width > t.width || bottom > t.height
+        then all := false));
+    !all
+  ;;
+end :
+sig
+  type t
+
+  (** The player is in the middle. What doesn't fit is left out. *)
+  val draw : Scene.t -> width:int -> height:int -> t
+
+  (** Whether all that the scene has fits in the picture. *)
+  val shows : t -> Scene.t -> bool
+
+  val width : t -> int
+  val height : t -> int
+  val pixel : t -> x:int -> y:int -> Theme.color
+end)
+
+(** One line of text for two lines of pixels. *)
+let to_image t =
+  let open Notty in
+  let color ({ r; g; b } : Theme.color) = A.rgb_888 ~r ~g ~b in
+  let upper_half = Uchar.of_int 0x2580 in
+  let row y =
+    let cell x = (pixel t ~x ~y:(2 * y), pixel t ~x ~y:((2 * y) + 1)) in
+    (* Neighbours that look the same share one escape sequence. *)
+    let rec runs x acc =
+      if x >= width t
+      then I.hcat (List.rev acc)
+      else (
+        let ((upper, lower) as first) = cell x in
+        let rec until x' = if x' < width t && cell x' = first then until (x' + 1) else x' in
+        let next = until (x + 1) in
+        let image =
+          if upper = lower
+          then I.char A.(bg (color upper)) ' ' (next - x) 1
+          else I.uchar A.(fg (color upper) ++ bg (color lower)) upper_half (next - x) 1
+        in
+        runs next (image :: acc))
+    in
+    runs 0 []
+  in
+  I.vcat (List.init (height t / 2) row)
+;;

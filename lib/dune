@@ -59,7 +59,6 @@
   message
   message_j
   message_t
-  world
   theme
   theme_j
   theme_t
@@ -67,8 +66,10 @@
   latest
   level
   lifecycle
+  picture
   protocol
   rules
+  scene
   scheduler
   session
   socket
