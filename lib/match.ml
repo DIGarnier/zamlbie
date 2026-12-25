@@ -31,6 +31,7 @@ include (struct
   type event =
     | Join of Seat.t * (unit, Lifecycle.refusal) result Promise.u
     | Leave of int
+    | Make_room  (** Too many matches: give up on this one if nobody is in it. *)
 
   (* What the lobby list shows of a match, published by its actor. *)
   type status =
@@ -68,6 +69,27 @@ include (struct
     let add t = with_matches (fun matches -> Hashtbl.replace matches t.id t)
     let remove t = with_matches (fun matches -> Hashtbl.remove matches t.id)
     let count () = with_matches Hashtbl.length
+
+    (* The match can't be found from then on, so only one caller gets it. *)
+    let take_oldest_empty_lobby () =
+      with_matches (fun matches ->
+        let older t = function
+          | Some oldest when oldest.id < t.id -> Some oldest
+          | Some _ | None -> Some t
+        in
+        let oldest =
+          Hashtbl.fold
+            (fun _ t oldest ->
+              match Atomic.get t.status with
+              | Open { players = 0 } -> older t oldest
+              | Open _ | Closed -> oldest)
+            matches
+            None
+        in
+        Option.iter (fun t -> Hashtbl.remove matches t.id) oldest;
+        oldest)
+    ;;
+
     let to_list () = with_matches (fun matches -> List.of_seq (Hashtbl.to_seq_values matches))
   end
 
@@ -75,8 +97,23 @@ include (struct
 
   let max_matches = 2000
 
+  (* Sends an event unless the match has ended, in which case nobody would read it. *)
+  let post t event =
+    Fiber.first (fun () -> Eio.Stream.add t.inbox event) (fun () -> Promise.await t.ended)
+  ;;
+
+  let there_is_room () =
+    Registry.count () < max_matches
+    ||
+    match Registry.take_oldest_empty_lobby () with
+    | None -> false
+    | Some lobby ->
+      post lobby Make_room;
+      true
+  ;;
+
   let create rules =
-    if Registry.count () >= max_matches
+    if not (there_is_room ())
     then None
     else (
       let ended, end_ = Promise.create () in
@@ -136,6 +173,13 @@ include (struct
         Hashtbl.remove seats id;
         let lifecycle = Lifecycle.leave lifecycle id in
         publish_status lifecycle;
+        lifecycle
+      | Make_room ->
+        let lifecycle = Lifecycle.expire lifecycle in
+        (match lifecycle.phase with
+         | Over _ -> ()
+         (* Someone came in just before. *)
+         | Lobby _ | Running _ -> Registry.add t);
         lifecycle
       | Join (seat, reply) ->
         (match Lifecycle.join ~rng lifecycle seat.id with
@@ -243,11 +287,6 @@ include (struct
           Printexc.raise_with_backtrace exn backtrace)
   ;;
 
-  (* Sends an event unless the match has ended, in which case nobody would read it. *)
-  let post t event =
-    Fiber.first (fun () -> Eio.Stream.add t.inbox event) (fun () -> Promise.await t.ended)
-  ;;
-
   let join t seat =
     let answer, reply = Promise.create () in
     Fiber.first
@@ -303,8 +342,9 @@ sig
 
   val refusal_to_string : refusal -> string
 
-  (** Registers a new match, waiting for players. It must then be {!run}. [None] if
-      there are too many already. *)
+  (** Registers a new match, waiting for players. It must then be {!run}. If
+      there are too many matches the oldest empty lobby is given up, and [None] is
+      returned if there is no such lobby. *)
   val create : Rules.t -> t option
 
   val id : t -> int
