@@ -4,8 +4,7 @@
     - [stack_] allocates on the stack, which costs the garbage collector nothing, and
       [@ local] marks an argument that the function promises not to keep;
     - [let mutable] is a variable that needs no [ref];
-    - [[@zero_alloc]] makes the compiler refuse a function that may allocate on the
-      heap. *)
+    - [[@zero_alloc]] makes the compiler refuse a function that may allocate on the heap. *)
 
 module Float_u = Stdlib_upstream_compatible.Float_u
 

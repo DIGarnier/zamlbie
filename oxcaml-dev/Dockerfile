@@ -17,7 +17,7 @@ ENV PATH=/opt/oxcaml/bin:$PATH OPAMROOT=/opt/oxcaml/opam OPAMROOTISOK=1 OPAMYES=
 ARG OXCAML_REPO_REV=5ff118a6d20fc726ca45ec51f8b2d72428c096dd
 ARG OXCAML_VERSION=5.4.0+ox
 
-# The slow layer: about 20 minutes.
+# About 20 minutes. The libraries below take 40 more.
 RUN opam init --bare --disable-sandboxing --no-setup && \
     opam switch create ox $OXCAML_VERSION \
       --repos "ox=git+https://github.com/oxcaml/opam-repository.git#${OXCAML_REPO_REV},default" && \
@@ -61,7 +61,9 @@ RUN apt-get update && \
 # the image: see claude-setup.sh.
 COPY --from=builder /opt/oxcaml /opt/oxcaml
 
-RUN /opt/oxcaml/install.sh && cd /workarea && dune build @default @runtest
+# The trace records the environment of the build, which is nobody's business.
+RUN /opt/oxcaml/install.sh && cd /workarea && dune build @default @runtest && \
+    rm -f _build/trace.csexp
 
 WORKDIR /workarea
 CMD ["bash"]

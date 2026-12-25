@@ -9,6 +9,8 @@ cat > /opt/oxcaml/run <<'EOF'
 # Runs the tool this script is called as, in the OxCaml switch.
 export OPAMROOT=/opt/oxcaml/opam OPAMSWITCH=ox OPAMROOTISOK=1
 export OPAM_SWITCH_PREFIX=$OPAMROOT/ox
+export CAML_LD_LIBRARY_PATH=$OPAM_SWITCH_PREFIX/lib/stublibs:$OPAM_SWITCH_PREFIX/lib/ocaml/stublibs:$OPAM_SWITCH_PREFIX/lib/ocaml
+export OCAMLTOP_INCLUDE_PATH=$OPAM_SWITCH_PREFIX/lib/toplevel
 case ":$PATH:" in
   *":$OPAM_SWITCH_PREFIX/bin:"*) ;;
   *) export PATH="$OPAM_SWITCH_PREFIX/bin:/opt/oxcaml/bin:$PATH" ;;

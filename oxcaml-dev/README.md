@@ -11,18 +11,22 @@ docker run -it --rm -v "$PWD:/workarea" digarnier/oxcaml-dev          # yours
 docker run -it --rm digarnier/oxcaml-dev dune build --watch @runtest  # rebuild and test on changes
 ```
 
-Images are tagged with the version of the compiler, such as `5.4.0-ox9`.
+It is 1.7 GB to download, and for Intel and AMD processors only. Images are tagged with the version of the compiler, such as `5.4.0-ox9`.
 
 ## In a Claude cloud environment
 
 These can't start from an image, but a setup script can take OxCaml out of it. Paste
 [claude-setup.sh](claude-setup.sh) in the environment's settings, under "Setup script".
+It takes about 35 seconds, and Claude keeps the result for the next sessions.
 Every session then has the tools on its `PATH`, and the sample project in `/workarea`.
 
 ## Making a new version
 
-1. Change `OXCAML_REPO_REV` in the [Dockerfile](Dockerfile), then build it (about half an
-   hour) and push it.
+1. Change `OXCAML_REPO_REV` in the [Dockerfile](Dockerfile), then build it (over an
+   hour, 16 GB of memory and 40 GB of disk) and push it.
+   The published one was built with `docker buildx build --provenance=false --output
+   type=image,name=…,oci-mediatypes=true,compression=zstd,compression-level=9`; the setup
+   script expects a zstd layer.
 2. Put the digest of the layer that holds `/opt/oxcaml` in `claude-setup.sh`. It is the
    largest one of `docker manifest inspect digarnier/oxcaml-dev:<version>`.
 
