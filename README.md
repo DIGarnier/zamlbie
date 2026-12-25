@@ -24,11 +24,17 @@ Zamlbie is a networked multiplayer TUI (Text-based User Interface) zombie infect
 
 The client draws what the server sends, no more and no less:
 
-- `Scene` holds what there is around the player. It is made from one update, and is the
-  place to add more later, such as cells that were seen before.
+- `Scene` holds what there is around the player, and where everyone came from. Each update
+  makes the next scene from the one before, in the order they came: it is the place to
+  add more later, such as cells that were seen before.
 - `Picture` turns a scene into pixels, two per terminal cell. A wall is drawn low when the
   player sees what is behind it, so nothing that was sent is ever hidden.
   `test/test_picture.ml` checks that, whatever the tiles.
+
+The client is never told where on the map it is. An update says how far the player went
+since the last one they got: nowhere if they walked into a wall, and further than a cell if
+the server skipped updates because the connection was slow. That makes the ground scroll.
+Nor is it told who is who: other characters glide from a cell where there was someone.
 
 ## Server Architecture
 
@@ -117,7 +123,7 @@ Every message is a byte telling what it is, followed by its content
 |---|---|
 | `J` id | joined, with this player id (decimal) |
 | `R` text | rejected, with the reason: the game started or ended while the player was connecting. Those who come later get an HTTP error, 409 or 404, instead of a websocket |
-| `U` floor cells | what the player sees: the floor, then 3 bytes per visible cell, its x and y relative to the player (signed) and its tile (`lib/view.ml`) |
+| `U` floor motion cells | what the player sees: the floor, how far they went in x and y since their last update (two signed 16 bit numbers, both -32768 in the first update of a game), then 3 bytes per visible cell, its x and y relative to the player (signed) and its tile (`lib/view.ml`) |
 | `GH`, `GZ` | game over, the humans or the zombies won |
 
 The client sends `u`, `d`, `l` or `r` to move, and `q` to quit.

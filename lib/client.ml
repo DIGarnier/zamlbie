@@ -2,21 +2,6 @@ open Notty
 open Eio.Std
 
 open struct
-  let render ?(status = "") terminal view =
-    let columns, rows = Notty_eio.Term.size terminal in
-    let scene = Scene.of_view view in
-    (* The last line is for the status. *)
-    let picture = Picture.draw scene ~width:columns ~height:(2 * (rows - 1)) in
-    let status =
-      if Picture.shows picture scene
-      then status
-      else "Make the terminal larger to see everything. " ^ status
-    in
-    Notty_eio.Term.image terminal I.(Picture.to_image picture <-> string A.empty status)
-  ;;
-end
-
-open struct
   (* Text from the server could contain escape codes, which must not reach the
      terminal. *)
   let printable text = String.map (fun c -> if c < ' ' || c = '\127' then '?' else c) text
@@ -91,6 +76,78 @@ open struct
        | Error reason -> Broken reason)
   ;;
 
+  let render ~status ~progress terminal scene =
+    let columns, rows = Notty_eio.Term.size terminal in
+    (* The last line is for the status. *)
+    let picture = Picture.draw ~progress scene ~width:columns ~height:(2 * (rows - 1)) in
+    let status =
+      if progress < 1. || Picture.shows picture scene
+      then status
+      else "Make the terminal larger to see everything. " ^ status
+    in
+    Notty_eio.Term.image terminal I.(Picture.to_image picture <-> string A.empty status)
+  ;;
+
+  (* Shows the views it is given. Moves are short enough to be over before most ticks: what
+     is on the screen must not be late. *)
+  module Screen = struct
+    let move_duration = 0.2
+    let frame_duration = 1. /. 30.
+
+    type t =
+      { clock : Eio.Time.Mono.ty r;
+        terminal : Notty_eio.Term.t;
+        status : string;
+        mutable scene : Scene.t option;
+        (* Only the newest scene is worth drawing. With when it was received. *)
+        latest : (Scene.t * Mtime.t) Latest.t
+      }
+
+    let create ~env ~status terminal =
+      { clock = Eio.Stdenv.mono_clock env;
+        terminal;
+        status;
+        scene = None;
+        latest = Latest.create ()
+      }
+    ;;
+
+    let show t view =
+      let scene = Scene.of_view ?before:t.scene view in
+      t.scene <- Some scene;
+      Latest.put t.latest (scene, Eio.Time.Mono.now t.clock)
+    ;;
+
+    let redraw t =
+      Option.iter (fun scene -> Latest.put t.latest (scene, Mtime.min_stamp)) t.scene
+    ;;
+
+    let is_still scene =
+      List.for_all
+        (fun ({ x; y; from_x; from_y; _ } : Scene.character) -> x = from_x && y = from_y)
+        (Scene.characters scene)
+    ;;
+
+    (* Never returns. *)
+    let rec draw t =
+      let scene, start = Latest.await t.latest in
+      let rec animate () =
+        let elapsed = Mtime.span start (Eio.Time.Mono.now t.clock) in
+        let elapsed = Mtime.Span.to_float_ns elapsed /. 1e9 in
+        let progress =
+          if is_still scene then 1. else Float.min 1. (elapsed /. move_duration)
+        in
+        render ~status:t.status ~progress t.terminal scene;
+        if progress < 1.
+        then (
+          Eio.Time.Mono.sleep t.clock frame_duration;
+          if Latest.is_empty t.latest then animate ())
+      in
+      animate ();
+      draw t
+    ;;
+  end
+
   let with_terminal ~env f =
     let events = Eio.Stream.create 64 in
     Notty_eio.Term.run
@@ -105,18 +162,11 @@ open struct
   let play ~env ~game_id conn =
     let status = Printf.sprintf "Game %d - arrows to move, ESC to quit" game_id in
     with_terminal ~env (fun terminal events ->
-      (* Only the newest view is worth drawing. *)
-      let latest = Latest.create () in
-      let last = ref None in
-      let rec draw () =
-        render ~status terminal (Latest.await latest);
-        draw ()
-      in
+      let screen = Screen.create ~env ~status terminal in
       let rec show_updates () =
         match receive conn Protocol.Playing with
         | Received (Update view) ->
-          last := Some view;
-          Latest.put latest view;
+          Screen.show screen view;
           show_updates ()
         | Received (Game_over winner) -> Won winner
         | Closed -> Disconnected
@@ -129,7 +179,7 @@ open struct
           send_moves ()
         | `Key (`Escape, []) | `Key (`ASCII 'C', [ `Ctrl ]) -> Quit
         | `Resize ->
-          Option.iter (Latest.put latest) !last;
+          Screen.redraw screen;
           send_moves ()
         | _ -> send_moves ()
       in
@@ -138,7 +188,7 @@ open struct
         Eio.Time.Mono.sleep clock 10.;
         if Ws.Client.check_alive conn then watch_server () else Disconnected
       in
-      Fiber.any [ show_updates; send_moves; draw; watch_server ])
+      Fiber.any [ show_updates; send_moves; (fun () -> Screen.draw screen); watch_server ])
   ;;
 end
 
@@ -185,15 +235,26 @@ let offline_game ~env config =
     let id = 0 in
     let canvas = Game.canvas () in
     with_terminal ~env (fun terminal events ->
-      let rec loop game =
-        Option.iter (render terminal) (Game.view game canvas id);
+      let screen = Screen.create ~env ~status:"Arrows to move, ESC to quit" terminal in
+      let position (game : Game.t) =
+        Option.map
+          (fun (player : Game.player) -> player.pos)
+          (List.find_opt (fun (player : Game.player) -> player.id = id) game.players)
+      in
+      let rec show ?last_seen_from game =
+        Option.iter (Screen.show screen) (Game.view ?last_seen_from game canvas id);
         wait_for_move game
       and wait_for_move game =
         match Eio.Stream.take events with
-        | `Resize -> loop game
-        | `Key (`Arrow move, _) -> loop (Game.step game ~moves:(fun _ -> Some move))
+        | `Resize ->
+          Screen.redraw screen;
+          wait_for_move game
+        | `Key (`Arrow move, _) ->
+          show ?last_seen_from:(position game) (Game.step game ~moves:(fun _ -> Some move))
         | `Key (`Escape, []) | `Key (`ASCII 'C', [ `Ctrl ]) -> ()
         | _ -> wait_for_move game
       in
-      loop (Game.start ~rng:(Random.State.make_self_init ()) rules [ id ]))
+      Fiber.first
+        (fun () -> show (Game.start ~rng:(Random.State.make_self_init ()) rules [ id ]))
+        (fun () -> Screen.draw screen))
 ;;

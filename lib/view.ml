@@ -9,16 +9,27 @@ type tile =
   | Human
   | Zombie
 
+(** Where the player is, compared to the last view they were sent. They are never told where
+    on the map they are. *)
+type motion =
+  | Moved of
+      { dx : int;
+        dy : int
+      }
+  (** By so many cells, and maybe to another floor. It is where their moves took them:
+      nowhere if a wall was in the way, and further than a cell if they missed some views. *)
+  | Elsewhere  (** Anywhere: it is the first view of a game. *)
+
 (** The furthest a cell can be from the player, along each axis. It is what the client
     can show: sending more would only help those who cheat. *)
 let max_offset = 10
 
 include (struct
-  (* The floor, then 3 bytes per visible cell: its position relative to the player,
-     as two signed bytes, and its tile. *)
+  (* The floor, the motion as two signed 16 bit numbers, then 3 bytes per visible cell:
+     its position relative to the player, as two signed bytes, and its tile. *)
   type t = string
 
-  let header = 1
+  let header = 5
   let cell_size = 3
 
   let[@zero_alloc] int_of_tile = function
@@ -44,10 +55,22 @@ include (struct
 
   let to_string t = t
 
+  (* Stands for [Elsewhere], in both numbers. *)
+  let elsewhere = -32768
+
+  let motion t =
+    let dx = String.get_int16_be t 1
+    and dy = String.get_int16_be t 3 in
+    if dx = elsewhere then Elsewhere else Moved { dx; dy }
+  ;;
+
   let of_string s =
     let cells = (String.length s - header) / cell_size in
     let is_valid i = Option.is_some (tile_of_int (Char.code s.[header + (i * cell_size) + 2])) in
-    if String.length s = header + (cells * cell_size) && Seq.for_all is_valid (Seq.init cells Fun.id)
+    if String.length s >= header
+       && String.length s = header + (cells * cell_size)
+       && String.get_int16_be s 1 = elsewhere = (String.get_int16_be s 3 = elsewhere)
+       && Seq.for_all is_valid (Seq.init cells Fun.id)
     then Some s
     else None
   ;;
@@ -77,7 +100,16 @@ include (struct
 
     let[@zero_alloc] start t ~floor =
       Bytes.set t.bytes headroom (Char.unsafe_chr (floor land 255));
+      Bytes.set_int16_be t.bytes (headroom + 1) elsewhere;
+      Bytes.set_int16_be t.bytes (headroom + 3) elsewhere;
       t.at <- headroom + header
+    ;;
+
+    let[@zero_alloc] set_moved t ~dx ~dy =
+      if dx <= elsewhere || dx > 32767 || dy <= elsewhere || dy > 32767
+      then invalid_arg "View.Builder.set_moved";
+      Bytes.set_int16_be t.bytes (headroom + 1) dx;
+      Bytes.set_int16_be t.bytes (headroom + 3) dy
     ;;
 
     let[@zero_alloc] add t ~x ~y tile =
@@ -101,6 +133,8 @@ sig
   (** The floor the player is on. *)
   val floor : t -> int
 
+  val motion : t -> motion
+
   (** Goes through the visible cells, with positions relative to the player. *)
   val iter : t -> f:(x:int -> y:int -> tile -> unit) -> unit
 
@@ -115,7 +149,11 @@ sig
     type t
 
     val create : max_cells:int -> t
+
+    (** The motion is [Elsewhere] unless set. *)
     val start : t -> floor:int -> unit [@@zero_alloc]
+
+    val set_moved : t -> dx:int -> dy:int -> unit [@@zero_alloc]
     val add : t -> x:int -> y:int -> tile -> unit [@@zero_alloc]
     val finish : t -> view
 

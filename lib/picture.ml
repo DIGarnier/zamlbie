@@ -80,17 +80,27 @@ include (struct
       height : int;
       (* Row by row. *)
       pixels : light array;
-      (* Where the player's cell starts. *)
+      (* Where the cell the player is on now starts. *)
       left : int;
       top : int
     }
 
-  let create ~width ~height =
+  (* Where a character is on the way from one cell to the other, in cells. *)
+  let on_the_way ~progress ({ x; y; from_x; from_y; _ } : Scene.character) =
+    let along from until = float from +. (float (until - from) *. progress) in
+    #(along from_x x, along from_y y)
+  ;;
+
+  let pixels_across x = Float.to_int (Float.round (x *. float cell_width))
+  let pixels_down y = Float.to_int (Float.round (y *. float cell_height))
+
+  (* The player stays in the middle: what moves is the rest. *)
+  let create ~width ~height ~player:#(x, y) =
     { width;
       height;
       pixels = Array.make (width * height) unseen;
-      left = (width - cell_width) / 2;
-      top = (height - cell_height + wall_height) / 2
+      left = ((width - cell_width) / 2) - pixels_across x;
+      top = ((height - cell_height + wall_height) / 2) - pixels_down y
     }
   ;;
 
@@ -118,14 +128,20 @@ include (struct
   ;;
 
   (* The player carries a lamp, and zombies glow. *)
-  let lighting scene =
-    let zombies = ref [] in
-    every_cell (fun ~x ~y ->
-      match Scene.character scene ~x ~y with
-      | Some Zombie -> zombies := (float x, float y) :: !zombies
-      | Some Human | None -> ());
+  let lighting scene ~progress ~player:#(player_x, player_y) =
+    let zombies =
+      List.filter_map
+        (fun (character : Scene.character) ->
+          match character.role with
+          | Human -> None
+          | Zombie ->
+            let #(x, y) = on_the_way ~progress character in
+            Some (x, y))
+        (Scene.characters scene)
+    in
     let brightness x y =
-      Float.max 0.2 (1.12 /. (1. +. Float.pow (Float.hypot x y /. 6.2) 2.2))
+      let distance = Float.hypot (x -. player_x) (y -. player_y) in
+      Float.max 0.2 (1.12 /. (1. +. Float.pow (distance /. 6.2) 2.2))
     in
     let shine ~x ~y ~dx ~dy { r; g; b } =
       let x = float x +. ((float dx +. 0.5) /. float cell_width) -. 0.5
@@ -138,18 +154,20 @@ include (struct
           let amount = 0.3 -. (0.13 *. Float.hypot (x -. zx) (y -. zy)) in
           if amount > 0. then mix color green ~amount else color)
         lit
-        !zombies
+        zombies
     in
     #(brightness, shine)
   ;;
 
-  let draw scene ~width ~height =
-    let t = create ~width:(Int.max 0 width) ~height:(Int.max 0 height) in
+  let draw ?(progress = 1.) scene ~width ~height =
+    let #(player_x, player_y) = on_the_way ~progress (Scene.player scene) in
+    let player = #(player_x, player_y) in
+    let t = create ~width:(Int.max 0 width) ~height:(Int.max 0 height) ~player in
     let theme = Theme.of_floor (Scene.floor scene) in
     let ground_color = light theme.ground
     and top_color = light theme.wall_top
     and face_color = light theme.wall_face in
-    let #(brightness, shine) = lighting scene in
+    let #(brightness, shine) = lighting scene ~progress ~player in
     let ground ~x ~y = Scene.ground scene ~x ~y in
     let solid ~x ~y = is_solid (ground ~x ~y) in
     let across f ~from_dy ~to_dy =
@@ -204,8 +222,12 @@ include (struct
         let opacity = if is_glint then 0.6 else 0.4 in
         paint t ~x ~y ~dx ~dy ~opacity (shine ~x ~y ~dx ~dy color))
     in
-    let draw_character ~x ~y (role : Game.role) =
+    let draw_character ({ role; x; y; _ } as character : Scene.character) =
       let is_player = x = 0 && y = 0 in
+      let #(at_x, at_y) = on_the_way ~progress character in
+      let left = pixels_across at_x
+      and top = pixels_down at_y in
+      let paint ~dx ~dy ~opacity color = paint t ~x:0 ~y:0 ~dx ~dy ~opacity color in
       let pattern, shirt =
         match role with
         | Human -> (human, rgb 214 58 52)
@@ -215,17 +237,18 @@ include (struct
       for dx = 0 to cell_width - 1 do
         let is_end = dx = 0 || dx = cell_width - 1 in
         if is_player && is_end
-        then paint t ~x ~y ~dx ~dy:feet ~opacity:0.8 gold
-        else paint t ~x ~y ~dx ~dy:feet ~opacity:0.45 black;
-        if is_player && not is_end then paint t ~x ~y ~dx ~dy:(feet + 1) ~opacity:0.8 gold
+        then paint ~dx:(left + dx) ~dy:(top + feet) ~opacity:0.8 gold
+        else paint ~dx:(left + dx) ~dy:(top + feet) ~opacity:0.45 black;
+        if is_player && not is_end
+        then paint ~dx:(left + dx) ~dy:(top + feet + 1) ~opacity:0.8 gold
       done;
-      let brightness = Float.max 0.5 (brightness (float x) (float y)) in
+      let brightness = Float.max 0.5 (brightness at_x at_y) in
       paint_pattern
         t
-        ~x
-        ~y
-        ~dx:1
-        ~dy:(feet + 1 - List.length pattern)
+        ~x:0
+        ~y:0
+        ~dx:(left + 1)
+        ~dy:(top + feet + 1 - List.length pattern)
         ~shirt:(if is_player then gold else shirt)
         ~brightness
         pattern
@@ -241,12 +264,22 @@ include (struct
       | Some Stairs_down ->
         draw_ground ~x ~y;
         draw_stairs ~x ~y stairs_down);
-    every_cell (fun ~x ~y ->
-      match ground ~x ~y with
-      | Some Wall -> draw_wall ~x ~y
-      | Some Glass -> draw_glass ~x ~y
-      | Some (Floor | Stairs_up | Stairs_down) | None ->
-        Option.iter (draw_character ~x ~y) (Scene.character scene ~x ~y));
+    let characters = Array.make ((2 * Scene.reach) + 1) [] in
+    List.iter
+      (fun (character : Scene.character) ->
+        (* Between two rows, they are in front of what is in the first. *)
+        let row = Int.min Scene.reach (Int.max character.y character.from_y) in
+        characters.(row + Scene.reach) <- character :: characters.(row + Scene.reach))
+      (Scene.characters scene);
+    for y = -Scene.reach to Scene.reach do
+      for x = -Scene.reach to Scene.reach do
+        match ground ~x ~y with
+        | Some Wall -> draw_wall ~x ~y
+        | Some Glass -> draw_glass ~x ~y
+        | Some (Floor | Stairs_up | Stairs_down) | None -> ()
+      done;
+      List.iter draw_character characters.(y + Scene.reach)
+    done;
     t
   ;;
 
@@ -277,8 +310,9 @@ end :
 sig
   type t
 
-  (** The player is in the middle. What doesn't fit is left out. *)
-  val draw : Scene.t -> width:int -> height:int -> t
+  (** The player is in the middle. What doesn't fit is left out. [progress] goes from 0,
+      when everyone is still where they come from, to 1. *)
+  val draw : ?progress:float -> Scene.t -> width:int -> height:int -> t
 
   (** Whether all that the scene has fits in the picture. *)
   val shows : t -> Scene.t -> bool

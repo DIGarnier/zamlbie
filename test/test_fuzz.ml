@@ -7,6 +7,11 @@ let rng = Random.State.make [| 2024 |]
 let int bound = Random.State.int rng bound
 let accepted = ref 0
 
+let before =
+  let rules = Result.get_ok (Rules.validate Config.default_game_config) in
+  ref (Scene.of_view (Game.waiting_view (Game.canvas ()) rules))
+;;
+
 let fail what message = failwith (Printf.sprintf "%s: %S" what message)
 
 let decode phase message =
@@ -21,7 +26,11 @@ let is_update message =
   let rec tiles_are_known at =
     at >= length || (Char.code message.[at] <= 6 && tiles_are_known (at + 3))
   in
-  length >= 2 && message.[0] = 'U' && length mod 3 = 2 && tiles_are_known 4
+  length >= 6
+  && message.[0] = 'U'
+  && length mod 3 = 0
+  && tiles_are_known 8
+  && String.sub message 2 2 = "\x80\x00" = (String.sub message 4 2 = "\x80\x00")
 ;;
 
 let attack (type p) (phase : p Protocol.phase) message =
@@ -37,9 +46,12 @@ let attack (type p) (phase : p Protocol.phase) message =
        View.iter view ~f:(fun ~x ~y _ ->
          if abs x > 128 || abs y > 128 then fail "impossible position" message;
          incr cells);
-       if String.length message <> 2 + (3 * !cells) then fail "cells were lost" message;
+       if String.length message <> 6 + (3 * !cells) then fail "cells were lost" message;
        if int 100 = 0
-       then ignore (Picture.draw (Scene.of_view view) ~width:80 ~height:46 : Picture.t)
+       then (
+         let scene = Scene.of_view ~before:!before view in
+         before := scene;
+         ignore (Picture.draw scene ~progress:0.4 ~width:80 ~height:46 : Picture.t))
      | Joined _ | Rejected _ | Game_over _ -> ())
 ;;
 
@@ -77,11 +89,21 @@ let random_view () =
   in
   let floor = int 50 in
   View.Builder.start builder ~floor;
+  let motion =
+    if int 4 = 0
+    then View.Elsewhere
+    else (
+      let dx = int 65_535 - 32_767
+      and dy = int 7 - 3 in
+      View.Builder.set_moved builder ~dx ~dy;
+      Moved { dx; dy })
+  in
   List.iter (fun (x, y, tile) -> View.Builder.add builder ~x ~y tile) cells;
   let view = View.Builder.finish builder in
   let read = ref [] in
   View.iter view ~f:(fun ~x ~y tile -> read := (x, y, tile) :: !read);
-  if List.rev !read <> cells || View.floor view <> floor then failwith "view changed";
+  if List.rev !read <> cells || View.floor view <> floor || View.motion view <> motion
+  then failwith "view changed";
   view
 ;;
 

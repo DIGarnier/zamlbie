@@ -196,17 +196,29 @@ open struct
 end
 
 (** Draws what a player of the game sees on the canvas, where it stays until the next
-    drawing. *)
-let[@zero_alloc] draw t canvas viewer =
-  draw_level canvas (Rules.config t.rules) t.level t.players viewer
+    drawing. [last_seen_from] is where they were in the last view they got of this game. *)
+let[@zero_alloc] draw t canvas ~(last_seen_from : Level.pos or_null) viewer =
+  draw_level canvas (Rules.config t.rules) t.level t.players viewer;
+  match last_seen_from with
+  | Null -> ()
+  | This from ->
+    View.Builder.set_moved
+      canvas.builder
+      ~dx:(viewer.pos.x - from.x)
+      ~dy:(viewer.pos.y - from.y)
 ;;
 
 (** What the given player sees. [None] if they are not in the game. *)
-let view t canvas id =
+let view ?last_seen_from t canvas id =
   match List.find_opt (fun player -> player.id = id) t.players with
   | None -> None
   | Some viewer ->
-    draw t canvas viewer;
+    let last_seen_from =
+      match last_seen_from with
+      | None -> Null
+      | Some pos -> This pos
+    in
+    draw t canvas ~last_seen_from viewer;
     Some (View.Builder.finish canvas.builder)
 ;;
 

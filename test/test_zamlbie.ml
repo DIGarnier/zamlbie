@@ -103,7 +103,97 @@ let check_other_worker env server_url ~play_full_game =
   ()
 ;;
 
+(* Views tell how far the player went since the last one that they got, not those that
+   they missed. On a small and empty map they always see the edges, which tell where they
+   really are. *)
+let check_motions env =
+  let clock = Eio.Stdenv.mono_clock env in
+  let config =
+    { test_config with
+      max_player_count = 3;
+      number_of_floor = 3;
+      staircases_per_floor = 2;
+      walls_per_floor = 0;
+      width = 9;
+      height = 8;
+      human_view_radius = 60;
+      zombie_view_radius = 60;
+      tick_delta = 0.01;
+      time_limit = 1
+    }
+  in
+  let rules = Result.get_ok (Rules.validate config) in
+  let steps = ref 0
+  and stops = ref 0
+  and jumps = ref 0
+  and climbs = ref 0 in
+  let position view =
+    let left = ref min_int
+    and top = ref min_int in
+    View.iter view ~f:(fun ~x ~y tile ->
+      if tile = Wall
+      then (
+        if y = 0 && x < 0 then left := x;
+        if x = 0 && y < 0 then top := y));
+    check "edges are seen" (!left > min_int && !top > min_int);
+    (- !left, - !top)
+  in
+  let take_part seat =
+    let last = ref None
+    and firsts = ref 0 in
+    let got view =
+      let ((x, y) as pos) = position view in
+      (match (View.motion view, !last) with
+       (* The waiting view, and the first of the game. *)
+       | Elsewhere, _ ->
+         incr firsts;
+         check "the game goes on" (!firsts <= 2)
+       | Moved _, None -> failwith "moved from nowhere"
+       | Moved { dx; dy }, Some ((from_x, from_y), floor) ->
+         check "moved as told" ((x, y) = (from_x + dx, from_y + dy));
+         if floor <> View.floor view then incr climbs;
+         (match abs dx + abs dy with
+          | 0 -> incr stops
+          | 1 -> incr steps
+          | _ -> incr jumps));
+      last := Some (pos, View.floor view)
+    in
+    (* Sometimes sent at once, as when the connection has nothing else to send. *)
+    Match.Seat.set_send_now seat (fun builder ->
+      let is_sent = Random.int 3 = 0 in
+      if is_sent then got (View.Builder.finish builder);
+      is_sent);
+    let rec watch () =
+      match Match.Seat.next_screen seat with
+      | View view ->
+        got view;
+        Eio.Time.Mono.sleep clock (Random.float 0.05);
+        watch ()
+      | Game_over _ | Aborted -> ()
+    in
+    let rec walk () =
+      Match.Seat.move seat (List.nth [ `Up; `Down; `Left; `Right ] (Random.int 4));
+      Eio.Time.Mono.sleep clock (Random.float 0.03);
+      walk ()
+    in
+    Eio.Fiber.first watch walk
+  in
+  let play_match () =
+    let game_match =
+      Match.create ~clock ~canvas:(Game.canvas ()) ~notify:ignore rules
+    in
+    let join () = check "joined" (Result.is_ok (Match.with_seat game_match take_part)) in
+    Eio.Fiber.all
+      [ (fun () -> Match.run ~clock ~on_tick:(fun ~late:_ -> ()) game_match); join; join; join ]
+  in
+  Eio.Fiber.all (List.init 40 (fun _ -> play_match));
+  List.iter
+    (fun (what, count) -> check (Printf.sprintf "enough %s: %d" what !count) (!count > 20))
+    [ ("steps", steps); ("stops", stops); ("jumps", jumps); ("climbs", climbs) ]
+;;
+
 let run_test env =
+  check_motions env;
   let server_url = Printf.sprintf "http://127.0.0.1:%d" test_port in
   (* Lobby list starts empty. *)
   (match Network.HttpClient.get ~env (server_url ^ "/lobbies") with

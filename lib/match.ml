@@ -22,24 +22,40 @@ include (struct
     type t =
       { id : int;
         mutable move : Game.move or_null;
-        screens : screen Latest.t;
-        mutable send_now : (View.Builder.t -> bool) or_null
+        (* With the position of the player, in a view of the game. *)
+        screens : (screen * Level.pos or_null) Latest.t;
+        mutable send_now : (View.Builder.t -> bool) or_null;
+        (* Where the player was in the last view of the game that left for them, and not in
+           those that they missed. *)
+        mutable last_seen_from : Level.pos or_null
       }
+
+    let create id =
+      { id; move = Null; screens = Latest.create (); send_now = Null; last_seen_from = Null }
+    ;;
 
     let id t = t.id
     let move t move = t.move <- This move
-    let next_screen t = Latest.await t.screens
-    let show t screen = Latest.put t.screens screen
+
+    let next_screen t =
+      let screen, pos = Latest.await t.screens in
+      t.last_seen_from <- pos;
+      screen
+    ;;
+
+    let show t screen = Latest.put t.screens (screen, Null)
     let set_send_now t send_now = t.send_now <- This send_now
 
     (* A view that is waiting to be taken must not be overtaken by a newer one. *)
-    let show_drawn t builder =
+    let show_drawn t builder ~pos =
       let is_sent =
         match t.send_now with
         | This send_now -> Latest.is_empty t.screens && send_now builder
         | Null -> false
       in
-      if not is_sent then show t (View (View.Builder.finish builder))
+      if is_sent
+      then t.last_seen_from <- This pos
+      else Latest.put t.screens (View (View.Builder.finish builder), This pos)
     ;;
 
     let take_move t =
@@ -117,8 +133,8 @@ include (struct
         match Hashtbl.find t.seats player.id with
         | exception Not_found -> ()
         | seat ->
-          Game.draw game t.canvas player;
-          Seat.show_drawn seat t.canvas.builder)
+          Game.draw game t.canvas ~last_seen_from:seat.last_seen_from player;
+          Seat.show_drawn seat t.canvas.builder ~pos:player.pos)
       game.players
   ;;
 
@@ -243,7 +259,7 @@ include (struct
     | Over -> Error Finished
     | State { phase = Running _; _ } -> Error Already_started
     | State ({ phase = Lobby _; _ } as lobby) ->
-      let seat = { Seat.id = t.next_seat; move = Null; screens = Latest.create (); send_now = Null } in
+      let seat = Seat.create t.next_seat in
       t.next_seat <- t.next_seat + 1;
       Fun.protect
         ~finally:(fun () -> leave t seat)

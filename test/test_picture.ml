@@ -12,14 +12,18 @@ let tiles = [ View.Floor; Wall; Glass; Stairs_up; Stairs_down; Human; Zombie ]
 let width = 140
 let height = 100
 
-let scene ?(floor = 0) cells =
+let view ?(floor = 0) ?moved cells =
   let builder = View.Builder.create ~max_cells:(List.length cells) in
   View.Builder.start builder ~floor;
+  Option.iter (fun (dx, dy) -> View.Builder.set_moved builder ~dx ~dy) moved;
   List.iter (fun ((x, y), tile) -> View.Builder.add builder ~x ~y tile) cells;
-  Scene.of_view (View.Builder.finish builder)
+  View.Builder.finish builder
 ;;
 
+let scene ?floor cells = Scene.of_view (view ?floor cells)
+
 let draw scene = Picture.draw scene ~width ~height
+let draw_still cells = draw (scene cells)
 
 (* How many pixels anyone would say are different. *)
 let differences a b =
@@ -124,7 +128,90 @@ let test_usual_terminal () =
   done
 ;;
 
+(* Where everyone came from, given who was seen before and now. *)
+let origins ?(floor = 0) ~moved before now =
+  let characters = List.map (fun (position, role) -> (position, (role : View.tile))) in
+  let before = scene (((0, 0), View.Human) :: characters before) in
+  let now = view ~floor ~moved (((0, 0), Human) :: characters now) in
+  Scene.characters (Scene.of_view ~before now)
+  |> List.map (fun ({ x; y; from_x; from_y; _ } : Scene.character) ->
+    ((x, y), (from_x, from_y)))
+  |> List.sort compare
+;;
+
+let test_moves () =
+  let same what a b = check what (a = List.sort compare b) in
+  (* The player goes right: who stands still comes closer, who goes along doesn't. *)
+  same
+    "player moved"
+    (origins
+       ~moved:(1, 0)
+       [ ((3, 0), Human); ((0, 2), Zombie) ]
+       [ ((2, 0), Human); ((0, 2), Zombie) ])
+    [ ((0, 0), (-1, 0)); ((2, 0), (2, 0)); ((0, 2), (-1, 2)) ];
+  (* One behind the other, both moved: not one that stayed and another that jumped. *)
+  same
+    "in a line"
+    (origins
+       ~moved:(0, 0)
+       [ ((3, 1), Human); ((4, 1), Human) ]
+       [ ((4, 1), Human); ((5, 1), Human) ])
+    [ ((0, 0), (0, 0)); ((4, 1), (3, 1)); ((5, 1), (4, 1)) ];
+  same
+    "infected on the way"
+    (origins ~moved:(0, 0) [ ((3, 1), Human) ] [ ((3, 2), Zombie) ])
+    [ ((0, 0), (0, 0)); ((3, 2), (3, 1)) ];
+  same
+    "never cured"
+    (origins ~moved:(0, 0) [ ((3, 1), Zombie) ] [ ((3, 2), Human) ])
+    [ ((0, 0), (0, 0)); ((3, 2), (3, 2)) ];
+  let nobody_moved = [ ((0, 0), (0, 0)); ((3, 1), (3, 1)) ] in
+  let now = [ ((3, 1), View.Human) ] in
+  same "too far" (origins ~moved:(0, 0) [ ((3, 3), Human) ] now) nobody_moved;
+  same "stairs" (origins ~floor:1 ~moved:(1, 0) [ ((3, 1), Human) ] now) nobody_moved;
+  same "missed too much" (origins ~moved:(8, 0) [ ((10, 1), Human) ] now) nobody_moved;
+  (* Everyone comes from a cell of their own, a step away at most. *)
+  for _ = 1 to 5_000 do
+    let some_people () =
+      List.init (int 12) (fun _ ->
+        ((1 + int 4, int 4), if int 2 = 0 then View.Human else Zombie))
+      |> List.sort_uniq (fun (a, _) (b, _) -> compare a b)
+    in
+    let before = some_people () in
+    let traced = origins ~moved:(0, 0) before (some_people ()) in
+    let moved = List.filter (fun (now, from) -> now <> from) traced in
+    List.iter
+      (fun ((x, y), (from_x, from_y)) ->
+        check "a step" (abs (x - from_x) + abs (y - from_y) = 1);
+        check "someone was there" (List.mem_assoc (from_x, from_y) before))
+      moved;
+    let froms = List.map snd moved in
+    check "not twice" (List.length (List.sort_uniq compare froms) = List.length froms)
+  done
+;;
+
+(* The player stays in the middle of the screen while the ground goes by. *)
+let test_gliding () =
+  let cells =
+    List.init 81 (fun i ->
+      let position = ((i mod 9) - 4, (i / 9) - 4) in
+      (position, if position = (0, 0) then View.Human else Floor))
+  in
+  let before = scene cells in
+  let after = Scene.of_view ~before (view ~moved:(1, 0) cells) in
+  let draw progress = Picture.draw ~progress after ~width ~height in
+  let start = draw 0.
+  and half = draw 0.5
+  and arrived = draw 1. in
+  let shirt picture = Picture.pixel picture ~x:(width / 2) ~y:(height / 2) in
+  check "the player stays" (shirt start = shirt half && shirt half = shirt arrived);
+  check "it moves" (differences start half > 100 && differences half arrived > 100);
+  check "it arrives" (differences arrived (draw_still cells) = 0)
+;;
+
 let () =
+  test_moves ();
+  test_gliding ();
   test_nothing_is_hidden ();
   test_unseen_is_dark ();
   test_any_size ();
