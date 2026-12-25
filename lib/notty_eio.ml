@@ -75,21 +75,50 @@ module Term = struct
   let with_cleanup t (`Revert fn) = Queue.add fn t.cleanup
 
   let rec input_events ~on_event t =
-    if Atomic.exchange t.need_resize false
-    then (
-      Buffer.reset t.obuf;
-      Eio_unix.Fd.use_exn "winsize" (Eio_unix.Resource.fd t.output) (fun output ->
-        Notty_unix.winsize output |> Option.iter (set_size t));
-      on_event `Resize)
-    else (
-      match Unescape.next t.iparse with
-      | #Unescape.event as r -> on_event r
-      | `End -> raise End_of_file
-      | `Await ->
-        let len = Eio.Flow.single_read t.input t.ibuf in
-        let ibuf = Cstruct.to_bytes t.ibuf ~len in
-        Unescape.input t.iparse ibuf 0 len);
+    (match Unescape.next t.iparse with
+     | #Unescape.event as r -> on_event r
+     | `End -> raise End_of_file
+     | `Await ->
+       let len = read_whole_keys t (Eio.Flow.single_read t.input t.ibuf) in
+       let ibuf = Cstruct.to_bytes t.ibuf ~len in
+       Unescape.input t.iparse ibuf 0 len);
     input_events ~on_event t
+
+  (* An escape at the end is either the key, or the start of a longer sequence whose
+     rest is about to arrive. *)
+  and read_whole_keys t len =
+    if len < Cstruct.length t.ibuf && Cstruct.get_char t.ibuf (len - 1) = '\027'
+    then (
+      let more =
+        Fiber.first
+          ~combine:Int.max
+          (fun () -> Eio.Flow.single_read t.input (Cstruct.shift t.ibuf len))
+          (fun () ->
+            Eio_unix.sleep 0.05;
+            0)
+      in
+      if more = 0 then len else read_whole_keys t (len + more))
+    else len
+
+  (* The handler can run at any point; the size is only changed from a fiber. *)
+  let watch_size ~on_event t =
+    let resized = Eio.Condition.create () in
+    let previous = Sys.Safe.signal Sys.sigwinch Signal_default in
+    Eio_unix.set_signal
+      Sys.sigwinch
+      (Signal_handle
+         (fun _ ->
+           Atomic.set t.need_resize true;
+           Eio.Condition.broadcast resized));
+    with_cleanup t (`Revert (fun () -> Sys.Safe.set_signal Sys.sigwinch previous));
+    fun () ->
+      Eio.Condition.loop_no_mutex resized (fun () ->
+        if Atomic.exchange t.need_resize false
+        then (
+          Eio_unix.Fd.use_exn "winsize" (Eio_unix.Resource.fd t.output) (fun output ->
+            Notty_unix.winsize output |> Option.iter (set_size t));
+          on_event `Resize);
+        None)
   ;;
 
   let run ?(nosig = true) ?(mouse = true) ?(bpaste = true) ~input ~output ~on_event fn =
@@ -115,10 +144,26 @@ module Term = struct
     in
     t.hook <- Switch.on_release_cancellable sw (fun () -> release t);
     with_cleanup t @@ Notty_unix.Private.setup_tcattr ~nosig input_fd;
-    with_cleanup t @@ Notty_unix.Private.set_winch_handler (fun () -> Atomic.set need_resize true);
+    let watch = watch_size ~on_event t in
+    (* Being killed must not leave the terminal unusable. *)
+    let killed, kill = Promise.create () in
+    let on_kill signal =
+      let previous = Sys.Safe.signal signal Signal_default in
+      Eio_unix.set_signal
+        signal
+        (Signal_handle (fun _ -> ignore (Promise.try_resolve kill () : bool)));
+      with_cleanup t (`Revert (fun () -> Sys.Safe.set_signal signal previous))
+    in
+    List.iter on_kill [ Sys.sigterm; Sys.sighup; Sys.sigint ];
     Eio_unix.Fd.use_exn "winsize" (Eio_unix.Resource.fd output) (fun output_fd ->
       Notty_unix.winsize output_fd |> Option.iter (set_size t));
+    write t;
+    Fiber.fork_daemon ~sw watch;
     Fiber.fork_daemon ~sw (fun () -> input_events ~on_event t);
-    fn t
+    Fiber.first
+      (fun () -> fn t)
+      (fun () ->
+        Promise.await killed;
+        failwith "terminated")
   ;;
 end

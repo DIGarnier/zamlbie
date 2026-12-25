@@ -19,7 +19,7 @@ let run () =
 
 let () =
   try run () with
-  | Failure reason ->
-    prerr_endline ("Error: " ^ String.escaped reason);
+  | exn ->
+    prerr_endline ("Error: " ^ Client.explain exn);
     exit 1
 ;;

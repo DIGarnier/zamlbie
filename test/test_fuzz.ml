@@ -35,7 +35,7 @@ let attack (type p) (phase : p Protocol.phase) message =
        (* What the client does with it. *)
        let cells = ref 0 in
        View.iter view ~f:(fun ~x ~y tile ->
-         ignore (World.render_tile (Theme.of_floor (View.floor view)) tile : Notty.image);
+         ignore (World.tile_cell (Theme.of_floor (View.floor view)) tile : Notty.attr * Uchar.t);
          if abs x > 128 || abs y > 128 then fail "impossible position" message;
          incr cells);
        if String.length message <> 2 + (3 * !cells) then fail "cells were lost" message

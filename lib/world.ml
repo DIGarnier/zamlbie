@@ -1,17 +1,17 @@
 open Notty
 
 open struct
-  let solid color : image = I.uchar A.(bg color) (Uchar.of_char ' ') 1 1
+  let solid color = (A.(bg color), Uchar.of_char ' ')
 
-  let symbol ~foreground ~background ~char_of_int : image =
-    I.uchar A.(fg foreground ++ bg background) (Uchar.of_int char_of_int) 1 1
+  let symbol ~foreground ~background ~char_of_int =
+    (A.(fg foreground ++ bg background), Uchar.of_int char_of_int)
   ;;
 
-  let stairs_up foreground background : image =
+  let stairs_up foreground background =
     symbol ~foreground ~background ~char_of_int:0x2B06
   ;;
 
-  let stairs_down foreground background : image =
+  let stairs_down foreground background =
     symbol ~foreground ~background ~char_of_int:0x2B07
   ;;
 
@@ -32,9 +32,9 @@ open struct
   ;;
 end
 
-let render_fog (theme : Theme.theme) ~alpha = solid (notty_color_of_rgb theme.fog ~alpha)
+let fog_cell (theme : Theme.theme) ~alpha = solid (notty_color_of_rgb theme.fog ~alpha)
 
-let render_tile (theme : Theme.theme) (tile : View.tile) =
+let tile_cell (theme : Theme.theme) (tile : View.tile) =
   let color rgb = notty_color_of_rgb rgb in
   match tile with
   | Human -> solid (color theme.human)

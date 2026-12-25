@@ -18,8 +18,7 @@ let make_client env =
     | Ok config ->
       Some
         (fun uri raw ->
-          let host = Option.bind (Uri.host uri) Net_support.host_of_string in
-          Tls_eio.client_of_flow config ?host raw)
+          Net_support.connect_tls config ?host:(Uri.host uri) raw)
   in
   Cohttp_eio.Client.make ~https (Eio.Stdenv.net env)
 ;;

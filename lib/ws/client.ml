@@ -3,7 +3,9 @@ open Eio.Std
 open struct
   let max_message_size = 16 * 1024 * 1024
   let sha1 s = Digestif.SHA1.(digest_string s |> to_raw_string)
-  let random_nonce () = String.init 16 (fun _ -> Char.chr (Random.int 256))
+  let random_nonce () =
+    Random.self_init ();
+    String.init 16 (fun _ -> Char.chr (Random.int 256))
 
   let show_error : Httpun_ws.Client_connection.error -> string = function
     | `Handshake_failure (response, _body) ->
@@ -36,12 +38,15 @@ open struct
 
   let connect_flow ~sw ~net ~tls ~host ~port =
     let addresses = Eio.Net.getaddrinfo_stream net host ~service:(string_of_int port) in
-    let address =
-      match addresses with
-      | address :: _ -> address
+    let rec first_reachable = function
       | [] -> failwith (Printf.sprintf "cannot resolve %s:%d" host port)
+      | [ address ] -> Eio.Net.connect ~sw net address
+      | address :: rest ->
+        (try Eio.Net.connect ~sw net address with
+         | Eio.Io _ -> first_reachable rest)
     in
-    let socket = Eio.Net.connect ~sw net address in
+    let socket = first_reachable addresses in
+    Eio.Net.setsockopt socket Eio.Net.Sockopt.TCP_NODELAY true;
     if tls
     then
       (Net_support.wrap_tls
@@ -105,6 +110,7 @@ include (struct
 
   let receive t = Frames.next t.frames
   let send t message = Frames.send t.wsd message
+  let check_alive t = Frames.check_alive t.frames t.wsd
 
   let close t =
     Frames.send_close t.wsd;
@@ -126,6 +132,9 @@ sig
 
   (** Does nothing if the connection is closing. *)
   val send : t -> string -> unit
+
+  (** Pings the server, and tells whether it has sent anything since the last call. *)
+  val check_alive : t -> bool
 
   val close : t -> unit
 end)

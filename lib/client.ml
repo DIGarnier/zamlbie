@@ -12,10 +12,10 @@ open struct
       +. (cos ((time *. 0.7) +. (noise_y *. 0.08)) *. 0.03)
     in
     let fog_alpha = 0.8 +. noise_value in
-    World.render_fog Theme.default ~alpha:(Base.Float.clamp_exn fog_alpha ~min:0.6 ~max:1.0)
+    World.fog_cell Theme.default ~alpha:(Base.Float.clamp_exn fog_alpha ~min:0.6 ~max:1.0)
   ;;
 
-  let render terminal view =
+  let render ?(status = "") terminal view =
     let window_height, window_width = (21, 21) in
     let center_x, center_y = (window_width / 2, window_height / 2) in
     let theme = Theme.of_floor (View.floor view) in
@@ -25,15 +25,25 @@ open struct
       and y = y + center_y in
       if x >= 0 && x < window_width && y >= 0 && y < window_height
       then tiles.(x).(y) <- Some tile);
-    let image =
-      I.tabulate (window_width * 2) window_height
-      @@ fun wx y ->
-      let x = wx / 2 in
+    let cell x y =
       match tiles.(x).(y) with
-      | Some tile -> World.render_tile theme tile
+      | Some tile -> World.tile_cell theme tile
       | None -> create_animated_fog (x - center_x) (y - center_y) center_x center_y
     in
-    Notty_eio.Term.image terminal image
+    (* Neighbours that look the same share one escape sequence. *)
+    let rec row y x acc =
+      if x = window_width
+      then I.hcat (List.rev acc)
+      else (
+        let ((attr, char) as first) = cell x y in
+        let rec until x' =
+          if x' < window_width && cell x' y = first then until (x' + 1) else x'
+        in
+        let next = until (x + 1) in
+        row y next (I.uchar attr char ((next - x) * 2) 1 :: acc))
+    in
+    let image = I.vcat (List.init window_height (fun y -> row y 0 [])) in
+    Notty_eio.Term.image terminal I.(image <-> string A.empty status)
   ;;
 end
 
@@ -42,6 +52,17 @@ open struct
      terminal. *)
   let printable text = String.map (fun c -> if c < ' ' || c = '\127' then '?' else c) text
 end
+
+(** A readable line about an exception. *)
+let explain exn =
+  let text =
+    match exn with
+    | Failure reason | Invalid_argument reason -> reason
+    | End_of_file -> "the input ended"
+    | exn -> Printexc.to_string exn
+  in
+  printable (String.concat " " (List.map String.trim (String.split_on_char '\n' text)))
+;;
 
 let create_game ~env ~server_url config =
   let url = server_url ^ "/create_game" in
@@ -72,12 +93,9 @@ let list_lobbies ~env ~server_url () =
               (printable lobby.config_preview))
          lobbies;
        print_endline "\nUse: dune exec client -- join <game_id>")
-  | Ok (`HttpError msg) -> Printf.printf "Server error: %s\n" (printable msg)
-  | Ok _ -> Printf.printf "Unexpected response type\n"
-  | Error err ->
-    Printf.printf
-      "Error fetching lobbies: %s\n"
-      (printable (Httpc.Raw_client.show_error err))
+  | Ok (`HttpError msg) -> failwith msg
+  | Ok _ -> failwith "unexpected response type"
+  | Error err -> failwith ("cannot fetch lobbies: " ^ Httpc.Raw_client.show_error err)
 ;;
 
 open struct
@@ -115,12 +133,21 @@ open struct
 
   (* One fiber renders whatever the server sends, the other forwards key presses.
      The first to finish decides the outcome. *)
-  let play ~env conn =
+  let play ~env ~game_id conn =
+    let status = Printf.sprintf "Game %d - arrows to move, ESC to quit" game_id in
     with_terminal ~env (fun terminal events ->
+      (* Only the newest view is worth drawing. *)
+      let latest = Latest.create () in
+      let last = ref None in
+      let rec draw () =
+        render ~status terminal (Latest.await latest);
+        draw ()
+      in
       let rec show_updates () =
         match receive conn Protocol.Playing with
         | Received (Update view) ->
-          render terminal view;
+          last := Some view;
+          Latest.put latest view;
           show_updates ()
         | Received (Game_over winner) -> Won winner
         | Closed -> Disconnected
@@ -128,36 +155,53 @@ open struct
       in
       let rec send_moves () =
         match Eio.Stream.take events with
-        | `Key (`Arrow move, []) ->
+        | `Key (`Arrow move, _) ->
           Ws.Client.send conn (Protocol.encode_command (Move move));
           send_moves ()
-        | `Key (`Escape, []) -> Quit
+        | `Key (`Escape, []) | `Key (`ASCII 'C', [ `Ctrl ]) -> Quit
+        | `Resize ->
+          Option.iter (Latest.put latest) !last;
+          send_moves ()
         | _ -> send_moves ()
       in
-      Fiber.first show_updates send_moves)
+      let clock = Eio.Stdenv.mono_clock env in
+      let rec watch_server () =
+        Eio.Time.Mono.sleep clock 10.;
+        if Ws.Client.check_alive conn then watch_server () else Disconnected
+      in
+      Fiber.any [ show_updates; send_moves; draw; watch_server ])
   ;;
 end
 
 let join_game ~env ~sw ~server_url game_id =
   let uri = Uri.of_string (server_url ^ "/join/" ^ Int.to_string game_id) in
-  let conn = Ws.Client.connect ~sw ~env uri in
-  (match receive conn Protocol.Joining with
-   | Received (Rejected reason) -> print_endline ("Joining game failed: " ^ printable reason)
-   | Closed -> print_endline "Joining game failed: disconnected from server."
+  (* Long enough for a hosted server to wake up. *)
+  let conn, answer =
+    match
+      Eio.Time.with_timeout (Eio.Stdenv.clock env) 60. (fun () ->
+        let conn = Ws.Client.connect ~sw ~env uri in
+        Ok (conn, receive conn Protocol.Joining))
+    with
+    | Ok answered -> answered
+    | Error `Timeout -> failwith "the server does not answer"
+  in
+  (match answer with
+   | Received (Rejected reason) -> failwith ("joining the game failed: " ^ reason)
+   | Closed -> failwith "joining the game failed: disconnected from server"
    | Broken reason -> failwith ("the server sent something wrong: " ^ reason)
    | Received (Joined _) ->
      (* The terminal is restored when [play] returns; safe to print. *)
-     (match play ~env conn with
+     (match play ~env ~game_id conn with
       | Won role -> print_endline (match role with Human -> "Humans won!" | Zombie -> "Zombies won!")
       | Quit -> ()
-      | Disconnected -> print_endline "Disconnected from server."
+      | Disconnected -> failwith "disconnected from server"
       | Failed reason -> failwith ("the server sent something wrong: " ^ reason)));
   Ws.Client.close conn
 ;;
 
 let offline_game ~env config =
   match Rules.validate config with
-  | Error reason -> print_endline ("Invalid game settings: " ^ reason)
+  | Error reason -> failwith ("invalid game settings: " ^ reason)
   | Ok rules ->
     let id = 0 in
     let canvas = Game.canvas rules in
@@ -167,8 +211,9 @@ let offline_game ~env config =
         wait_for_move game
       and wait_for_move game =
         match Eio.Stream.take events with
-        | `Key (`Arrow move, []) -> loop (Game.step game ~moves:(fun _ -> Some move))
-        | `Key (`Escape, []) -> ()
+        | `Resize -> loop game
+        | `Key (`Arrow move, _) -> loop (Game.step game ~moves:(fun _ -> Some move))
+        | `Key (`Escape, []) | `Key (`ASCII 'C', [ `Ctrl ]) -> ()
         | _ -> wait_for_move game
       in
       loop (Game.start ~rng:(Random.State.make_self_init ()) rules [ id ]))

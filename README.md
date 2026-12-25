@@ -154,7 +154,7 @@ dune exec client -- test
 
 ### Game Controls
 - Use arrow keys to move your character
-- Press ESC to exit the game at any time
+- Press ESC or Ctrl-C to exit the game at any time
 
 ### Game Customization
 You can customize various aspects of the game when creating a new session:
@@ -163,10 +163,10 @@ You can customize various aspects of the game when creating a new session:
 | ------------------------ | ------------------------------------ | ------- |
 | `--width`                | Width of the game map                | 20      |
 | `--height`               | Height of the game map               | 20      |
-| `--human-view-radius`    | Vision radius for human players      | 5       |
-| `--zombie-view-radius`   | Vision radius for zombie players     | 5       |
+| `--human-view-radius`    | Vision radius for human players      | 10      |
+| `--zombie-view-radius`   | Vision radius for zombie players     | 8       |
 | `--max-player-count`     | Maximum number of players            | 2       |
-| `--time-limit`           | Game time limit in seconds           | 60      |
+| `--time-limit`           | Game time limit in seconds           | 120     |
 | `--tick-delta`           | Time between game updates in seconds | 0.5     |
 | `--walls-per-floor`      | Number of walls on each floor        | 10      |
 | `--staircases-per-floor` | Number of staircases between floors  | 2       |
@@ -225,7 +225,7 @@ Priority for port configuration: `PORT` > `ZAMLBIE_SERVER_PORT` > default (7777)
 Connect your client to a remote server:
 ```bash
 # Using command-line flag
-dune exec client -- --server-url https://your-server.onrender.com create
+dune exec client -- create --server-url https://your-server.onrender.com
 
 # Using environment variable
 export ZAMLBIE_SERVER_URL=https://your-server.onrender.com
