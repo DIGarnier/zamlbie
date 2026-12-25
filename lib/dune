@@ -49,6 +49,7 @@
   client
   client_arg
   config
+  domains
   game
   game_j
   game_t

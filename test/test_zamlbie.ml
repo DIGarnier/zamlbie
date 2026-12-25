@@ -79,9 +79,38 @@ let check_slow_tick env server_url =
       Eio.Time.with_timeout_exn (Eio.Stdenv.clock env) 2. (fun () ->
         check "reason" (expect_rejected late = "Game already started!"));
       Ws.Client.close late;
-      Ws.Client.close player)
+      Ws.Client.close player);
+    let rec await_end () =
+      if Option.is_some (Match.find game_id)
+      then (
+        Eio.Time.sleep (Eio.Stdenv.clock env) 0.05;
+        await_end ())
+    in
+    Eio.Time.with_timeout_exn (Eio.Stdenv.clock env) 5. await_end;
+    Eio.Time.sleep (Eio.Stdenv.clock env) 0.05
   | Ok _ -> failwith "unexpected response to /create_game"
   | Error e -> failwith (Httpc.Raw_client.show_error e)
+;;
+
+(* Once the first domain has enough to do, a match and the connections of its players go to
+   another one. *)
+let check_other_domain env server_url ~play_full_game =
+  let create config =
+    match Network.HttpClient.post ~env (server_url ^ "/create_game") (`CreateGame config) with
+    | Ok (`GameCreated game_id) -> game_id
+    | Ok _ -> failwith "unexpected response to /create_game"
+    | Error e -> failwith (Httpc.Raw_client.show_error e)
+  in
+  let demanding =
+    { test_config with max_player_count = 1000; width = 40; height = 40; tick_delta = 0.01 }
+  in
+  let home game_id = Option.map Match.home (Match.find game_id) in
+  let home_of_demanding = home (create demanding) in
+  let game_id = create test_config in
+  check "home of a demanding match" (home_of_demanding = Some 0);
+  if Domain.recommended_domain_count () > 1 then check "home" (home game_id = Some 1);
+  let (_ : Game.role) = play_full_game game_id in
+  ()
 ;;
 
 let run_test env =
@@ -135,8 +164,7 @@ let run_test env =
     | Error e -> failwith (Httpc.Raw_client.show_error e)
   in
   await_empty_lobby 20;
-  (* Run two full games concurrently (they tick on the match-runner domain
-     pool); each starts when full and runs to the time limit. *)
+  (* Run two full games concurrently; each starts when full and runs to the time limit. *)
   let play_full_game game_id =
     Eio.Switch.run (fun sw ->
       let join () =
@@ -174,9 +202,14 @@ let run_test env =
   (match (winner_a, winner_b) with
    | (Human | Zombie), (Human | Zombie) -> ());
   check_slow_tick env server_url;
+  check_other_domain env server_url ~play_full_game;
   (* The finished game no longer appears in the lobby list. *)
   (match Network.HttpClient.get ~env (server_url ^ "/lobbies") with
-   | Ok (`Lobbies lobbies) -> check "no lobbies after game over" (lobbies = [])
+   | Ok (`Lobbies lobbies) ->
+     (* But for the demanding one, which nobody has joined. *)
+     check
+       "no lobbies after game over"
+       (List.for_all (fun (lobby : Game_t.lobby_info) -> lobby.max_players = 1000) lobbies)
    | Ok _ -> failwith "unexpected response to /lobbies"
    | Error e -> failwith (Httpc.Raw_client.show_error e));
   print_endline "all checks passed"

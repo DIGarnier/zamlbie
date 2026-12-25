@@ -41,6 +41,14 @@ let get_server_interface () : string =
   with Not_found -> default_server_interface
 ;;
 
+(* The most domains to use. Lower it where a container may only use part of the cores *)
+let get_domain_count () : int =
+  let cores = Domain.recommended_domain_count () in
+  match Option.bind (Sys.getenv_opt "ZAMLBIE_DOMAINS") int_of_string_opt with
+  | Some count when count >= 1 -> Int.min count cores
+  | Some _ | None -> cores
+;;
+
 let default_game_config : Game_t.config =
   { human_view_radius = 10;
     zombie_view_radius = 8;

@@ -478,7 +478,45 @@ let test_protocol () =
   done
 ;;
 
+(* Domains are filled one after the other, run what they are given, survive a crash, and
+   stop when idle, after which they can be started again. *)
+let test_domains () =
+  Eio_main.run (fun env ->
+    Eio.Switch.run (fun sw ->
+      let crashes = Atomic.make 0 in
+      let domains =
+        Domains.create
+          ~linger:0.02
+          ~sw
+          ~domain_mgr:(Eio.Stdenv.domain_mgr env)
+          ~clock:(Eio.Stdenv.mono_clock env)
+          ~count:3
+          ~enough:10
+          ~on_crash:(fun _ -> Atomic.incr crashes)
+          ()
+      in
+      let homes loads = List.map (fun load -> Domains.choose_home domains ~load) loads in
+      check "filled in order" (homes [ 4; 6; 1; 9; 20; 1 ] = [ 0; 0; 1; 1; 2; 0 ]);
+      Domains.release domains 1 ~load:9;
+      check "released" (homes [ 9 ] = [ 1 ]);
+      let domain_of home =
+        let id, resolve = Eio.Promise.create () in
+        Domains.run domains home (fun () ->
+          Eio.Promise.resolve resolve (Domain.self () :> int));
+        Eio.Promise.await id
+      in
+      let here = (Domain.self () :> int) in
+      check "home 0 is here" (domain_of 0 = here);
+      let first = domain_of 1 in
+      check "home 1 is elsewhere" (first <> here && domain_of 2 <> first);
+      Domains.run domains 1 (fun () -> failwith "crash");
+      check "survives a crash" (domain_of 1 = first && Atomic.get crashes = 1);
+      Eio_unix.sleep 0.3;
+      check "stops and starts again" (domain_of 1 <> first)))
+;;
+
 let () =
+  test_domains ();
   test_rules ();
   test_get ();
   test_levels ();

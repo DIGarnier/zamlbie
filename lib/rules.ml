@@ -62,3 +62,9 @@ sig
 end)
 
 let config (t : t) = (t :> Game_t.config)
+
+(** The work a game takes, in updates to send per second. *)
+let load t =
+  let { Game_t.max_player_count; tick_delta; _ } = config t in
+  int_of_float (Float.ceil (float max_player_count /. tick_delta))
+;;

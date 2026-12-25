@@ -10,36 +10,6 @@ open struct
   let log fmt = Printf.ksprintf (print_line stdout) fmt
   let log_error fmt = Printf.ksprintf (print_line stderr) fmt
 
-  (* Runs match orchestrators on a dedicated pool of domains, so game loops
-     never compete with connection handling and many matches can tick in
-     parallel. Each worker domain forks a fiber per match; matches spend most
-     of their time sleeping between ticks, so a domain can host many. *)
-  module Match_runner = struct
-    type t = (unit -> unit) Eio.Stream.t
-
-    let create ~sw ~domain_mgr domains =
-      let jobs : t = Eio.Stream.create 32 in
-      for _ = 1 to domains do
-        Fiber.fork_daemon ~sw (fun () ->
-          Eio.Domain_manager.run domain_mgr (fun () ->
-            Switch.run (fun match_sw ->
-              let rec worker () =
-                let job = Eio.Stream.take jobs in
-                Fiber.fork ~sw:match_sw (fun () ->
-                  (* A match that crashes must not take the others down. *)
-                  try job () with
-                  | Eio.Cancel.Cancelled _ as exn -> raise exn
-                  | exn -> log_error "match orchestrator crashed: %s" (Printexc.to_string exn));
-                worker ()
-              in
-              worker ())))
-      done;
-      jobs
-    ;;
-
-    let spawn t job = Eio.Stream.add t job
-  end
-
   let sha1 s = Digestif.SHA1.(digest_string s |> to_raw_string)
 
   (* Player commands are tiny. *)
@@ -52,6 +22,11 @@ open struct
   let close_timeout = 5.
   let body_timeout = 10.
   let idle_timeout = 30.
+
+  (* The updates per second one domain sends before another one is started: a quarter of
+     what it can do on a fast machine, as games that share one must also not wait for
+     each other. *)
+  let enough_load = 12_000
 
   exception Unresponsive_client
 
@@ -166,7 +141,7 @@ open struct
     Httpun.Reqd.respond_with_string reqd (Httpun.Response.create ~headers status) body
   ;;
 
-  let create_game ~clock ~runner body =
+  let create_game ~clock ~domains body =
     match Message.http_request_of_string body with
     | exception (Yojson.Json_error _ | Atdgen_runtime.Oj_run.Error _) ->
       Error (`Bad_request, "Malformed request")
@@ -175,10 +150,16 @@ open struct
       (match Rules.validate config with
        | Error reason -> Error (`Bad_request, reason)
        | Ok rules ->
-         (match Match.create rules with
-          | None -> Error (`Service_unavailable, "Too many games, try again later")
+         let load = Rules.load rules in
+         let home = Domains.choose_home domains ~load in
+         let release () = Domains.release domains home ~load in
+         (match Match.create ~home rules with
+          | None ->
+            release ();
+            Error (`Service_unavailable, "Too many games, try again later")
           | Some game_match ->
-            Match_runner.spawn runner (fun () -> Match.run ~clock game_match);
+            Domains.run domains home (fun () ->
+              Fun.protect ~finally:release (fun () -> Match.run ~clock game_match));
             Ok (Match.id game_match)))
   ;;
 
@@ -219,7 +200,7 @@ open struct
   let request_handler
         ~conn_sw
         ~clock
-        ~runner
+        ~domains
         ~activity
         _client_addr
         { Gluten.Reqd.reqd; upgrade }
@@ -231,7 +212,7 @@ open struct
       (match Httpun.Request.body_length request with
        | `Fixed length when Int64.compare length max_body_size <= 0 ->
          read_body ~conn_sw ~clock reqd ~length:(Int64.to_int length) (fun body ->
-           match create_game ~clock ~runner body with
+           match create_game ~clock ~domains body with
            | Error (status, reason) -> respond reqd status (`HttpError reason)
            | Ok game_id ->
              log "created game %d" game_id;
@@ -261,11 +242,8 @@ open struct
     Httpun.Body.Writer.close body
   ;;
 
-  let connection_handler ~clock ~runner client_addr client_socket =
-    (* Updates must leave at once, and those that can't must not pile up in the
-       system's buffer, where it is too late to skip them. *)
-    Eio.Net.setsockopt client_socket Eio.Net.Sockopt.TCP_NODELAY true;
-    Eio.Net.setsockopt client_socket Eio.Net.Sockopt.SO_SNDBUF 16384;
+  (* Answers the requests of a connection until it closes, on the current domain. *)
+  let serve ~clock ~domains client_addr client_socket =
     Switch.run (fun conn_sw ->
       let activity = ref Idle in
       let rec watch_for_idleness () =
@@ -279,11 +257,52 @@ open struct
       in
       Fiber.fork_daemon ~sw:conn_sw watch_for_idleness;
       Httpun_eio.Server.create_connection_handler
-        ~request_handler:(request_handler ~conn_sw ~clock ~runner ~activity)
+        ~request_handler:(request_handler ~conn_sw ~clock ~domains ~activity)
         ~error_handler
         ~sw:conn_sw
         client_addr
         client_socket)
+  ;;
+
+  (* The first line of what the client sent, without taking it: whoever serves the
+     connection will read it again. *)
+  let peek_first_line ~clock client_socket =
+    let buffer = Bytes.create 64 in
+    let length =
+      Eio_unix.Fd.use_exn "peek" (Eio_unix.Net.fd client_socket) (fun fd ->
+        Eio.Time.Timeout.run_exn (Eio.Time.Timeout.seconds clock idle_timeout) (fun () ->
+          Eio_unix.await_readable fd);
+        Unix.recv fd buffer 0 (Bytes.length buffer) [ MSG_PEEK ])
+    in
+    List.hd (String.split_on_char '\r' (Bytes.sub_string buffer 0 length))
+  ;;
+
+  (* The domain of the match a client is about to join. If their first request is another
+     one, or comes in pieces, they are served right here, and can still join from here. *)
+  let home_of_client ~clock client_socket =
+    match String.split_on_char ' ' (peek_first_line ~clock client_socket) with
+    | [ "GET"; target; _version ] ->
+      Option.bind (join_target target) int_of_string_opt
+      |> Fun.flip Option.bind Match.find
+      |> Option.map Match.home
+    | _ -> None
+  ;;
+
+  let connection_handler ~clock ~domains client_addr client_socket =
+    (* Updates must leave at once, and those that can't must not pile up in the
+       system's buffer, where it is too late to skip them. *)
+    Eio.Net.setsockopt client_socket Eio.Net.Sockopt.TCP_NODELAY true;
+    Eio.Net.setsockopt client_socket Eio.Net.Sockopt.SO_SNDBUF 16384;
+    match home_of_client ~clock client_socket with
+    | None | Some 0 -> serve ~clock ~domains client_addr client_socket
+    | Some home ->
+      (* From here on the other domain owns the connection, and closes it. *)
+      Eio_unix.Fd.remove (Eio_unix.Net.fd client_socket)
+      |> Option.iter (fun fd ->
+        Domains.run domains home (fun () ->
+          Switch.run (fun sw ->
+            Eio_unix.Net.import_socket_stream ~sw ~close_unix:true fd
+            |> serve ~clock ~domains client_addr)))
   ;;
 end
 
@@ -302,47 +321,41 @@ let run () =
   let net = Eio.Stdenv.net env in
   let clock = Eio.Stdenv.mono_clock env in
   let domain_mgr = Eio.Stdenv.domain_mgr env in
-  (* Split the available cores between game loops and connection handling;
-     the main domain always runs an accept loop, extra domains add more. *)
-  let total_domains = Domain.recommended_domain_count () in
-  let match_domains = Int.max 1 (total_domains / 2) in
-  let extra_accept_domains = Int.max 0 (total_domains - 1 - match_domains) in
-  log
-    "Starting server on %s:%d (%d match domain(s), %d accept domain(s))"
-    interface
-    port
-    match_domains
-    (extra_accept_domains + 1);
+  let count = Config.get_domain_count () in
+  log "Starting server on %s:%d (up to %d domain(s))" interface port count;
   let listen_address =
     `Tcp (Eio_unix.Net.Ipaddr.of_unix (Unix.inet_addr_of_string interface), port)
   in
   let listening_socket =
     Eio.Net.listen ~reuse_addr:true ~backlog:64 ~sw net listen_address
   in
-  let runner = Match_runner.create ~sw ~domain_mgr match_domains in
-  let accept_loop () =
-    Switch.run
-    @@ fun accept_sw ->
-    let rec loop () =
-      (try
-         Eio.Net.accept_fork
-           listening_socket
-           ~sw:accept_sw
-           ~on_error:(fun exn ->
-             log_error "connection error: %s" (Printexc.to_string exn))
-           (fun client_socket client_addr ->
-             connection_handler ~clock ~runner client_addr client_socket)
-       with
-       | (Eio.Io _ | Unix.Unix_error _) as exn ->
-         (* Such as running out of file descriptors: wait for some to be freed. *)
-         log_error "cannot accept connections: %s" (Printexc.to_string exn);
-         Eio.Time.Mono.sleep clock 0.1);
-      loop ()
-    in
-    loop ()
+  let on_error what exn = log_error "%s error: %s" what (Printexc.to_string exn) in
+  let domains =
+    Domains.create
+      ~sw
+      ~domain_mgr
+      ~clock
+      ~count
+      ~enough:enough_load
+      ~on_crash:(on_error "match or connection")
+      ()
   in
-  for _ = 1 to extra_accept_domains do
-    Fiber.fork_daemon ~sw (fun () -> Eio.Domain_manager.run domain_mgr accept_loop)
-  done;
+  (* This domain takes all the connections and passes them on to the home of the match they
+     join. *)
+  let rec accept_loop () =
+    (try
+       Eio.Net.accept_fork
+         listening_socket
+         ~sw
+         ~on_error:(on_error "connection")
+         (fun client_socket client_addr ->
+           connection_handler ~clock ~domains client_addr client_socket)
+     with
+     | (Eio.Io _ | Unix.Unix_error _) as exn ->
+       (* Such as running out of file descriptors: wait for some to be freed. *)
+       log_error "cannot accept connections: %s" (Printexc.to_string exn);
+       Eio.Time.Mono.sleep clock 0.1);
+    accept_loop ()
+  in
   accept_loop ()
 ;;

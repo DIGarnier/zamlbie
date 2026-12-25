@@ -40,6 +40,7 @@ include (struct
 
   type t =
     { id : int;
+      home : Domains.home;
       rules : Rules.t;
       inbox : event Eio.Stream.t;
       status : status Atomic.t;
@@ -59,6 +60,7 @@ include (struct
   ;;
 
   let id t = t.id
+  let home t = t.home
 
   module Registry = struct
     let mutex = Mutex.create ()
@@ -112,13 +114,14 @@ include (struct
       true
   ;;
 
-  let create rules =
+  let create ~home rules =
     if not (there_is_room ())
     then None
     else (
       let ended, end_ = Promise.create () in
       let t =
         { id = Atomic.fetch_and_add Registry.next_id 1;
+          home;
           rules;
           inbox = Eio.Stream.create 64;
           status = Atomic.make (Open { players = 0 });
@@ -363,9 +366,14 @@ sig
   (** Registers a new match, waiting for players. It must then be {!run}. If
       there are too many matches the oldest empty lobby is given up, and [None] is
       returned if there is no such lobby. *)
-  val create : Rules.t -> t option
+  val create : home:Domains.home -> Rules.t -> t option
 
   val id : t -> int
+
+  (** The domain it should run on, and its players' connections with it. Joining from
+      another domain works too, but costs more. *)
+  val home : t -> Domains.home
+
   val find : int -> t option
 
   (** The matches players can still join. *)

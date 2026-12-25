@@ -22,17 +22,22 @@ Zamlbie is a networked multiplayer TUI (Text-based User Interface) zombie infect
 
 ## Server Architecture
 
-The server is built for multicore OCaml and scales across all available
-cores (`Domain.recommended_domain_count`), split between two pools:
+The server uses as few cores as its load needs, and can use all of them:
 
-- **Accept domains** share a single listening socket. Each connection is
-  handled by direct-style Eio fibers: HTTP requests are answered inline and
-  `/join/:id` upgrades to a websocket session fiber.
-- **Match domains** run one *orchestrator* fiber per game. The orchestrator
-  exclusively owns its game state — no locks around game logic — and many
-  matches multiplex onto each domain since they sleep between ticks.
+- **Every match has a home domain.** One *orchestrator* fiber exclusively owns the
+  game's state, so there are no locks around game logic, and the connections of its
+  players are served on the same domain. An update goes from the game to the socket
+  without waking another core up.
+- **Domains are filled one after the other** (`Domains`). Another one is started once
+  those before it send 12,000 updates per second, and stops when it runs out of work.
+  Every domain has to stop for each minor collection of any other, so idle ones would
+  be a burden. `ZAMLBIE_DOMAINS` limits their number.
+- **The first domain takes all connections.** It looks at the first line of the request
+  without reading it, and hands the untouched socket over to the home of the match that
+  the player wants to join.
 
-Cross-domain communication is message-passing only:
+A player can also join from another domain than the match's home, for example when a
+proxy reuses a connection. All they exchange is messages:
 
 - a per-match **inbox** (`Eio.Stream`) carries join and leave events (joins are
   answered through an `Eio.Promise`),
@@ -222,6 +227,7 @@ The server supports the following environment variables:
 | `ZAMLBIE_SERVER_PORT` | Server port (fallback if PORT not set) | 7777 |
 | `ZAMLBIE_SERVER_INTERFACE` | Network interface to bind to | 0.0.0.0 |
 | `ZAMLBIE_SERVER_URL` | Client: Server URL to connect to | http://127.0.0.1:7777 |
+| `ZAMLBIE_DOMAINS` | The most cores to use | All |
 
 Priority for port configuration: `PORT` > `ZAMLBIE_SERVER_PORT` > default (7777)
 
