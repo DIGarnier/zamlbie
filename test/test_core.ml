@@ -48,6 +48,15 @@ let test_rules () =
   refused "no tick" { default with tick_delta = 0. };
   refused "nan tick" { default with tick_delta = nan };
   refused "negative radius" { default with human_view_radius = -1 };
+  refused "huge radius" { default with human_view_radius = 201 };
+  refused "huge zombie radius" { default with zombie_view_radius = 201 };
+  refused "no time" { default with time_limit = 0 };
+  refused "endless" { default with time_limit = 86_401 };
+  refused "too many floors" { default with number_of_floor = 51 };
+  refused "too many walls" { default with walls_per_floor = 10_001 };
+  refused "too many walls in all" { default with walls_per_floor = 5_000; number_of_floor = 3 };
+  refused "too many stairs" { default with staircases_per_floor = 101 };
+  refused "slow tick" { default with tick_delta = 61. };
   refused "impossible probability" { default with window_probability = 7. }
 ;;
 
@@ -110,10 +119,16 @@ let naive_visible (level : Level.t) ~(from : Level.pos) ~radius =
   let width = level.width
   and height = level.height in
   let rec cast angle step energy seen =
-    let along f = int_of_float (floor ((0.5 *. float step *. f angle) +. 0.5)) in
+    let along f = int_of_float (Float.round (0.5 *. float step *. f angle)) in
     let x = from.x + along cos
     and y = from.y + along sin in
-    if energy < 0 || x < -1 || y < -1 || x > width || y > height
+    if energy < 0
+       || abs (x - from.x) > 10
+       || abs (y - from.y) > 10
+       || x < -1
+       || y < -1
+       || x > width
+       || y > height
     then seen
     else (
       let energy =
@@ -146,7 +161,7 @@ let test_views () =
     in
     let game = Game.make_unsafe rules level players in
     (* One canvas for all, as in a match. *)
-    let canvas = Game.canvas rules in
+    let canvas = Game.canvas () in
     List.iter
       (fun ({ id; role; pos } : Game.player) ->
         let view = Option.get (Game.view game canvas id) in
@@ -208,9 +223,129 @@ let test_largest_view () =
   let game = Game.make_unsafe rules level [ viewer ] in
   let furthest = ref 0 in
   View.iter
-    (Option.get (Game.view game (Game.canvas rules) 1))
+    (Option.get (Game.view game (Game.canvas ()) 1))
     ~f:(fun ~x ~y _ -> furthest := max !furthest (max (abs x) (abs y)));
-  check "sees as far as allowed" (!furthest = 100)
+  check "sees as far as allowed" (!furthest = 10)
+;;
+
+(* Whoever sees a cell can be seen from it, on open ground. *)
+let test_symmetry () =
+  for radius = 0 to 12 do
+    let config = { open_field with width = 41; height = 41; human_view_radius = radius } in
+    let rules = rules { config with number_of_floor = 1 } in
+    let viewer = { Game.id = 1; role = Human; pos = { x = 20; y = 20; z = 0 } } in
+    let game = Game.make_unsafe rules (Level.empty rules) [ viewer ] in
+    let cells = ref [] in
+    View.iter
+      (Option.get (Game.view game (Game.canvas ()) 1))
+      ~f:(fun ~x ~y _ -> cells := (x, y) :: !cells);
+    List.iter (fun (x, y) -> check "symmetric" (List.mem (-x, -y) !cells)) !cells
+  done
+;;
+
+(* One tick, written the obvious way: against walls, windows, stairs, edges and
+   players of every floor. *)
+let test_steps () =
+  let moved = ref 0
+  and climbed = ref 0
+  and infected = ref 0 in
+  for _ = 1 to 500 do
+    let config =
+      { (random_config ()) with
+        width = 1 + int 6;
+        height = 3 + int 4;
+        max_player_count = 1
+      }
+    in
+    let rules = rules config in
+    let level = Level.generate ~rng rules in
+    let walkable =
+      List.filter (fun pos -> Level.walkable (Level.tile level pos)) (positions level)
+      |> Array.of_list
+    in
+    let players =
+      List.init 5 (fun id ->
+        let role : Game.role = if int 3 = 0 then Zombie else Human in
+        { Game.id; role; pos = walkable.(int (Array.length walkable)) })
+    in
+    let choices = [| None; Some `Up; Some `Down; Some `Left; Some `Right |] in
+    let moves = Array.init 5 (fun _ -> choices.(int 5)) in
+    let arrive (p : Game.player) =
+      let { Level.x; y; z } = p.pos in
+      let x, y =
+        match moves.(p.id) with
+        | None -> (x, y)
+        | Some `Up -> (x, y - 1)
+        | Some `Down -> (x, y + 1)
+        | Some `Left -> (x - 1, y)
+        | Some `Right -> (x + 1, y)
+      in
+      match Level.get level ~x ~y ~z with
+      | Wall | Glass | Outside -> p.pos
+      | Empty -> { x; y; z }
+      | Stairs_up -> { x; y; z = z + 1 }
+      | Stairs_down -> { x; y; z = z - 1 }
+    in
+    (* Those who start on a staircase take it even if they can't move. *)
+    let arrive (p : Game.player) =
+      let pos = arrive p in
+      if pos = p.pos then Level.follow_stairs level pos else pos
+    in
+    let game = Game.make_unsafe rules level players in
+    let after = (Game.step game ~moves:(fun id -> moves.(id))).players in
+    List.iter2
+      (fun (p : Game.player) (p' : Game.player) ->
+        let pos = arrive p in
+        let bitten =
+          List.exists (fun (q : Game.player) -> q.role = Zombie && arrive q = pos) players
+        in
+        check "where a step leads" (p'.id = p.id && p'.pos = pos);
+        check "who a step infects" (p'.role = if bitten then Zombie else p.role);
+        if pos <> p.pos then incr moved;
+        if pos.z <> p.pos.z then incr climbed;
+        if p.role <> p'.role then incr infected)
+      players
+      after
+  done;
+  check "steps were varied" (!moved > 500 && !climbed > 20 && !infected > 50)
+;;
+
+(* Generated levels contain what was asked for, everywhere, and starts are fair. *)
+let test_variety () =
+  let config = { default with window_probability = 1.; walls_per_floor = 8 } in
+  let rules = rules config in
+  let area = config.width * config.height in
+  let walls = Array.make (area * 3) false
+  and starts = Array.make area false
+  and zombies = Array.make 2 0 in
+  for _ = 1 to 2000 do
+    let game = Game.start ~rng rules [ 0; 1 ] in
+    let count tile z =
+      List.length
+        (List.filter
+           (fun (pos : Level.pos) -> pos.z = z && Level.tile game.level pos = tile)
+           (positions game.level))
+    in
+    for z = 0 to 1 do
+      check "stairs up" (count Stairs_up z = 2);
+      check "stairs down" (count Stairs_down (z + 1) = 2)
+    done;
+    List.iter
+      (fun (pos : Level.pos) ->
+        match Level.tile game.level pos with
+        | Wall | Glass -> walls.((((pos.z * 20) + pos.y) * 20) + pos.x) <- true
+        | _ -> ())
+      (positions game.level);
+    List.iter
+      (fun (p : Game.player) ->
+        starts.((p.pos.y * 20) + p.pos.x) <- true;
+        if p.role = Zombie then zombies.(p.id) <- zombies.(p.id) + 1)
+      game.players;
+    check "windows" (List.exists (fun pos -> Level.tile game.level pos = Glass) (positions game.level))
+  done;
+  check "walls anywhere" (Array.for_all Fun.id walls);
+  check "starts anywhere" (Array.for_all Fun.id starts);
+  check "anyone can be the zombie" (abs (zombies.(0) - 1000) < 150)
 ;;
 
 let player id (role : Game.role) x y = { Game.id; role; pos = { x; y; z = 0 } }
@@ -231,6 +366,8 @@ let test_game () =
   check "zombies win" (Game.winner moved ~elapsed:0. = Some Zombie);
   check "even at the last moment" (Game.winner moved ~elapsed:10. = Some Zombie);
   check "a game is immutable" (role game 2 = Human);
+  check "humans win if no zombie is left"
+    (Game.winner (Game.remove_player game 1) ~elapsed:0. = Some Human);
   let against_edge = Game.step game ~moves:(fun _ -> Some `Up) in
   check "the map has an edge" (against_edge.players = game.players);
   let started = Game.start ~rng rules [ 5; 6; 7 ] in
@@ -348,6 +485,9 @@ let () =
   test_views ();
   test_largest_view ();
   test_game ();
+  test_symmetry ();
+  test_steps ();
+  test_variety ();
   test_lifecycle ();
   test_protocol ();
   print_endline "core: all checks passed"

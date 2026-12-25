@@ -72,7 +72,7 @@ let random_view () =
   let builder = View.Builder.create ~max_cells:count in
   let tiles = [| View.Floor; Wall; Glass; Stairs_up; Stairs_down; Human; Zombie |] in
   let cells =
-    List.init count (fun _ -> (int 255 - 127, int 255 - 127, tiles.(int 7)))
+    List.init count (fun _ -> (int 21 - 10, int 21 - 10, tiles.(int 7)))
   in
   let floor = int 50 in
   View.Builder.start builder ~floor;
@@ -117,7 +117,7 @@ let too_far_is_refused () =
       match View.Builder.add builder ~x ~y Floor with
       | () -> failwith "a position that doesn't fit was accepted"
       | exception Invalid_argument _ -> ())
-    [ (128, 0); (0, 128); (-128, 0); (0, -128); (max_int, 0); (min_int, 0) ]
+    [ (11, 0); (0, 11); (-11, 0); (0, -11); (max_int, 0); (min_int, 0) ]
 ;;
 
 let () =

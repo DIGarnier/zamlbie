@@ -16,7 +16,8 @@ open struct
   ;;
 
   let render ?(status = "") terminal view =
-    let window_height, window_width = (21, 21) in
+    let window_width = (2 * View.max_offset) + 1 in
+    let window_height = window_width in
     let center_x, center_y = (window_width / 2, window_height / 2) in
     let theme = Theme.of_floor (View.floor view) in
     let tiles = Array.make_matrix window_width window_height None in
@@ -192,7 +193,8 @@ let join_game ~env ~sw ~server_url game_id =
    | Received (Joined _) ->
      (* The terminal is restored when [play] returns; safe to print. *)
      (match play ~env ~game_id conn with
-      | Won role -> print_endline (match role with Human -> "Humans won!" | Zombie -> "Zombies won!")
+      | Won Human -> print_endline "Humans won!"
+      | Won Zombie -> print_endline "Zombies won!"
       | Quit -> ()
       | Disconnected -> failwith "disconnected from server"
       | Failed reason -> failwith ("the server sent something wrong: " ^ reason)));
@@ -204,7 +206,7 @@ let offline_game ~env config =
   | Error reason -> failwith ("invalid game settings: " ^ reason)
   | Ok rules ->
     let id = 0 in
-    let canvas = Game.canvas rules in
+    let canvas = Game.canvas () in
     with_terminal ~env (fun terminal events ->
       let rec loop game =
         Option.iter (render terminal) (Game.view game canvas id);

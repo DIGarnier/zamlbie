@@ -93,20 +93,21 @@ let follow_stairs t pos =
   | Empty | Wall | Glass | Outside -> pos
 ;;
 
-(** A map without any wall or staircase, shown while waiting for players. *)
+(** A map without any wall or staircase. *)
 let empty rules =
   let { Game_t.width; height; number_of_floor = floors; _ } = Rules.config rules in
   init ~width ~height ~floors (fun _ -> Empty)
 ;;
 
 open struct
-  let shuffle ~rng cells =
-    for i = Array.length cells - 1 downto 1 do
-      let j = Random.State.int rng (i + 1) in
-      let cell = cells.(i) in
-      cells.(i) <- cells.(j);
-      cells.(j) <- cell
-    done
+  (* One step of a shuffle: puts one of the cells from the [i]th on, at random, in the
+     [i]th place. Doing it for the first few only is enough to draw them. *)
+  let draw_nth ~rng cells i =
+    let j = Random.State.int_in_range rng ~min:i ~max:(Array.length cells - 1) in
+    let cell = cells.(j) in
+    cells.(j) <- cells.(i);
+    cells.(i) <- cell;
+    cell
   ;;
 end
 
@@ -148,14 +149,13 @@ let generate ~rng rules =
   in
   if config.staircases_per_floor > 0
   then (
-    (* Every row but the first and last, in random order. *)
+    (* Every row but the first and last. *)
     let candidates = Array.init (width * (height - 2)) (fun i -> i + width) in
     for z = 0 to floors - 2 do
-      shuffle ~rng candidates;
       let rec go i missing =
         if missing > 0 && i < Array.length candidates
         then (
-          let cell = candidates.(i) in
+          let cell = draw_nth ~rng candidates i in
           let placed = place_staircase { x = cell mod width; y = cell / width; z } in
           go (i + 1) (if placed then missing - 1 else missing))
       in
@@ -190,11 +190,17 @@ let generate ~rng rules =
 (** [spawns ~rng t n] are [n] distinct empty cells of the ground floor, or as many
     as there are. *)
 let spawns ~rng t n =
-  let cells =
-    Seq.init (t.width * t.height) (fun i -> { x = i mod t.width; y = i / t.width; z = 0 })
-    |> Seq.filter (fun pos -> tile t pos = Empty)
-    |> Array.of_seq
+  let pos i = { x = i mod t.width; y = i / t.width; z = 0 } in
+  let is_empty i = tile t (pos i) = Empty in
+  let cells = Array.init (t.width * t.height) Fun.id in
+  let rec draw i missing =
+    if missing = 0 || i = Array.length cells
+    then []
+    else (
+      let cell = draw_nth ~rng cells i in
+      if is_empty cell
+      then pos cell :: draw (i + 1) (missing - 1)
+      else draw (i + 1) missing)
   in
-  shuffle ~rng cells;
-  Array.to_seq cells |> Seq.take n |> List.of_seq
+  draw 0 n
 ;;

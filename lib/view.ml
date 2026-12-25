@@ -9,8 +9,9 @@ type tile =
   | Human
   | Zombie
 
-(** The furthest a cell can be from the player, along each axis. *)
-let max_offset = 127
+(** The furthest a cell can be from the player, along each axis. It is what the client
+    can show: sending more would only help those who cheat. *)
+let max_offset = 10
 
 include (struct
   (* The floor, then 3 bytes per visible cell: its position relative to the player,

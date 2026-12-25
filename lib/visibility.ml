@@ -4,69 +4,76 @@
 include (struct
   let ray_count = 32
 
-  (* Cells are numbered on a grid one cell larger than the map on every side, to
-     include its outer edge. *)
+  (* Cells are numbered on a window centred on the player, as large as a view. *)
+  let reach = View.max_offset
+  let stride = (2 * reach) + 1
+
+  (* A ray advances by half a cell at a time. In [reach + 1] diagonals it is out of
+     the window in any direction. *)
+  let ray_length = 1 + int_of_float (Float.ceil (2. *. Float.sqrt 2. *. float (reach + 1)))
+
+  (* Rays all start from the player, so the cells they cross are the same for
+     everyone: ray [r] crosses [rays.(r * ray_length)] and those that follow, up to
+     [out_of_view]. *)
   type t =
-    { width : int;
-      height : int;
-      stride : int;
-      (* Rays all start from the player, so the cells they cross are the same
-         relative to any player: ray [r] crosses the offsets found at
-         [r * ray_length .. (r + 1) * ray_length - 1]. *)
-      ray_length : int;
-      dx : int array;
-      dy : int array;
+    { rays : int array;
       (* [marks.(cell)] is [seen] if the cell is visible in the current scan and
          [seen + 1] if it was also claimed; anything lower is from older scans. *)
       marks : int array;
       mutable seen : int;
       (* The visible cells are [cells.(0) .. cells.(count - 1)]. *)
       cells : int array;
-      mutable count : int
+      mutable count : int;
+      mutable from_x : int;
+      mutable from_y : int
     }
 
-  let create rules =
-    let config = Rules.config rules in
-    let width = config.width
-    and height = config.height in
-    let ray_length = 1 + Int.max config.human_view_radius config.zombie_view_radius in
-    let offsets along =
-      Array.init (ray_count * ray_length) (fun i ->
-        let angle = 2. *. Float.pi *. float (i / ray_length) /. float ray_count in
-        let distance = 0.5 *. float (i mod ray_length) in
-        int_of_float (Float.floor ((distance *. along angle) +. 0.5)))
+  let out_of_view = -1
+
+  let create () =
+    let cell_crossed i =
+      let angle = 2. *. Float.pi *. float (i / ray_length) /. float ray_count in
+      let distance = 0.5 *. float (i mod ray_length) in
+      let along f = int_of_float (Float.round (distance *. f angle)) in
+      let dx = along cos
+      and dy = along sin in
+      if abs dx > reach || abs dy > reach
+      then out_of_view
+      else ((dy + reach) * stride) + dx + reach
     in
-    let cell_count = (width + 2) * (height + 2) in
-    { width;
-      height;
-      stride = width + 2;
-      ray_length;
-      dx = offsets cos;
-      dy = offsets sin;
-      marks = Array.make cell_count 0;
+    { rays = Array.init (ray_count * ray_length) cell_crossed;
+      marks = Array.make (stride * stride) 0;
       seen = 0;
-      cells = Array.make cell_count 0;
-      count = 0
+      cells = Array.make (stride * stride) 0;
+      count = 0;
+      from_x = 0;
+      from_y = 0
     }
   ;;
 
-  let[@inline] [@zero_alloc] cell t ~x ~y = ((y + 1) * t.stride) + x + 1
+  let[@inline] [@zero_alloc] x_of_cell t cell = t.from_x + (cell mod stride) - reach
+  let[@inline] [@zero_alloc] y_of_cell t cell = t.from_y + (cell / stride) - reach
 
   let[@zero_alloc] scan t level ~(from : Level.pos) ~radius =
     t.seen <- t.seen + 2;
     t.count <- 0;
-    let { Level.x = px; y = py; z } = from in
-    let radius = if radius < t.ray_length then radius else t.ray_length - 1 in
+    let { Level.x; y; z } = from in
+    t.from_x <- x;
+    t.from_y <- y;
     for ray = 0 to ray_count - 1 do
-      let i = ref (ray * t.ray_length) in
+      let i = ref (ray * ray_length) in
       let energy = ref radius in
       while !energy >= 0 do
-        let x = px + t.dx.(!i)
-        and y = py + t.dy.(!i) in
-        if x < -1 || y < -1 || x > t.width || y > t.height
-        then energy := -1 (* Out of the map: a straight ray never comes back. *)
+        let cell = t.rays.(!i) in
+        let x = x_of_cell t cell
+        and y = y_of_cell t cell in
+        if cell = out_of_view
+           || x < -1
+           || y < -1
+           || x > level.Level.width
+           || y > level.height
+        then energy := -1 (* A straight ray never comes back. *)
         else (
-          let cell = cell t ~x ~y in
           if t.marks.(cell) < t.seen
           then (
             t.marks.(cell) <- t.seen;
@@ -75,6 +82,7 @@ include (struct
           (match Level.get level ~x ~y ~z with
            | Wall -> energy := -1
            | Glass -> energy := if !energy > 1 then !energy - 2 else -1
+           (* A ray can run along the edge of the map. *)
            | Empty | Stairs_up | Stairs_down | Outside ->
              energy := !energy - 1);
           incr i)
@@ -83,18 +91,20 @@ include (struct
   ;;
 
   let[@zero_alloc] claim t ~x ~y =
-    x >= -1
-    && y >= -1
-    && x <= t.width
-    && y <= t.height
+    let dx = x - t.from_x
+    and dy = y - t.from_y in
+    dx >= -reach
+    && dy >= -reach
+    && dx <= reach
+    && dy <= reach
     &&
-    let cell = cell t ~x ~y in
+    let cell = ((dy + reach) * stride) + dx + reach in
     t.marks.(cell) = t.seen
     && (t.marks.(cell) <- t.seen + 1;
         true)
   ;;
 
-  let max_cells t = Array.length t.cells
+  let max_cells = stride * stride
 
   let[@zero_alloc] rec next_unclaimed t i =
     if i >= t.count
@@ -104,19 +114,19 @@ include (struct
     else next_unclaimed t (i + 1)
   ;;
 
-  let[@zero_alloc] cell_x t i = (t.cells.(i) mod t.stride) - 1
-  let[@zero_alloc] cell_y t i = (t.cells.(i) / t.stride) - 1
+  let[@zero_alloc] cell_x t i = x_of_cell t t.cells.(i)
+  let[@zero_alloc] cell_y t i = y_of_cell t t.cells.(i)
 end :
 sig
-  (** Precomputed rays and working memory for one level. Not thread-safe: each
-      match owns its own. *)
+  (** Precomputed rays and working memory. Not thread-safe: each match owns its
+      own. *)
   type t
 
-  val create : Rules.t -> t
+  val create : unit -> t
 
   (** [scan t level ~from ~radius] finds the cells visible from [from], replacing
       the result of the previous scan. The map's outer edge, one cell around it,
-      is visible too. The radius is capped to the largest one in the rules. *)
+      is visible too. Nothing further than [View.max_offset] is. *)
   val scan : t -> Level.t -> from:Level.pos -> radius:int -> unit
   [@@zero_alloc]
 
@@ -127,7 +137,7 @@ sig
   [@@zero_alloc]
 
   (** The most cells a scan can find. *)
-  val max_cells : t -> int
+  val max_cells : int
 
   (** [next_unclaimed t i] is the first visible cell that nobody claimed from the
       [i]th on, or -1. *)

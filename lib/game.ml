@@ -117,10 +117,10 @@ end)
 
 (** Who has won, if the game is over [elapsed] seconds after it started. *)
 let winner t ~elapsed =
-  let is_human player = player.role = Human in
-  if not (List.exists is_human t.players)
+  let nobody_is role = not (List.exists (fun player -> player.role = role) t.players) in
+  if nobody_is Human
   then Some Zombie
-  else if elapsed >= float (Rules.config t.rules).time_limit
+  else if nobody_is Zombie || elapsed >= float (Rules.config t.rules).time_limit
   then Some Human
   else None
 ;;
@@ -131,10 +131,10 @@ type canvas =
     builder : View.Builder.t
   }
 
-let canvas rules =
-  let visibility = Visibility.create rules in
-  let builder = View.Builder.create ~max_cells:(Visibility.max_cells visibility) in
-  { visibility; builder }
+let canvas () =
+  { visibility = Visibility.create ();
+    builder = View.Builder.create ~max_cells:Visibility.max_cells
+  }
 ;;
 
 open struct
@@ -204,10 +204,20 @@ let view t canvas id =
     Some (View.Builder.finish canvas.builder)
 ;;
 
-(** What a player sees while waiting for the game to start. *)
+(** What a player sees while waiting for the game to start: the corner of an empty
+    map. *)
 let waiting_view rules =
+  let config = Rules.config rules in
+  let visible_part size = Int.min size (View.max_offset + 1) in
+  let level =
+    Level.init
+      ~width:(visible_part config.width)
+      ~height:(visible_part config.height)
+      ~floors:1
+      (fun _ -> Empty)
+  in
   let viewer = { id = 0; role = Human; pos = { x = 0; y = 0; z = 0 } } in
-  let canvas = canvas rules in
-  draw canvas (Rules.config rules) (Level.empty rules) [] viewer;
+  let canvas = canvas () in
+  draw canvas config level [] viewer;
   View.Builder.finish canvas.builder
 ;;

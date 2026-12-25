@@ -67,24 +67,30 @@ include (struct
     let find id = with_matches (fun matches -> Hashtbl.find_opt matches id)
     let add t = with_matches (fun matches -> Hashtbl.replace matches t.id t)
     let remove t = with_matches (fun matches -> Hashtbl.remove matches t.id)
+    let count () = with_matches Hashtbl.length
     let to_list () = with_matches (fun matches -> List.of_seq (Hashtbl.to_seq_values matches))
   end
 
   let find = Registry.find
 
+  let max_matches = 2000
+
   let create rules =
-    let ended, end_ = Promise.create () in
-    let t =
-      { id = Atomic.fetch_and_add Registry.next_id 1;
-        rules;
-        inbox = Eio.Stream.create 64;
-        status = Atomic.make (Open { players = 0 });
-        ended;
-        end_
-      }
-    in
-    Registry.add t;
-    t
+    if Registry.count () >= max_matches
+    then None
+    else (
+      let ended, end_ = Promise.create () in
+      let t =
+        { id = Atomic.fetch_and_add Registry.next_id 1;
+          rules;
+          inbox = Eio.Stream.create 64;
+          status = Atomic.make (Open { players = 0 });
+          ended;
+          end_
+        }
+      in
+      Registry.add t;
+      Some t)
   ;;
 
   let lobbies () =
@@ -111,7 +117,8 @@ include (struct
 
   let run ~clock t =
     let rng = Random.State.make_self_init () in
-    let canvas = lazy (Game.canvas t.rules) in
+    let canvas = lazy (Game.canvas ()) in
+    let waiting_view = lazy (Game.waiting_view t.rules) in
     let seats : (int, Seat.t) Hashtbl.t = Hashtbl.create 8 in
     let show (seat : Seat.t) view = Latest.put seat.screens (View view) in
     let show_all screen =
@@ -138,7 +145,7 @@ include (struct
          | Ok lifecycle ->
            Hashtbl.replace seats seat.id seat;
            publish_status lifecycle;
-           show seat (Game.waiting_view t.rules);
+           show seat (Lazy.force waiting_view);
            Promise.resolve reply (Ok ());
            lifecycle)
     in
@@ -151,6 +158,7 @@ include (struct
       let seconds = (Rules.config t.rules).tick_delta in
       Mtime.Span.of_uint64_ns (Int64.of_float (seconds *. 1e9))
     in
+    let time_limit = Mtime.Span.((Rules.config t.rules).time_limit * s) in
     let now () = Eio.Time.Mono.now clock in
     let after time span = Option.value (Mtime.add_span time span) ~default:time in
     let seconds_since start =
@@ -183,7 +191,7 @@ include (struct
         | None -> lifecycle
         | Some event -> handle_events_until time (handle lifecycle event))
     in
-    let empty_lobby_span = Mtime.Span.(10 * min) in
+    let empty_lobby_span = Mtime.Span.(1 * min) in
     let rec wait_for_players lifecycle =
       match lifecycle.Lifecycle.phase with
       | Lobby [] ->
@@ -192,11 +200,18 @@ include (struct
          | None -> wait_for_players (Lifecycle.expire lifecycle))
       | Lobby _ -> wait_for_players (handle lifecycle (Eio.Stream.take t.inbox))
       | Running game ->
+        (* Keys pressed while waiting don't count. *)
+        Hashtbl.iter
+          (fun _ (seat : Seat.t) -> ignore (Latest.take seat.moves : Game.move option))
+          seats;
         show_game game;
         let start = now () in
         play lifecycle ~start ~next_tick:(after start period)
       | Over outcome -> outcome
     and play lifecycle ~start ~next_tick =
+      (* The last tick comes early if the time is up before. *)
+      let time_up = after start time_limit in
+      let next_tick = if Mtime.is_earlier time_up ~than:next_tick then time_up else next_tick in
       let lifecycle = handle_events_until next_tick lifecycle in
       let lifecycle = Lifecycle.tick lifecycle ~moves ~elapsed:(seconds_since start) in
       match lifecycle.Lifecycle.phase with
@@ -204,13 +219,14 @@ include (struct
       | Lobby _ -> wait_for_players lifecycle
       | Running game ->
         show_game game;
-        (* After falling behind, carry on from now instead of catching up. *)
+        (* After falling behind, don't catch up. A match that is always late must also
+           sleep, or the others on its domain would never run. *)
         let next_tick = after next_tick period
         and now = now () in
         play
           lifecycle
           ~start
-          ~next_tick:(if Mtime.is_earlier next_tick ~than:now then now else next_tick)
+          ~next_tick:(if Mtime.is_earlier next_tick ~than:now then after now period else next_tick)
     in
     Fun.protect
       ~finally:(fun () ->
@@ -287,8 +303,9 @@ sig
 
   val refusal_to_string : refusal -> string
 
-  (** Registers a new match, waiting for players. It must then be {!run}. *)
-  val create : Rules.t -> t
+  (** Registers a new match, waiting for players. It must then be {!run}. [None] if
+      there are too many already. *)
+  val create : Rules.t -> t option
 
   val id : t -> int
   val find : int -> t option
@@ -296,9 +313,9 @@ sig
   (** The matches players can still join. *)
   val lobbies : unit -> Game_t.lobby_list
 
-  (** Runs the match until it is over; a lobby that stays empty for ten minutes is
-      abandoned. Whatever happens, it is then unregistered
-      and every player is told. *)
+  (** Runs the match until it is over; a lobby that stays empty for a minute is
+      abandoned. Whatever happens, it is then unregistered and every player is
+      told. *)
   val run : clock:_ Eio.Time.Mono.t -> t -> unit
 
   (** [with_seat id f] joins a match and calls [f] with the seat obtained. The

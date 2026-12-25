@@ -77,8 +77,8 @@ The compiler also checks that:
 
 - only data that can't be raced on goes through a `Latest` mailbox (its type
   parameter must have the kind `value mod contended portable`),
-- computing what a player sees allocates nothing (`[@zero_alloc]` on
-  `Visibility.scan`).
+- drawing what a player sees allocates nothing but the resulting message
+  (`[@zero_alloc]` on `Game.draw`), and a view never goes further than the screen.
 
 Eio and gluten are the ordinary upstream releases, with no mode
 annotations: `Eio.Domain_manager.run` and `Eio.Stream` accept any value, so for
@@ -163,7 +163,7 @@ You can customize various aspects of the game when creating a new session:
 | ------------------------ | ------------------------------------ | ------- |
 | `--width`                | Width of the game map                | 20      |
 | `--height`               | Height of the game map               | 20      |
-| `--human-view-radius`    | Vision radius for human players      | 10      |
+| `--human-view-radius`    | Vision radius for human players (the screen shows 10 cells) | 10      |
 | `--zombie-view-radius`   | Vision radius for zombie players     | 8       |
 | `--max-player-count`     | Maximum number of players            | 2       |
 | `--time-limit`           | Game time limit in seconds           | 120     |

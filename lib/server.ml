@@ -1,8 +1,14 @@
 open Eio.Std
 
 open struct
-  let log fmt = Printf.printf (fmt ^^ "\n%!")
-  let log_error fmt = Printf.eprintf (fmt ^^ "\n%!")
+  (* A log that can't be written, such as on a full disk, must not stop the server. *)
+  let print_line channel line =
+    try Printf.fprintf channel "%s\n%!" line with
+    | Sys_error _ -> ()
+  ;;
+
+  let log fmt = Printf.ksprintf (print_line stdout) fmt
+  let log_error fmt = Printf.ksprintf (print_line stderr) fmt
 
   (* Runs match orchestrators on a dedicated pool of domains, so game loops
      never compete with connection handling and many matches can tick in
@@ -45,6 +51,7 @@ open struct
   let stall_timeout = 30.
   let close_timeout = 5.
   let body_timeout = 10.
+  let idle_timeout = 30.
 
   exception Unresponsive_client
 
@@ -63,13 +70,14 @@ open struct
       incr sent
     in
     (* Ends the session if a send takes too long, or if the client vanished without a
-       word: between one and two times [stall_timeout]. A single fiber watches over all sends, as a timeout for each
-       would cost more than sending. *)
-    let rec watch_for_stall previously_sent =
+       word: between one and two times [stall_timeout]. A single fiber watches over all
+       sends, as a timeout for each would cost more than sending. *)
+    let rec watch_for_stall previously_in_flight =
       Eio.Time.Mono.sleep clock stall_timeout;
-      if (!sending && !sent = previously_sent) || not (Ws.Frames.check_alive frames wsd)
-      then raise Unresponsive_client;
-      watch_for_stall !sent
+      let in_flight = if !sending then Some !sent else None in
+      let is_stuck = Option.is_some in_flight && in_flight = previously_in_flight in
+      if is_stuck || not (Ws.Frames.check_alive frames wsd) then raise Unresponsive_client;
+      watch_for_stall in_flight
     in
     let rec show_screens () =
       match Match.Seat.next_screen seat with
@@ -96,7 +104,7 @@ open struct
       send (Joined (Match.Seat.id seat));
       show_screens ()
     in
-    Fiber.any [ send_events; handle_commands; (fun () -> watch_for_stall !sent) ]
+    Fiber.any [ send_events; handle_commands; (fun () -> watch_for_stall None) ]
   ;;
 
   let websocket_session ~clock ~wsd ~frames match_id =
@@ -161,14 +169,17 @@ open struct
   let create_game ~clock ~runner body =
     match Message.http_request_of_string body with
     | exception (Yojson.Json_error _ | Atdgen_runtime.Oj_run.Error _) ->
-      Error "Malformed request"
-    | `GetLobbies -> Error "Invalid request type for /create_game"
+      Error (`Bad_request, "Malformed request")
+    | `GetLobbies -> Error (`Bad_request, "Invalid request type for /create_game")
     | `CreateGame config ->
-      Rules.validate config
-      |> Result.map (fun rules ->
-        let game_match = Match.create rules in
-        Match_runner.spawn runner (fun () -> Match.run ~clock game_match);
-        Match.id game_match)
+      (match Rules.validate config with
+       | Error reason -> Error (`Bad_request, reason)
+       | Ok rules ->
+         (match Match.create rules with
+          | None -> Error (`Service_unavailable, "Too many games, try again later")
+          | Some game_match ->
+            Match_runner.spawn runner (fun () -> Match.run ~clock game_match);
+            Ok (Match.id game_match)))
   ;;
 
   let join_target target =
@@ -180,8 +191,15 @@ open struct
     else None
   ;;
 
-  let upgrade_to_websocket ~conn_sw ~clock reqd upgrade match_id =
+  (* What happened on a connection since it was last looked at. *)
+  type activity =
+    | Idle
+    | Request
+    | Websocket  (** For good. The session then watches over the client. *)
+
+  let upgrade_to_websocket ~conn_sw ~clock ~activity reqd upgrade match_id =
     let upgrade_handler () =
+      activity := Websocket;
       let frames = Ws.Frames.create ~max_message_size in
       let ws_connection =
         Httpun_ws.Server_connection.create_websocket (fun wsd ->
@@ -198,7 +216,15 @@ open struct
     | Error error -> respond reqd `Bad_request (`HttpError error)
   ;;
 
-  let request_handler ~conn_sw ~clock ~runner _client_addr { Gluten.Reqd.reqd; upgrade } =
+  let request_handler
+        ~conn_sw
+        ~clock
+        ~runner
+        ~activity
+        _client_addr
+        { Gluten.Reqd.reqd; upgrade }
+    =
+    activity := Request;
     let request : Httpun.Request.t = Httpun.Reqd.request reqd in
     match (request.meth, request.target) with
     | `POST, "/create_game" ->
@@ -206,7 +232,7 @@ open struct
        | `Fixed length when Int64.compare length max_body_size <= 0 ->
          read_body ~conn_sw ~clock reqd ~length:(Int64.to_int length) (fun body ->
            match create_game ~clock ~runner body with
-           | Error reason -> respond reqd `Bad_request (`HttpError reason)
+           | Error (status, reason) -> respond reqd status (`HttpError reason)
            | Ok game_id ->
              log "created game %d" game_id;
              respond reqd `OK (`GameCreated game_id))
@@ -216,7 +242,8 @@ open struct
     | `GET, "/lobbies" -> respond reqd `OK (`Lobbies (Match.lobbies ()))
     | `GET, target ->
       (match Option.map int_of_string_opt (join_target target) with
-       | Some (Some match_id) -> upgrade_to_websocket ~conn_sw ~clock reqd upgrade match_id
+       | Some (Some match_id) ->
+         upgrade_to_websocket ~conn_sw ~clock ~activity reqd upgrade match_id
        | Some None -> respond reqd `Bad_request (`HttpError "Invalid game id")
        | None -> respond reqd `Not_found (`HttpError "Not found"))
     | _ -> respond reqd `Not_found (`HttpError "Not found")
@@ -240,8 +267,19 @@ open struct
     Eio.Net.setsockopt client_socket Eio.Net.Sockopt.TCP_NODELAY true;
     Eio.Net.setsockopt client_socket Eio.Net.Sockopt.SO_SNDBUF 16384;
     Switch.run (fun conn_sw ->
+      let activity = ref Idle in
+      let rec watch_for_idleness () =
+        Eio.Time.Mono.sleep clock idle_timeout;
+        match !activity with
+        | Websocket -> `Stop_daemon
+        | Idle -> raise Unresponsive_client
+        | Request ->
+          activity := Idle;
+          watch_for_idleness ()
+      in
+      Fiber.fork_daemon ~sw:conn_sw watch_for_idleness;
       Httpun_eio.Server.create_connection_handler
-        ~request_handler:(request_handler ~conn_sw ~clock ~runner)
+        ~request_handler:(request_handler ~conn_sw ~clock ~runner ~activity)
         ~error_handler
         ~sw:conn_sw
         client_addr
@@ -251,6 +289,10 @@ end
 
 (** Runs the server, forever. *)
 let run () =
+  (* As process 1 of a container, the default action of these would be ignored. *)
+  List.iter
+    (fun signal -> Sys.Safe.set_signal signal (Signal_handle (fun _ -> Unix._exit 0)))
+    [ Sys.sigterm; Sys.sigint ];
   let port = Config.get_server_port () in
   let interface = Config.get_server_interface () in
   Eio_main.run

@@ -8,7 +8,9 @@
 include (struct
   type t = Game_t.config
 
-  let max_cells = 1_000_000
+  (* Making a level keeps the other matches of the domain waiting. *)
+  let max_cells = 250_000
+  let max_walls = 10_000
 
   let validate (config : Game_t.config) =
     let ( let* ) = Result.bind in
@@ -36,7 +38,12 @@ include (struct
     let* () =
       int "max player count" config.max_player_count ~min:1 ~max:(Int.min 1000 area)
     in
-    let* () = int "walls per floor" config.walls_per_floor ~min:0 ~max:10_000 in
+    let* () = int "walls per floor" config.walls_per_floor ~min:0 ~max:max_walls in
+    let* () =
+      if config.walls_per_floor * config.number_of_floor <= max_walls
+      then Ok ()
+      else Error (Printf.sprintf "the map must not have more than %d walls" max_walls)
+    in
     let* () = int "staircases per floor" config.staircases_per_floor ~min:0 ~max:100 in
     let* () = int "human view radius" config.human_view_radius ~min:0 ~max:200 in
     let* () = int "zombie view radius" config.zombie_view_radius ~min:0 ~max:200 in
