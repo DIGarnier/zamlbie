@@ -6,23 +6,27 @@ FROM ocaml/opam:debian-12-opam AS builder
 # between releases. Bump it deliberately to move to a newer compiler.
 ARG OXCAML_REPO_REV=5ff118a6d20fc726ca45ec51f8b2d72428c096dd
 
+ENV OPAMYES=1
+
 # System dependencies (autoconf is needed to build the OxCaml compiler)
 RUN sudo ln -f /usr/bin/opam-2.6 /usr/bin/opam && \
     sudo apt-get update && \
     sudo apt-get install -y autoconf pkg-config libgmp-dev
 
 # Build the OxCaml compiler. This is the slow layer, so keep it free of
-# anything that depends on the project.
-RUN opam repository set-url default git+https://github.com/ocaml/opam-repository.git && \
-    opam switch create 5.4.0+ox -y \
+# anything that depends on the project. The image's own opam root predates
+# opam 2.6 and has an old package snapshot, so start from a fresh one.
+RUN rm -rf ~/.opam && \
+    opam init --bare --disable-sandboxing --no-setup && \
+    opam switch create 5.4.0+ox \
       --repos "ox=git+https://github.com/oxcaml/opam-repository.git#${OXCAML_REPO_REV},default" && \
-    opam clean -y
+    opam clean
 
 WORKDIR /app
 
 # Copy opam files first for better caching
 COPY --chown=opam:opam zamlbie.opam dune-project ./
-RUN opam install -y --deps-only .
+RUN opam install --deps-only .
 
 # Copy source code
 COPY --chown=opam:opam . .
