@@ -102,6 +102,12 @@ module IO_loop = struct
       | Failure _ -> ()
     in
     let read_buffer = Buffer.create read_buffer_size in
+    (* Deviation from upstream: the peer's first websocket frame can arrive in
+       the same read as the "101 Switching Protocols" response. The runtime
+       consumes only the response and then switches protocol, so the rest of
+       the buffer must be offered to it again before blocking on the socket:
+       the peer may have nothing more to send. *)
+    let has_unparsed = ref false in
     let rec read_loop =
       let read socket read_buffer =
         Fiber.first
@@ -114,11 +120,13 @@ module IO_loop = struct
         let rec read_loop_step () =
           match Runtime.next_read_operation t with
           | `Read ->
-            (match read socket read_buffer with
+            (match if !has_unparsed then 0 else read socket read_buffer with
              | _n ->
                let (_ : int) =
                  Buffer.get read_buffer ~f:(fun buf ~off ~len ->
-                   Runtime.read t buf ~off ~len)
+                   let consumed = Runtime.read t buf ~off ~len in
+                   has_unparsed := consumed > 0 && consumed < len;
+                   consumed)
                in
                ()
              | exception End_of_file ->
