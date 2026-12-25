@@ -1,257 +1,309 @@
+(** A match as an actor: one fiber runs its {!Lifecycle} and owns all of its
+    state. The rest of the server, on any domain, only holds a [t], through which
+    it sends events, and the {!Seat} of a player. *)
+
 open Eio.Std
 
-module Seat = struct
-  type screen =
-    | View of Game_t.game
-    | Game_over of Game.role
-    | Aborted
+include (struct
+  module Seat = struct
+    type screen =
+      | View of Game_t.game
+      | Game_over of Game.role
+      | Aborted
+
+    type t =
+      { id : int;
+        moves : Game_t.move Latest.t;
+        screens : screen Latest.t
+      }
+
+    let ids = Atomic.make 0
+
+    let create () =
+      { id = Atomic.fetch_and_add ids 1; moves = Latest.create (); screens = Latest.create () }
+    ;;
+
+    let id t = t.id
+    let move t move = Latest.put t.moves move
+    let next_screen t = Latest.await t.screens
+  end
+
+  type event =
+    | Join of Seat.t * (unit, Lifecycle.refusal) result Promise.u
+    | Leave of int
+
+  (* What the lobby list shows of a match, published by its actor. *)
+  type status =
+    | Open of { players : int }
+    | Closed
 
   type t =
     { id : int;
-      moves : Game_t.move Latest.t;
-      screens : screen Latest.t
+      rules : Rules.t;
+      inbox : event Eio.Stream.t;
+      status : status Atomic.t;
+      (* Resolved when the actor stops reading [inbox]. *)
+      ended : unit Promise.t;
+      end_ : unit Promise.u
     }
 
-  let ids = Atomic.make 0
+  type refusal =
+    | Not_found
+    | Refused of Lifecycle.refusal
 
-  let create () =
-    { id = Atomic.fetch_and_add ids 1; moves = Latest.create (); screens = Latest.create () }
+  let refusal_to_string = function
+    | Not_found -> "Game not found!"
+    | Refused Already_started -> "Game already started!"
+    | Refused Finished -> "Game already finished!"
   ;;
 
   let id t = t.id
-  let move t move = Latest.put t.moves move
-  let next_screen t = Latest.await t.screens
-end
 
-type event =
-  | Join of Seat.t * (unit, Lifecycle.refusal) result Promise.u
-  | Leave of int
+  module Registry = struct
+    let mutex = Mutex.create ()
+    let matches : (int, t) Hashtbl.t = Hashtbl.create 64
+    let next_id = Atomic.make 0
+    let with_matches f = Mutex.protect mutex (fun () -> f matches)
+    let find id = with_matches (fun matches -> Hashtbl.find_opt matches id)
+    let add t = with_matches (fun matches -> Hashtbl.replace matches t.id t)
+    let remove t = with_matches (fun matches -> Hashtbl.remove matches t.id)
+    let to_list () = with_matches (fun matches -> List.of_seq (Hashtbl.to_seq_values matches))
+  end
 
-(* What the lobby list shows of a match, published by its actor. *)
-type status =
-  | Open of { players : int }
-  | Closed
+  let find = Registry.find
 
-type t =
-  { id : int;
-    rules : Rules.t;
-    inbox : event Eio.Stream.t;
-    status : status Atomic.t;
-    (* Resolved when the actor stops reading [inbox]. *)
-    ended : unit Promise.t;
-    end_ : unit Promise.u
-  }
+  let create rules =
+    let ended, end_ = Promise.create () in
+    let t =
+      { id = Atomic.fetch_and_add Registry.next_id 1;
+        rules;
+        inbox = Eio.Stream.create 64;
+        status = Atomic.make (Open { players = 0 });
+        ended;
+        end_
+      }
+    in
+    Registry.add t;
+    t
+  ;;
 
-type refusal =
-  | Not_found
-  | Refused of Lifecycle.refusal
+  let lobbies () =
+    Registry.to_list ()
+    |> List.filter_map (fun t ->
+      match Atomic.get t.status with
+      | Closed -> None
+      | Open { players } ->
+        let config = Rules.config t.rules in
+        Some
+          { Game_t.game_id = t.id;
+            current_players = players;
+            max_players = config.max_player_count;
+            config_preview =
+              Printf.sprintf
+                "%dx%d, %d floors"
+                config.width
+                config.height
+                config.number_of_floor
+          })
+    |> List.sort (fun (a : Game_t.lobby_info) (b : Game_t.lobby_info) ->
+      Int.compare a.game_id b.game_id)
+  ;;
 
-let refusal_to_string = function
-  | Not_found -> "Game not found!"
-  | Refused Already_started -> "Game already started!"
-  | Refused Finished -> "Game already finished!"
-;;
-
-let id t = t.id
-
-module Registry = struct
-  let mutex = Mutex.create ()
-  let matches : (int, t) Hashtbl.t = Hashtbl.create 64
-  let next_id = Atomic.make 0
-  let with_matches f = Mutex.protect mutex (fun () -> f matches)
-  let find id = with_matches (fun matches -> Hashtbl.find_opt matches id)
-  let add t = with_matches (fun matches -> Hashtbl.replace matches t.id t)
-  let remove t = with_matches (fun matches -> Hashtbl.remove matches t.id)
-  let to_list () = with_matches (fun matches -> List.of_seq (Hashtbl.to_seq_values matches))
-end
-
-let find = Registry.find
-
-let create rules =
-  let ended, end_ = Promise.create () in
-  let t =
-    { id = Atomic.fetch_and_add Registry.next_id 1;
-      rules;
-      inbox = Eio.Stream.create 64;
-      status = Atomic.make (Open { players = 0 });
-      ended;
-      end_
-    }
-  in
-  Registry.add t;
-  t
-;;
-
-let lobbies () =
-  Registry.to_list ()
-  |> List.filter_map (fun t ->
-    match Atomic.get t.status with
-    | Closed -> None
-    | Open { players } ->
-      let config = Rules.config t.rules in
-      Some
-        { Game_t.game_id = t.id;
-          current_players = players;
-          max_players = config.max_player_count;
-          config_preview =
-            Printf.sprintf
-              "%dx%d, %d floors"
-              config.width
-              config.height
-              config.number_of_floor
-        })
-  |> List.sort (fun (a : Game_t.lobby_info) (b : Game_t.lobby_info) ->
-    Int.compare a.game_id b.game_id)
-;;
-
-let run ~clock t =
-  let rng = Random.State.make_self_init () in
-  let visibility = lazy (Visibility.create t.rules) in
-  let seats : (int, Seat.t) Hashtbl.t = Hashtbl.create 8 in
-  let show (seat : Seat.t) entities =
-    Latest.put seat.screens (View { Game_t.game_id = t.id; entities })
-  in
-  let show_all screen =
-    Hashtbl.iter (fun _ (seat : Seat.t) -> Latest.put seat.screens screen) seats
-  in
-  let publish_status lifecycle =
-    Atomic.set
-      t.status
-      (match Lifecycle.phase lifecycle with
-       | Lobby players -> Open { players = List.length players }
-       | Running _ | Over _ -> Closed)
-  in
-  let handle lifecycle = function
-    | Leave id ->
-      Hashtbl.remove seats id;
-      let lifecycle = Lifecycle.leave lifecycle id in
-      publish_status lifecycle;
-      lifecycle
-    | Join (seat, reply) ->
-      (match Lifecycle.join ~rng lifecycle seat.id with
-       | Error _ as refused ->
-         Promise.resolve reply (Result.map ignore refused);
-         lifecycle
-       | Ok lifecycle ->
-         Hashtbl.replace seats seat.id seat;
-         publish_status lifecycle;
-         show seat (Game.waiting_view t.rules seat.id);
-         Promise.resolve reply (Ok ());
-         lifecycle)
-  in
-  let show_game game =
-    Hashtbl.iter
-      (fun id seat -> Option.iter (show seat) (Game.view game (Lazy.force visibility) id))
-      seats
-  in
-  let period =
-    let seconds = (Rules.config t.rules).tick_delta in
-    Mtime.Span.of_uint64_ns (Int64.of_float (seconds *. 1e9))
-  in
-  let now () = Eio.Time.Mono.now clock in
-  let after time span = Option.value (Mtime.add_span time span) ~default:time in
-  let seconds_since start =
-    Int64.to_float (Mtime.Span.to_uint64_ns (Mtime.span start (now ()))) /. 1e9
-  in
-  let moves id =
-    Option.bind (Hashtbl.find_opt seats id) (fun (seat : Seat.t) -> Latest.take seat.moves)
-  in
-  let next_event_until time =
-    Fiber.first
-      (* Both may succeed at once, and an event must not be lost. *)
-      ~combine:(fun a b -> if Option.is_some a then a else b)
-      (fun () -> Some (Eio.Stream.take t.inbox))
-      (fun () ->
-        Eio.Time.Mono.sleep_until clock time;
-        None)
-  in
-  (* Time is up, but a match running late must handle some events too: those that
-     are already there. *)
-  let rec handle_waiting count lifecycle =
-    match if count > 0 then Eio.Stream.take_nonblocking t.inbox else None with
-    | None -> lifecycle
-    | Some event -> handle_waiting (count - 1) (handle lifecycle event)
-  in
-  let rec handle_events_until time lifecycle =
-    if Mtime.is_later (now ()) ~than:time
-    then handle_waiting (Eio.Stream.length t.inbox) lifecycle
-    else (
-      match next_event_until time with
-      | None -> lifecycle
-      | Some event -> handle_events_until time (handle lifecycle event))
-  in
-  let empty_lobby_span = Mtime.Span.(10 * min) in
-  let rec wait_for_players lifecycle =
-    match Lifecycle.phase lifecycle with
-    | Lobby [] ->
-      (match next_event_until (after (now ()) empty_lobby_span) with
-       | Some event -> wait_for_players (handle lifecycle event)
-       | None -> wait_for_players (Lifecycle.expire lifecycle))
-    | Lobby _ -> wait_for_players (handle lifecycle (Eio.Stream.take t.inbox))
-    | Running game ->
-      show_game game;
-      let start = now () in
-      play lifecycle ~start ~next_tick:(after start period)
-    | Over outcome -> outcome
-  and play lifecycle ~start ~next_tick =
-    let lifecycle = handle_events_until next_tick lifecycle in
-    let lifecycle = Lifecycle.tick lifecycle ~moves ~elapsed:(seconds_since start) in
-    match Lifecycle.phase lifecycle with
-    | Over outcome -> outcome
-    | Lobby _ -> wait_for_players lifecycle
-    | Running game ->
-      show_game game;
-      (* After falling behind, carry on from now instead of catching up. *)
-      let next_tick = after next_tick period
-      and now = now () in
-      play
+  let run ~clock t =
+    let rng = Random.State.make_self_init () in
+    let visibility = lazy (Visibility.create t.rules) in
+    let seats : (int, Seat.t) Hashtbl.t = Hashtbl.create 8 in
+    let show (seat : Seat.t) entities =
+      Latest.put seat.screens (View { Game_t.game_id = t.id; entities })
+    in
+    let show_all screen =
+      Hashtbl.iter (fun _ (seat : Seat.t) -> Latest.put seat.screens screen) seats
+    in
+    let publish_status lifecycle =
+      Atomic.set
+        t.status
+        (match lifecycle.Lifecycle.phase with
+         | Lobby players -> Open { players = List.length players }
+         | Running _ | Over _ -> Closed)
+    in
+    let handle lifecycle = function
+      | Leave id ->
+        Hashtbl.remove seats id;
+        let lifecycle = Lifecycle.leave lifecycle id in
+        publish_status lifecycle;
         lifecycle
-        ~start
-        ~next_tick:(if Mtime.is_earlier next_tick ~than:now then now else next_tick)
-  in
-  Fun.protect
-    ~finally:(fun () ->
-      Registry.remove t;
-      Atomic.set t.status Closed;
-      Promise.resolve t.end_ ())
-    (fun () ->
-      match wait_for_players (Lifecycle.create t.rules) with
-      | Won role -> show_all (Game_over role)
-      | Abandoned -> show_all Aborted
-      | exception exn ->
-        let backtrace = Printexc.get_raw_backtrace () in
-        show_all Aborted;
-        Printexc.raise_with_backtrace exn backtrace)
-;;
-
-(* Sends an event unless the match has ended, in which case nobody would read it. *)
-let post t event =
-  Fiber.first (fun () -> Eio.Stream.add t.inbox event) (fun () -> Promise.await t.ended)
-;;
-
-let join t seat =
-  let answer, reply = Promise.create () in
-  Fiber.first
-    (fun () ->
-      Eio.Stream.add t.inbox (Join (seat, reply));
-      Promise.await answer)
-    (fun () ->
-      Promise.await t.ended;
-      (* The answer may have come just before. *)
-      Option.value (Promise.peek answer) ~default:(Error Lifecycle.Finished))
-;;
-
-let with_seat id f =
-  match find id with
-  | None -> Error Not_found
-  | Some t ->
-    let seat = Seat.create () in
-    (* The seat is given up even if we are cancelled before knowing whether we
-       got it: leaving a match one is not in does nothing. *)
+      | Join (seat, reply) ->
+        (match Lifecycle.join ~rng lifecycle seat.id with
+         | Error _ as refused ->
+           Promise.resolve reply (Result.map ignore refused);
+           lifecycle
+         | Ok lifecycle ->
+           Hashtbl.replace seats seat.id seat;
+           publish_status lifecycle;
+           show seat (Game.waiting_view t.rules seat.id);
+           Promise.resolve reply (Ok ());
+           lifecycle)
+    in
+    let show_game game =
+      Hashtbl.iter
+        (fun id seat -> Option.iter (show seat) (Game.view game (Lazy.force visibility) id))
+        seats
+    in
+    let period =
+      let seconds = (Rules.config t.rules).tick_delta in
+      Mtime.Span.of_uint64_ns (Int64.of_float (seconds *. 1e9))
+    in
+    let now () = Eio.Time.Mono.now clock in
+    let after time span = Option.value (Mtime.add_span time span) ~default:time in
+    let seconds_since start =
+      Int64.to_float (Mtime.Span.to_uint64_ns (Mtime.span start (now ()))) /. 1e9
+    in
+    let moves id =
+      Option.bind (Hashtbl.find_opt seats id) (fun (seat : Seat.t) -> Latest.take seat.moves)
+    in
+    let next_event_until time =
+      Fiber.first
+        (* Both may succeed at once, and an event must not be lost. *)
+        ~combine:(fun a b -> if Option.is_some a then a else b)
+        (fun () -> Some (Eio.Stream.take t.inbox))
+        (fun () ->
+          Eio.Time.Mono.sleep_until clock time;
+          None)
+    in
+    (* Time is up, but a match running late must handle some events too: those that
+       are already there. *)
+    let rec handle_waiting count lifecycle =
+      match if count > 0 then Eio.Stream.take_nonblocking t.inbox else None with
+      | None -> lifecycle
+      | Some event -> handle_waiting (count - 1) (handle lifecycle event)
+    in
+    let rec handle_events_until time lifecycle =
+      if Mtime.is_later (now ()) ~than:time
+      then handle_waiting (Eio.Stream.length t.inbox) lifecycle
+      else (
+        match next_event_until time with
+        | None -> lifecycle
+        | Some event -> handle_events_until time (handle lifecycle event))
+    in
+    let empty_lobby_span = Mtime.Span.(10 * min) in
+    let rec wait_for_players lifecycle =
+      match lifecycle.Lifecycle.phase with
+      | Lobby [] ->
+        (match next_event_until (after (now ()) empty_lobby_span) with
+         | Some event -> wait_for_players (handle lifecycle event)
+         | None -> wait_for_players (Lifecycle.expire lifecycle))
+      | Lobby _ -> wait_for_players (handle lifecycle (Eio.Stream.take t.inbox))
+      | Running game ->
+        show_game game;
+        let start = now () in
+        play lifecycle ~start ~next_tick:(after start period)
+      | Over outcome -> outcome
+    and play lifecycle ~start ~next_tick =
+      let lifecycle = handle_events_until next_tick lifecycle in
+      let lifecycle = Lifecycle.tick lifecycle ~moves ~elapsed:(seconds_since start) in
+      match lifecycle.Lifecycle.phase with
+      | Over outcome -> outcome
+      | Lobby _ -> wait_for_players lifecycle
+      | Running game ->
+        show_game game;
+        (* After falling behind, carry on from now instead of catching up. *)
+        let next_tick = after next_tick period
+        and now = now () in
+        play
+          lifecycle
+          ~start
+          ~next_tick:(if Mtime.is_earlier next_tick ~than:now then now else next_tick)
+    in
     Fun.protect
-      ~finally:(fun () -> Eio.Cancel.protect (fun () -> post t (Leave seat.id)))
+      ~finally:(fun () ->
+        Registry.remove t;
+        Atomic.set t.status Closed;
+        Promise.resolve t.end_ ())
       (fun () ->
-        match join t seat with
-        | Error refusal -> Error (Refused refusal)
-        | Ok () -> Ok (f seat))
-;;
+        match wait_for_players (Lifecycle.create t.rules) with
+        | Won role -> show_all (Game_over role)
+        | Abandoned -> show_all Aborted
+        | exception exn ->
+          let backtrace = Printexc.get_raw_backtrace () in
+          show_all Aborted;
+          Printexc.raise_with_backtrace exn backtrace)
+  ;;
+
+  (* Sends an event unless the match has ended, in which case nobody would read it. *)
+  let post t event =
+    Fiber.first (fun () -> Eio.Stream.add t.inbox event) (fun () -> Promise.await t.ended)
+  ;;
+
+  let join t seat =
+    let answer, reply = Promise.create () in
+    Fiber.first
+      (fun () ->
+        Eio.Stream.add t.inbox (Join (seat, reply));
+        Promise.await answer)
+      (fun () ->
+        Promise.await t.ended;
+        (* The answer may have come just before. *)
+        Option.value (Promise.peek answer) ~default:(Error Lifecycle.Finished))
+  ;;
+
+  let with_seat id f =
+    match find id with
+    | None -> Error Not_found
+    | Some t ->
+      let seat = Seat.create () in
+      (* The seat is given up even if we are cancelled before knowing whether we
+         got it: leaving a match one is not in does nothing. *)
+      Fun.protect
+        ~finally:(fun () -> Eio.Cancel.protect (fun () -> post t (Leave seat.id)))
+        (fun () ->
+          match join t seat with
+          | Error refusal -> Error (Refused refusal)
+          | Ok () -> Ok (f seat))
+  ;;
+end :
+sig
+  module Seat : sig
+    type t
+
+    (** What the match shows a player. *)
+    type screen =
+      | View of Game_t.game
+      | Game_over of Game.role  (** Final. *)
+      | Aborted  (** Final: the match ended without a winner. *)
+
+    val id : t -> int
+
+    (** Only the last move made during a tick counts. *)
+    val move : t -> Game_t.move -> unit
+
+    (** Waits for something new to show. A player too slow to see every view
+        misses the older ones, but never the final screen. *)
+    val next_screen : t -> screen
+  end
+
+  type t
+
+  type refusal =
+    | Not_found
+    | Refused of Lifecycle.refusal
+
+  val refusal_to_string : refusal -> string
+
+  (** Registers a new match, waiting for players. It must then be {!run}. *)
+  val create : Rules.t -> t
+
+  val id : t -> int
+  val find : int -> t option
+
+  (** The matches players can still join. *)
+  val lobbies : unit -> Game_t.lobby_list
+
+  (** Runs the match until it is over; a lobby that stays empty for ten minutes is
+      abandoned. Whatever happens, it is then unregistered
+      and every player is told. *)
+  val run : clock:_ Eio.Time.Mono.t -> t -> unit
+
+  (** [with_seat id f] joins a match and calls [f] with the seat obtained. The
+      seat is given up when [f] returns, raises or is cancelled. *)
+  val with_seat : int -> (Seat.t -> 'a) -> ('a, refusal) result
+end)

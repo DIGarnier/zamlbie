@@ -1,3 +1,10 @@
+(** The websocket protocol, typed by the phase a connection is in.
+
+    A client is first {!joining}, and is {!playing} once the server has said
+    [Joined]. The phase decides which events can be sent or received, so that
+    joining twice or an update before joining can't be written on the server,
+    and can't get past {!decode} on the client. *)
+
 type joining = private Joining_phase
 type playing = private Playing_phase
 
@@ -24,8 +31,8 @@ let encode (type phase) (event : phase event) =
 
 type 'phase decoded =
   | Event of 'phase event
-  | Ignored
-  | Invalid of string
+  | Ignored  (** Valid, but of no interest in any phase. *)
+  | Invalid of string  (** Malformed, or not allowed in this phase. *)
 
 let decode (type p) (phase : p phase) text : p decoded =
   match (phase, Message_j.server_message_of_string text) with
@@ -41,6 +48,7 @@ let decode (type p) (phase : p phase) text : p decoded =
   | Playing, `Rejected reason -> Invalid ("rejected while playing: " ^ reason)
 ;;
 
+(** Commands are the same in every phase. *)
 type command = Message_t.client_message
 
 let encode_command command = Message_j.string_of_client_message command

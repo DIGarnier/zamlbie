@@ -51,12 +51,12 @@ let test_rules () =
   refused "impossible probability" { default with window_probability = 7. }
 ;;
 
-let positions level =
+let positions (level : Level.t) =
   List.concat
-    (List.init (Level.floors level) (fun z ->
+    (List.init level.floors (fun z ->
        List.concat
-         (List.init (Level.height level) (fun y ->
-            List.init (Level.width level) (fun x -> { Level.x; y; z })))))
+         (List.init level.height (fun y ->
+            List.init level.width (fun x -> { Level.x; y; z })))))
 ;;
 
 let test_levels () =
@@ -78,16 +78,37 @@ let test_levels () =
           let arrival = Level.follow_stairs level pos in
           check "stairs change floor" (abs (arrival.z - pos.z) = 1);
           check "stairs lead to an empty cell" (Level.tile level arrival = Empty)
-        | Empty | Wall | Glass ->
+        | Empty | Wall | Glass | Outside ->
           check "no stairs, no move" (Level.follow_stairs level pos = pos))
       (positions level)
   done
 ;;
 
+(* Cells are found where they were put, and nowhere else. *)
+let test_get () =
+  let tiles = [| Level.Empty; Wall; Glass; Stairs_up; Stairs_down |] in
+  for _ = 1 to 200 do
+    let width = 1 + int 5
+    and height = 1 + int 5
+    and floors = 1 + int 3 in
+    let tile_at { Level.x; y; z } = tiles.((x + (2 * y) + (3 * z)) mod 5) in
+    let level = Level.init ~width ~height ~floors tile_at in
+    for x = -2 to width + 1 do
+      for y = -2 to height + 1 do
+        for z = -2 to floors + 1 do
+          let on_map = x >= 0 && x < width && y >= 0 && y < height && z >= 0 && z < floors in
+          let expected = if on_map then tile_at { x; y; z } else Outside in
+          check "tile" (Level.get level ~x ~y ~z = expected)
+        done
+      done
+    done
+  done
+;;
+
 (* The rays, written the obvious way. *)
-let naive_visible level ~(from : Level.pos) ~radius =
-  let width = Level.width level
-  and height = Level.height level in
+let naive_visible (level : Level.t) ~(from : Level.pos) ~radius =
+  let width = level.width
+  and height = level.height in
   let rec cast angle step energy seen =
     let along f = int_of_float (floor ((0.5 *. float step *. f angle) +. 0.5)) in
     let x = from.x + along cos
@@ -95,13 +116,12 @@ let naive_visible level ~(from : Level.pos) ~radius =
     if energy < 0 || x < -1 || y < -1 || x > width || y > height
     then seen
     else (
-      let on_map = x >= 0 && y >= 0 && x < width && y < height in
       let energy =
-        match if on_map then Level.tile level { from with x; y } else Empty with
+        match Level.tile level { from with x; y } with
         | Wall -> -1
         | Glass when energy <= 1 -> -1
         | Glass -> energy - 2
-        | Empty | Stairs_up | Stairs_down -> energy - 1
+        | Empty | Stairs_up | Stairs_down | Outside -> energy - 1
       in
       cast angle (step + 1) energy ((x, y) :: seen))
   in
@@ -124,7 +144,7 @@ let test_views () =
         let role = if int 2 = 0 then `Human else `Zombie in
         { Game.id; role; pos = walkable.(int (Array.length walkable)) })
     in
-    let game = Game.make rules level players in
+    let game = Game.make_unsafe rules level players in
     (* One [Visibility.t] for all, as in a match. *)
     let visibility = Visibility.create rules in
     List.iter
@@ -157,10 +177,10 @@ let player id role x y = { Game.id; role; pos = { x; y; z = 0 } }
 let test_game () =
   let rules = rules { open_field with time_limit = 10 } in
   let level = Level.generate ~rng rules in
-  let game = Game.make rules level [ player 1 `Zombie 0 0; player 2 `Human 1 0 ] in
+  let game = Game.make_unsafe rules level [ player 1 `Zombie 0 0; player 2 `Human 1 0 ] in
   let still _ = None in
-  let role game id =
-    (List.find (fun (p : Game.player) -> p.id = id) (Game.players game)).role
+  let role (game : Game.t) id =
+    (List.find (fun (p : Game.player) -> p.id = id) game.players).role
   in
   check "nobody wins yet" (Game.winner game ~elapsed:9.9 = None);
   check "humans win on time" (Game.winner game ~elapsed:10. = Some `Human);
@@ -171,10 +191,10 @@ let test_game () =
   check "even at the last moment" (Game.winner moved ~elapsed:10. = Some `Zombie);
   check "a game is immutable" (role game 2 = `Human);
   let against_edge = Game.step game ~moves:(fun _ -> Some `Up) in
-  check "the map has an edge" (Game.players against_edge = Game.players game);
+  check "the map has an edge" (against_edge.players = game.players);
   let started = Game.start ~rng rules [ 5; 6; 7 ] in
   let zombies = List.filter (fun (p : Game.player) -> p.role = `Zombie) in
-  check "one zombie to start with" (List.length (zombies (Game.players started)) = 1)
+  check "one zombie to start with" (List.length (zombies started.players) = 1)
 ;;
 
 (* Random walks through the lifecycle, checked against what each state promises. *)
@@ -186,24 +206,24 @@ let test_lifecycle () =
     let seats = config.max_player_count in
     let config = if config.width < 2 then { config with width = 2 } else config in
     let random_id () = int 6 in
-    let in_match t id =
-      match Lifecycle.phase t with
+    let in_match (t : Lifecycle.t) id =
+      match t.phase with
       | Lobby players -> List.mem id players
-      | Running game -> List.exists (fun (p : Game.player) -> p.id = id) (Game.players game)
+      | Running game -> List.exists (fun (p : Game.player) -> p.id = id) game.players
       | Over _ -> false
     in
-    let check_state t =
-      match Lifecycle.phase t with
+    let check_state (t : Lifecycle.t) =
+      match t.phase with
       | Lobby players ->
         check "lobbies have a free seat" (List.length players < seats);
         check "no duplicates" (List.sort_uniq compare players = List.sort compare players)
       | Running game ->
-        let count = List.length (Game.players game) in
+        let count = List.length game.players in
         check "running games have players" (count > 0 && count <= seats)
       | Over _ -> ()
     in
-    let step t elapsed =
-      let before = Lifecycle.phase t in
+    let step (t : Lifecycle.t) elapsed =
+      let before = t.phase in
       let id = random_id () in
       let t' =
         match int 6 with
@@ -223,7 +243,7 @@ let test_lifecycle () =
           let moves _ = Some (List.nth [ `Up; `Down; `Left; `Right ] (int 4)) in
           Lifecycle.tick t ~moves ~elapsed
       in
-      (match (before, Lifecycle.phase t') with
+      (match (before, t'.phase) with
        | Lobby _, (Lobby _ | Running _ | Over Abandoned)
        | Running _, (Running _ | Over _) -> ()
        | Over a, Over b -> check "over is final" (a = b)
@@ -237,7 +257,7 @@ let test_lifecycle () =
       then t
       else go (step t (float elapsed)) (elapsed + 1)
     in
-    match Lifecycle.phase (go (Lifecycle.create (rules config)) 0) with
+    match (go (Lifecycle.create (rules config)) 0).phase with
     | Over (Won _) -> incr won
     | Over Abandoned -> incr abandoned
     | Lobby _ | Running _ -> ()
@@ -271,6 +291,7 @@ let test_protocol () =
 
 let () =
   test_rules ();
+  test_get ();
   test_levels ();
   test_views ();
   test_game ();

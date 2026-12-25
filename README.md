@@ -58,6 +58,13 @@ separate from the code that does I/O:
 
 `Game`, `Level` and `Visibility` hold the game itself, without I/O either.
 
+There are no `.mli` files. What a module hides, it hides in place:
+
+- `open struct … end` for helpers,
+- `include (struct … end : sig … end)` for types with something to protect:
+  `private` if they are immutable, so that others can read but not forge them,
+  and abstract if they hold mutable state.
+
 ### OxCaml
 
 The project targets OxCaml `5.4.0+ox` and does not build on stock OCaml: the
