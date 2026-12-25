@@ -1,7 +1,7 @@
 # zamlbie
 
 ## Overview
-Zamlbie is a networked multiplayer TUI (Text-based User Interface) zombie infection game written in OCaml. Players can either fight to survive as humans or infect others as zombies in a multi-level themed game environment. The game leverages ATD for type definitions and an OCaml 5 multicore stack — Eio for structured concurrency, httpun for the RESTful API and httpun-ws for WebSocket connections — featuring dedicated server/client architecture.
+Zamlbie is a networked multiplayer TUI (Text-based User Interface) zombie infection game written in OCaml. Players can either fight to survive as humans or infect others as zombies in a multi-level themed game environment. The game leverages ATD for type definitions and a multicore [OxCaml](https://oxcaml.org) stack — Eio for structured concurrency, httpun for the RESTful API and httpun-ws for WebSocket connections — featuring dedicated server/client architecture.
 
 ![Demo of Zamlbie gameplay](img/demo.gif)
 
@@ -14,7 +14,7 @@ Zamlbie is a networked multiplayer TUI (Text-based User Interface) zombie infect
 - **Terminal-based Interface**: Clean, efficient TUI designed for accessibility and performance
 
 ## Technical Stack
-- **Language**: OCaml 5 (multicore, effects-based concurrency)
+- **Language**: [OxCaml](https://oxcaml.org) 5.4 (Jane Street's OCaml branch; multicore, effects-based concurrency)
 - **Concurrency**: [Eio](https://github.com/ocaml-multicore/eio) with domains for parallelism
 - **API**: REST + WebSockets ([httpun](https://github.com/anmonteiro/httpun) / [httpun-ws](https://github.com/anmonteiro/httpun-ws) on the server, [cohttp-eio](https://github.com/mirage/ocaml-cohttp) + httpun-ws with [ocaml-tls](https://github.com/mirleft/ocaml-tls) on the client)
 - **Type Definitions**: ATD
@@ -44,29 +44,33 @@ Cross-domain communication is message-passing only:
 The only shared mutable structures are the match registry (a mutex-guarded
 table) and the atomic id generators.
 
-### Why not OxCaml?
+### OxCaml
 
-[OxCaml](https://oxcaml.org) (Jane Street's extension of OCaml) was
-considered: its modes/unboxed types are aimed at allocation-critical hot
-loops, which this game doesn't have — the bottleneck here is architecture,
-not data representation. It also requires its own compiler and a patched
-opam overlay, which the httpun/Eio/notty stack isn't guaranteed to track.
-Plain OCaml 5 + Eio gives us the parallelism we need on the stable
-toolchain; the actor design above would port to OxCaml unchanged if that
-ever changes.
+The project targets OxCaml `5.4.0+ox` and does not build on stock OCaml: the
+terminal client uses OxCaml's patched `notty-community`, whose API differs
+from upstream Notty (for instance, its `SIGWINCH` hook only accepts a
+`portable` callback, so the compiler checks that the handler is safe to run on
+any domain).
+
+Eio, httpun and gluten are the ordinary upstream releases, with no mode
+annotations. The compiler therefore can't check the ownership rules described
+above across domains: `Eio.Domain_manager.run` and `Eio.Stream` accept any
+value, and the actor design remains a convention.
 
 ## Installation
-1. Ensure OCaml and OPAM are installed on your system:
+1. Install opam and create an OxCaml switch. OxCaml needs an x86_64 or arm64
+   machine running macOS or a glibc-based Linux (not Alpine), or WSL 2 on Windows:
    ```bash
    # On Debian/Ubuntu
-   apt-get install opam
+   apt-get install opam autoconf pkg-config libgmp-dev
    # On macOS
-   brew install opam
-   
-   # Initialize OPAM and install OCaml
+   brew install opam autoconf pkg-config gmp
+
    opam init
-   opam switch create 5.3.0  # Project requires OCaml 5.2.0 or higher
-   eval $(opam env)
+   opam update --all
+   # Builds the compiler from source, so this takes a while
+   opam switch create 5.4.0+ox --repos ox=git+https://github.com/oxcaml/opam-repository.git,default
+   eval $(opam env --switch 5.4.0+ox)
    ```
 
 2. Clone the repository:

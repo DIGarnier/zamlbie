@@ -67,8 +67,8 @@
   httpc
   cmdliner
   base
-  notty
-  notty.unix
+  notty-community
+  notty-community.unix
   eio
   eio.unix
   eio_main

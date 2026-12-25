@@ -15,7 +15,11 @@
  *)
 
 (* Vendored from gemini-eio (https://gitlab.com/talex5/gemini-eio),
-   src/notty_eio.ml — an Eio driver for Notty terminals. *)
+   src/notty_eio.ml — an Eio driver for Notty terminals.
+
+   Adapted to OxCaml's notty-community, whose SIGWINCH hook takes a [portable]
+   callback: OCaml may run a signal handler on any domain, so the handler must
+   not touch the terminal's plain mutable state. *)
 
 open Eio.Std
 open Notty
@@ -29,7 +33,7 @@ module Term = struct
       output : Eio_unix.sink_ty r;
       obuf : Buffer.t; (* Pending output *)
       cleanup : (unit -> unit) Queue.t; (* Actions to perform on release *)
-      mutable need_resize : bool;
+      need_resize : bool Atomic.t; (* Set by the SIGWINCH handler, from any domain *)
       mutable hook : Eio.Switch.hook
     }
 
@@ -68,13 +72,11 @@ module Term = struct
 
   let set_size t dim = Tmachine.set_size t.trm dim
   let size t = Tmachine.size t.trm
-  let on_resize t () = t.need_resize <- true
   let with_cleanup t (`Revert fn) = Queue.add fn t.cleanup
 
   let rec input_events ~on_event t =
-    if t.need_resize
+    if Atomic.exchange t.need_resize false
     then (
-      t.need_resize <- false;
       Buffer.reset t.obuf;
       Eio_unix.Fd.use_exn "winsize" (Eio_unix.Resource.fd t.output) (fun output ->
         Notty_unix.winsize output |> Option.iter (set_size t));
@@ -98,8 +100,9 @@ module Term = struct
     @@ fun sw ->
     let input = (input :> Eio_unix.source_ty r) in
     let output = (output :> Eio_unix.sink_ty r) in
+    let need_resize = Atomic.make false in
     let t =
-      { trm = Tmachine.create ~mouse ~bpaste (cap_for_fd output);
+      { trm = Tmachine.create ~mouse ~hover:false ~bpaste (cap_for_fd output);
         input;
         ibuf = Cstruct.create 1024;
         iparse = Unescape.create ();
@@ -107,12 +110,12 @@ module Term = struct
         obuf = Buffer.create 4096;
         hook = Eio.Switch.null_hook;
         cleanup = Queue.create ();
-        need_resize = false
+        need_resize
       }
     in
     t.hook <- Switch.on_release_cancellable sw (fun () -> release t);
     with_cleanup t @@ Notty_unix.Private.setup_tcattr ~nosig input_fd;
-    with_cleanup t @@ Notty_unix.Private.set_winch_handler (on_resize t);
+    with_cleanup t @@ Notty_unix.Private.set_winch_handler (fun () -> Atomic.set need_resize true);
     Eio_unix.Fd.use_exn "winsize" (Eio_unix.Resource.fd output) (fun output_fd ->
       Notty_unix.winsize output_fd |> Option.iter (set_size t));
     Fiber.fork_daemon ~sw (fun () -> input_events ~on_event t);

@@ -20,11 +20,11 @@
  (synopsis "CLI zombie infectionator game in ocaml")
  (description "CLI zombie infectionator game in ocaml")
  (depends
-  (ocaml
-   (>= 5.2.0))
+  (oxcaml-compiler
+   (>= 5.4.0-ox9))
   dune
   cmdliner
-  notty
+  notty-community
   base
   (eio
    (>= 1.0))

@@ -1,24 +1,34 @@
 # Multi-stage build for zamlbie server
 # Stage 1: Build the application
-FROM ocaml/opam:debian-12-ocaml-5.3 AS builder
+FROM ocaml/opam:debian-12-opam AS builder
 
-# Set working directory
+# OxCaml overlay commit; pinned because OxCaml makes no stability promises
+# between releases. Bump it deliberately to move to a newer compiler.
+ARG OXCAML_REPO_REV=5ff118a6d20fc726ca45ec51f8b2d72428c096dd
+
+# System dependencies (autoconf is needed to build the OxCaml compiler)
+RUN sudo ln -f /usr/bin/opam-2.6 /usr/bin/opam && \
+    sudo apt-get update && \
+    sudo apt-get install -y autoconf pkg-config libgmp-dev
+
+# Build the OxCaml compiler. This is the slow layer, so keep it free of
+# anything that depends on the project.
+RUN opam repository set-url default git+https://github.com/ocaml/opam-repository.git && \
+    opam switch create 5.4.0+ox -y \
+      --repos "ox=git+https://github.com/oxcaml/opam-repository.git#${OXCAML_REPO_REV},default" && \
+    opam clean -y
+
 WORKDIR /app
 
 # Copy opam files first for better caching
 COPY --chown=opam:opam zamlbie.opam dune-project ./
-
-# Install system dependencies and opam dependencies
-RUN sudo apt-get update && \
-    sudo apt-get install -y pkg-config libgmp-dev && \
-    opam update && \
-    opam install -y --deps-only .
+RUN opam install -y --deps-only .
 
 # Copy source code
 COPY --chown=opam:opam . .
 
 # Build the project
-RUN eval $(opam env) && dune build bin/main_server.exe --release
+RUN opam exec -- dune build bin/main_server.exe --release
 
 # Stage 2: Runtime image
 FROM debian:12-slim
