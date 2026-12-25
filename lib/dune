@@ -65,6 +65,7 @@
   lifecycle
   protocol
   rules
+  view
   visibility)
  (libraries
   ws

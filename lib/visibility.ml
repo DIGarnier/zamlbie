@@ -50,7 +50,7 @@ include (struct
     }
   ;;
 
-  let[@inline] cell t ~x ~y = ((y + 1) * t.stride) + x + 1
+  let[@inline] [@zero_alloc] cell t ~x ~y = ((y + 1) * t.stride) + x + 1
 
   let[@zero_alloc] scan t level ~(from : Level.pos) ~radius =
     t.seen <- t.seen + 2;
@@ -82,7 +82,7 @@ include (struct
     done
   ;;
 
-  let claim t ~x ~y =
+  let[@zero_alloc] claim t ~x ~y =
     x >= -1
     && y >= -1
     && x <= t.width
@@ -94,15 +94,18 @@ include (struct
         true)
   ;;
 
-  let fold_unclaimed t ~init ~f =
-    let acc = ref init in
-    for i = 0 to t.count - 1 do
-      let cell = t.cells.(i) in
-      if t.marks.(cell) = t.seen
-      then acc := f !acc ~x:((cell mod t.stride) - 1) ~y:((cell / t.stride) - 1)
-    done;
-    !acc
+  let max_cells t = Array.length t.cells
+
+  let[@zero_alloc] rec next_unclaimed t i =
+    if i >= t.count
+    then -1
+    else if t.marks.(t.cells.(i)) = t.seen
+    then i
+    else next_unclaimed t (i + 1)
   ;;
+
+  let[@zero_alloc] cell_x t i = (t.cells.(i) mod t.stride) - 1
+  let[@zero_alloc] cell_y t i = (t.cells.(i) / t.stride) - 1
 end :
 sig
   (** Precomputed rays and working memory for one level. Not thread-safe: each
@@ -115,12 +118,26 @@ sig
       the result of the previous scan. The map's outer edge, one cell around it,
       is visible too. The radius is capped to the largest one in the rules. *)
   val scan : t -> Level.t -> from:Level.pos -> radius:int -> unit
+  [@@zero_alloc]
 
   (** [claim t ~x ~y] is true if the cell is visible and is being claimed for the
       first time since the last scan. It lets several things standing on one cell
       settle which of them is shown. *)
   val claim : t -> x:int -> y:int -> bool
+  [@@zero_alloc]
 
-  (** Folds over the visible cells nobody claimed, each exactly once. *)
-  val fold_unclaimed : t -> init:'a -> f:('a -> x:int -> y:int -> 'a) -> 'a
+  (** The most cells a scan can find. *)
+  val max_cells : t -> int
+
+  (** [next_unclaimed t i] is the first visible cell that nobody claimed from the
+      [i]th on, or -1. *)
+  val next_unclaimed : t -> int -> int
+  [@@zero_alloc]
+
+  (** The position of the [i]th visible cell. *)
+  val cell_x : t -> int -> int
+  [@@zero_alloc]
+
+  val cell_y : t -> int -> int
+  [@@zero_alloc]
 end)

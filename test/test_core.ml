@@ -141,59 +141,100 @@ let test_views () =
     in
     let players =
       List.init 5 (fun id ->
-        let role = if int 2 = 0 then `Human else `Zombie in
+        let role : Game.role = if int 2 = 0 then Human else Zombie in
         { Game.id; role; pos = walkable.(int (Array.length walkable)) })
     in
     let game = Game.make_unsafe rules level players in
-    (* One [Visibility.t] for all, as in a match. *)
-    let visibility = Visibility.create rules in
+    (* One canvas for all, as in a match. *)
+    let canvas = Game.canvas rules in
     List.iter
       (fun ({ id; role; pos } : Game.player) ->
-        let view = Option.get (Game.view game visibility id) in
+        let view = Option.get (Game.view game canvas id) in
         let radius =
           match role with
-          | `Human -> config.human_view_radius
-          | `Zombie -> config.zombie_view_radius
+          | Human -> config.human_view_radius
+          | Zombie -> config.zombie_view_radius
         in
-        let cells =
-          List.map (fun (e : Game_t.entity) -> (e.x + pos.x, e.y + pos.y)) view
+        let cells = ref [] in
+        View.iter view ~f:(fun ~x ~y tile ->
+          cells := ((x + pos.x, y + pos.y), tile) :: !cells);
+        let compare_cells (a, _) (b, _) = compare a b in
+        let positions = List.map fst (List.sort compare_cells !cells) in
+        check "each visible cell once" (positions = naive_visible level ~from:pos ~radius);
+        check "floor" (View.floor view = pos.z);
+        check "view survives sending" (View.(of_string (to_string view)) = Some view);
+        let has role' (x, y) =
+          List.exists
+            (fun (p : Game.player) -> p.role = role' && p.pos = { x; y; z = pos.z })
+            players
         in
-        check
-          "exactly one entity per visible cell"
-          (List.sort compare cells = naive_visible level ~from:pos ~radius);
-        let ids = List.map (fun (e : Game_t.entity) -> e.id) view in
-        check
-          "distinct ids"
-          (List.length (List.sort_uniq compare ids) = List.length ids);
-        let self = List.find (fun (e : Game_t.entity) -> e.x = 0 && e.y = 0) view in
-        check "players see themselves" (self.id = id && self.entity_type = `Player role))
+        List.iter
+          (fun ((x, y), tile) ->
+            let expected : View.tile =
+              if (x, y) = (pos.x, pos.y)
+              then (match role with Human -> Human | Zombie -> Zombie)
+              else if has Zombie (x, y)
+              then Zombie
+              else if has Human (x, y)
+              then Human
+              else (
+                match Level.get level ~x ~y ~z:pos.z with
+                | Empty -> Floor
+                | Wall | Outside -> Wall
+                | Glass -> Glass
+                | Stairs_up -> Stairs_up
+                | Stairs_down -> Stairs_down)
+            in
+            check "tile shown" (tile = expected))
+          !cells)
       players;
-    check "no view for strangers" (Game.view game visibility 99 = None)
+    check "no view for strangers" (Game.view game canvas 99 = None)
   done
 ;;
 
-let player id role x y = { Game.id; role; pos = { x; y; z = 0 } }
+(* The largest allowed settings must fit in a view. *)
+let test_largest_view () =
+  let rules =
+    rules
+      { open_field with
+        width = 500;
+        height = 500;
+        number_of_floor = 1;
+        human_view_radius = 200
+      }
+  in
+  let level = Level.empty rules in
+  let viewer = { Game.id = 1; role = Human; pos = { x = 250; y = 250; z = 0 } } in
+  let game = Game.make_unsafe rules level [ viewer ] in
+  let furthest = ref 0 in
+  View.iter
+    (Option.get (Game.view game (Game.canvas rules) 1))
+    ~f:(fun ~x ~y _ -> furthest := max !furthest (max (abs x) (abs y)));
+  check "sees as far as allowed" (!furthest = 100)
+;;
+
+let player id (role : Game.role) x y = { Game.id; role; pos = { x; y; z = 0 } }
 
 let test_game () =
   let rules = rules { open_field with time_limit = 10 } in
   let level = Level.generate ~rng rules in
-  let game = Game.make_unsafe rules level [ player 1 `Zombie 0 0; player 2 `Human 1 0 ] in
+  let game = Game.make_unsafe rules level [ player 1 Zombie 0 0; player 2 Human 1 0 ] in
   let still _ = None in
   let role (game : Game.t) id =
     (List.find (fun (p : Game.player) -> p.id = id) game.players).role
   in
   check "nobody wins yet" (Game.winner game ~elapsed:9.9 = None);
-  check "humans win on time" (Game.winner game ~elapsed:10. = Some `Human);
-  check "zombies don't infect neighbours" (role (Game.step game ~moves:still) 2 = `Human);
+  check "humans win on time" (Game.winner game ~elapsed:10. = Some Human);
+  check "zombies don't infect neighbours" (role (Game.step game ~moves:still) 2 = Human);
   let moved = Game.step game ~moves:(fun id -> if id = 1 then Some `Right else None) in
-  check "zombies infect humans they reach" (role moved 2 = `Zombie);
-  check "zombies win" (Game.winner moved ~elapsed:0. = Some `Zombie);
-  check "even at the last moment" (Game.winner moved ~elapsed:10. = Some `Zombie);
-  check "a game is immutable" (role game 2 = `Human);
+  check "zombies infect humans they reach" (role moved 2 = Zombie);
+  check "zombies win" (Game.winner moved ~elapsed:0. = Some Zombie);
+  check "even at the last moment" (Game.winner moved ~elapsed:10. = Some Zombie);
+  check "a game is immutable" (role game 2 = Human);
   let against_edge = Game.step game ~moves:(fun _ -> Some `Up) in
   check "the map has an edge" (against_edge.players = game.players);
   let started = Game.start ~rng rules [ 5; 6; 7 ] in
-  let zombies = List.filter (fun (p : Game.player) -> p.role = `Zombie) in
+  let zombies = List.filter (fun (p : Game.player) -> p.role = Zombie) in
   check "one zombie to start with" (List.length (zombies started.players) = 1)
 ;;
 
@@ -266,27 +307,38 @@ let test_lifecycle () =
 ;;
 
 let test_protocol () =
-  let update = Protocol.Update { game_id = 3; entities = [] } in
-  let is_invalid = function
-    | Protocol.Invalid _ -> true
-    | Event _ | Ignored -> false
+  let rules = rules open_field in
+  let view = Game.waiting_view rules in
+  let open Protocol in
+  let same phase event =
+    check "decoded as encoded" (decode phase (encode event) = Ok event)
   in
-  (match Protocol.(decode Joining (encode (Joined 7))) with
-   | Event (Joined 7) -> ()
-   | _ -> failwith "Joined");
-  (match Protocol.(decode Playing (encode update)) with
-   | Event (Update { game_id = 3; entities = [] }) -> ()
-   | _ -> failwith "Update");
-  check "no update before joining" (is_invalid Protocol.(decode Joining (encode update)));
-  check "no joining twice" (is_invalid Protocol.(decode Playing (encode (Joined 7))));
-  check "garbage" (is_invalid Protocol.(decode Playing "{"));
-  check "garbage command" (Protocol.decode_command "[1,2" = None);
-  check
-    "commands"
-    (Protocol.(decode_command (encode_command (`Move `Up))) = Some (`Move `Up));
-  (* The encoding deployed clients expect. *)
-  check "wire format" (Protocol.encode (Joined 7) = {|<"Joined":7>|});
-  check "wire format" (Protocol.encode_command (`Move `Up) = {|<"Move":<"Up">>|})
+  same Joining (Joined 7);
+  same Joining (Rejected "Game not found!");
+  same Joining (Rejected "");
+  same Playing (Update view);
+  same Playing (Game_over Human);
+  same Playing (Game_over Zombie);
+  let refused phase message = check message (Result.is_error (decode phase message)) in
+  refused Joining (encode (Update view));
+  refused Joining (encode (Game_over Human));
+  refused Playing (encode (Joined 7));
+  refused Playing (encode (Rejected "no"));
+  List.iter (refused Joining) [ ""; "J"; "Jx"; "?" ];
+  List.iter (refused Playing) [ ""; "U"; "U\000\001"; "U\000\001\001\007"; "G"; "GX"; "?" ];
+  List.iter
+    (fun command ->
+      check "command" (decode_command (encode_command command) = Some command))
+    [ Move `Up; Move `Down; Move `Left; Move `Right; Quit ];
+  List.iter (fun text -> check "not a command" (decode_command text = None)) [ ""; "x"; "uu" ];
+  (* Random bytes never raise. *)
+  for _ = 1 to 20_000 do
+    let message = String.init (int 12) (fun i -> if i = 0 then "JRUG".[int 4] else Char.chr (int 9)) in
+    ignore (decode Joining message);
+    match decode Playing message with
+    | Ok (Update view) -> View.iter view ~f:(fun ~x:_ ~y:_ _ -> ())
+    | Ok (Game_over _) | Error _ -> ()
+  done
 ;;
 
 let () =
@@ -294,6 +346,7 @@ let () =
   test_get ();
   test_levels ();
   test_views ();
+  test_largest_view ();
   test_game ();
   test_lifecycle ();
   test_protocol ();

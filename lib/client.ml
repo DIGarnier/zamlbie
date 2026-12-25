@@ -2,12 +2,6 @@ open Notty
 open Eio.Std
 
 open struct
-  module Map = Map.Make (struct
-      type t = int * int
-
-      let compare = Stdlib.compare
-    end)
-
   let create_animated_fog x y center_x center_y =
     let time = Unix.time () in
     let noise_x = float_of_int (x + center_x) in
@@ -18,49 +12,42 @@ open struct
       +. (cos ((time *. 0.7) +. (noise_y *. 0.08)) *. 0.03)
     in
     let fog_alpha = 0.8 +. noise_value in
-    (`Fog, Base.Float.clamp_exn fog_alpha ~min:0.6 ~max:1.0, `Default)
+    World.render_fog Theme.default ~alpha:(Base.Float.clamp_exn fog_alpha ~min:0.6 ~max:1.0)
   ;;
 
-  let render_relative terminal entities =
+  let render terminal view =
     let window_height, window_width = (21, 21) in
     let center_x, center_y = (window_width / 2, window_height / 2) in
-    let entities_set =
-      Map.of_list
-        (List.map
-           (fun entity -> ((entity.Game_t.x, entity.Game_t.y), entity))
-           entities)
-    in
+    let theme = Theme.of_floor (View.floor view) in
+    let tiles = Array.make_matrix window_width window_height None in
+    View.iter view ~f:(fun ~x ~y tile ->
+      let x = x + center_x
+      and y = y + center_y in
+      if x >= 0 && x < window_width && y >= 0 && y < window_height
+      then tiles.(x).(y) <- Some tile);
     let image =
       I.tabulate (window_width * 2) window_height
-      @@ fun wx wy ->
-      let wx = wx / 2 in
-      let x = wx - center_x in
-      let y = wy - center_y in
-      let tile, alpha, theme_name =
-        match Map.find_opt (x, y) entities_set with
-        | Some { entity_type; theme; _ } ->
-          (* Server sent an entity for this position - render with distance-based alpha *)
-          let tile =
-            match entity_type with
-            | `Player player_type -> (player_type :> World.tile)
-            | `Environment env_type -> (env_type :> World.tile)
-          in
-          (tile, 1.0, theme)
-        | None ->
-          (* No entity sent by server for this position - render animated fog *)
-          create_animated_fog x y center_x center_y
-      in
-      World.render_tile theme_name tile ~alpha
+      @@ fun wx y ->
+      let x = wx / 2 in
+      match tiles.(x).(y) with
+      | Some tile -> World.render_tile theme tile
+      | None -> create_animated_fog (x - center_x) (y - center_y) center_x center_y
     in
     Notty_eio.Term.image terminal image
   ;;
+end
+
+open struct
+  (* Text from the server could contain escape codes, which must not reach the
+     terminal. *)
+  let printable text = String.map (fun c -> if c < ' ' || c = '\127' then '?' else c) text
 end
 
 let create_game ~env ~server_url config =
   let url = server_url ^ "/create_game" in
   (* Use 60 second timeout for create_game to handle cold startup *)
   match Network.HttpClient.post ~env ~timeout:60.0 url (`CreateGame config) with
-  | Ok (`GameCreated game) -> Ok game
+  | Ok (`GameCreated game_id) -> Ok game_id
   | Ok (`HttpError msg) -> Error (`ClientError (400, msg))
   | Ok _ -> Error (`UnexpectedError (500, "Invalid response type"))
   | Error err -> Error err
@@ -82,13 +69,15 @@ let list_lobbies ~env ~server_url () =
               lobby.game_id
               lobby.current_players
               lobby.max_players
-              lobby.config_preview)
+              (printable lobby.config_preview))
          lobbies;
        print_endline "\nUse: dune exec client -- join <game_id>")
-  | Ok (`HttpError msg) -> Printf.printf "Server error: %s\n" msg
+  | Ok (`HttpError msg) -> Printf.printf "Server error: %s\n" (printable msg)
   | Ok _ -> Printf.printf "Unexpected response type\n"
   | Error err ->
-    Printf.printf "Error fetching lobbies: %s\n" (Httpc.Raw_client.show_error err)
+    Printf.printf
+      "Error fetching lobbies: %s\n"
+      (printable (Httpc.Raw_client.show_error err))
 ;;
 
 open struct
@@ -105,15 +94,14 @@ open struct
     | Closed
     | Broken of string
 
-  let rec receive : type phase. Ws.Client.t -> phase Protocol.phase -> phase received =
+  let receive : type phase. Ws.Client.t -> phase Protocol.phase -> phase received =
     fun conn phase ->
     match Ws.Client.receive conn with
     | Closed -> Closed
     | Message text ->
       (match Protocol.decode phase text with
-       | Event event -> Received event
-       | Ignored -> receive conn phase
-       | Invalid reason -> Broken reason)
+       | Ok event -> Received event
+       | Error reason -> Broken reason)
   ;;
 
   let with_terminal ~env f =
@@ -131,8 +119,8 @@ open struct
     with_terminal ~env (fun terminal events ->
       let rec show_updates () =
         match receive conn Protocol.Playing with
-        | Received (Update game) ->
-          render_relative terminal game.entities;
+        | Received (Update view) ->
+          render terminal view;
           show_updates ()
         | Received (Game_over winner) -> Won winner
         | Closed -> Disconnected
@@ -141,7 +129,7 @@ open struct
       let rec send_moves () =
         match Eio.Stream.take events with
         | `Key (`Arrow move, []) ->
-          Ws.Client.send conn (Protocol.encode_command (`Move move));
+          Ws.Client.send conn (Protocol.encode_command (Move move));
           send_moves ()
         | `Key (`Escape, []) -> Quit
         | _ -> send_moves ()
@@ -154,16 +142,16 @@ let join_game ~env ~sw ~server_url game_id =
   let uri = Uri.of_string (server_url ^ "/join/" ^ Int.to_string game_id) in
   let conn = Ws.Client.connect ~sw ~env uri in
   (match receive conn Protocol.Joining with
-   | Received (Rejected reason) -> print_endline ("Joining game failed: " ^ reason)
+   | Received (Rejected reason) -> print_endline ("Joining game failed: " ^ printable reason)
    | Closed -> print_endline "Joining game failed: disconnected from server."
-   | Broken reason -> failwith reason
+   | Broken reason -> failwith ("the server sent something wrong: " ^ reason)
    | Received (Joined _) ->
      (* The terminal is restored when [play] returns; safe to print. *)
      (match play ~env conn with
-      | Won role -> print_endline (Message.string_of_character_type role ^ " won!")
+      | Won role -> print_endline (match role with Human -> "Humans won!" | Zombie -> "Zombies won!")
       | Quit -> ()
       | Disconnected -> print_endline "Disconnected from server."
-      | Failed reason -> failwith reason));
+      | Failed reason -> failwith ("the server sent something wrong: " ^ reason)));
   Ws.Client.close conn
 ;;
 
@@ -172,10 +160,10 @@ let offline_game ~env config =
   | Error reason -> print_endline ("Invalid game settings: " ^ reason)
   | Ok rules ->
     let id = 0 in
-    let visibility = Visibility.create rules in
+    let canvas = Game.canvas rules in
     with_terminal ~env (fun terminal events ->
       let rec loop game =
-        Option.iter (render_relative terminal) (Game.view game visibility id);
+        Option.iter (render terminal) (Game.view game canvas id);
         wait_for_move game
       and wait_for_move game =
         match Eio.Stream.take events with

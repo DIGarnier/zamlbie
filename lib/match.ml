@@ -7,13 +7,13 @@ open Eio.Std
 include (struct
   module Seat = struct
     type screen =
-      | View of Game_t.game
+      | View of View.t
       | Game_over of Game.role
       | Aborted
 
     type t =
       { id : int;
-        moves : Game_t.move Latest.t;
+        moves : Game.move Latest.t;
         screens : screen Latest.t
       }
 
@@ -111,11 +111,9 @@ include (struct
 
   let run ~clock t =
     let rng = Random.State.make_self_init () in
-    let visibility = lazy (Visibility.create t.rules) in
+    let canvas = lazy (Game.canvas t.rules) in
     let seats : (int, Seat.t) Hashtbl.t = Hashtbl.create 8 in
-    let show (seat : Seat.t) entities =
-      Latest.put seat.screens (View { Game_t.game_id = t.id; entities })
-    in
+    let show (seat : Seat.t) view = Latest.put seat.screens (View view) in
     let show_all screen =
       Hashtbl.iter (fun _ (seat : Seat.t) -> Latest.put seat.screens screen) seats
     in
@@ -140,13 +138,13 @@ include (struct
          | Ok lifecycle ->
            Hashtbl.replace seats seat.id seat;
            publish_status lifecycle;
-           show seat (Game.waiting_view t.rules seat.id);
+           show seat (Game.waiting_view t.rules);
            Promise.resolve reply (Ok ());
            lifecycle)
     in
     let show_game game =
       Hashtbl.iter
-        (fun id seat -> Option.iter (show seat) (Game.view game (Lazy.force visibility) id))
+        (fun id seat -> Option.iter (show seat) (Game.view game (Lazy.force canvas) id))
         seats
     in
     let period =
@@ -267,14 +265,14 @@ sig
 
     (** What the match shows a player. *)
     type screen =
-      | View of Game_t.game
+      | View of View.t
       | Game_over of Game.role  (** Final. *)
       | Aborted  (** Final: the match ended without a winner. *)
 
     val id : t -> int
 
     (** Only the last move made during a tick counts. *)
-    val move : t -> Game_t.move -> unit
+    val move : t -> Game.move -> unit
 
     (** Waits for something new to show. A player too slow to see every view
         misses the older ones, but never the final screen. *)

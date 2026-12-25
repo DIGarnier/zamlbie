@@ -15,10 +15,6 @@ open struct
     symbol ~foreground ~background ~char_of_int:0x2B07
   ;;
 
-  let hidden_background foreground background i : image =
-    symbol ~foreground ~background ~char_of_int:(0x2591 + i)
-  ;;
-
   let scale_channel channel scale =
     let c = float_of_int channel in
     int_of_float (c *. scale)
@@ -36,33 +32,16 @@ open struct
   ;;
 end
 
-type tile =
-  [ Game_t.character_type
-  | Game_t.environment_type
-  | `Hidden of int
-  | `Visible
-  | `Fog
-  ]
+let render_fog (theme : Theme.theme) ~alpha = solid (notty_color_of_rgb theme.fog ~alpha)
 
-let render_tile ?alpha theme_name (tile : tile) =
-  let theme = Theme.get_theme_by_name theme_name in
+let render_tile (theme : Theme.theme) (tile : View.tile) =
+  let color rgb = notty_color_of_rgb rgb in
   match tile with
-  | `Human -> solid (notty_color_of_rgb theme.human)
-  | `Zombie -> solid (notty_color_of_rgb theme.zombie ?alpha)
-  | `Wall -> solid (notty_color_of_rgb theme.wall)
-  | `Glass -> solid (notty_color_of_rgb theme.glass)
-  | `Floor -> solid (notty_color_of_rgb theme.background)
-  | `StairsUp ->
-    stairs_up (notty_color_of_rgb theme.stair_up) (notty_color_of_rgb theme.background)
-  | `StairsDown ->
-    stairs_down
-      (notty_color_of_rgb theme.stair_down)
-      (notty_color_of_rgb theme.background)
-  | `Fog -> solid (notty_color_of_rgb theme.fog ?alpha)
-  | `Hidden i ->
-    hidden_background
-      (notty_color_of_rgb theme.fog)
-      (notty_color_of_rgb theme.background)
-      i
-  | `Visible -> solid (notty_color_of_rgb theme.background)
+  | Human -> solid (color theme.human)
+  | Zombie -> solid (color theme.zombie)
+  | Wall -> solid (color theme.wall)
+  | Glass -> solid (color theme.glass)
+  | Floor -> solid (color theme.background)
+  | Stairs_up -> stairs_up (color theme.stair_up) (color theme.background)
+  | Stairs_down -> stairs_down (color theme.stair_down) (color theme.background)
 ;;

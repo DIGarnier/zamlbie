@@ -34,46 +34,50 @@ let test_config : Game_t.config =
 let check name condition = if not condition then failwith ("check failed: " ^ name)
 
 module Ws_conn = struct
-  let receive conn =
+  let receive conn phase =
     match Ws.Client.receive conn with
-    | Message text -> Message.server_message_of_string text
     | Closed -> failwith "connection closed by the server"
+    | Message message ->
+      (match Protocol.decode phase message with
+       | Ok event -> event
+       | Error reason -> failwith reason)
   ;;
 
-  let send conn msg = Ws.Client.send conn (Message.string_of_client_message msg)
+  let send conn command = Ws.Client.send conn (Protocol.encode_command command)
 end
 
 let expect_joined conn =
-  match Ws_conn.receive conn with
-  | `Joined id -> id
-  | _ -> failwith "expected Joined as first message"
+  match Ws_conn.receive conn Joining with
+  | Joined id -> id
+  | Rejected reason -> failwith ("unexpectedly rejected: " ^ reason)
+;;
+
+let expect_rejected conn =
+  match Ws_conn.receive conn Joining with
+  | Joined _ -> failwith "expected to be rejected"
+  | Rejected reason -> reason
 ;;
 
 let rec play conn ~moves_left =
-  match Ws_conn.receive conn with
-  | `Update _ ->
-    if moves_left > 0 then Ws_conn.send conn (`Move `Up);
+  match Ws_conn.receive conn Playing with
+  | Update _ ->
+    if moves_left > 0 then Ws_conn.send conn (Move `Up);
     play conn ~moves_left:(moves_left - 1)
-  | `GameOver winner -> winner
-  | `Rejected reason -> failwith ("unexpectedly rejected mid-game: " ^ reason)
-  | `Misc _ -> play conn ~moves_left
-  | `Joined _ -> failwith "duplicate Joined"
+  | Game_over winner -> winner
 ;;
 
 (* Joining a running game is refused at once, not at its next tick. *)
 let check_slow_tick env server_url =
   let config = { test_config with max_player_count = 1; tick_delta = 60. } in
   match Network.HttpClient.post ~env (server_url ^ "/create_game") (`CreateGame config) with
-  | Ok (`GameCreated { Game_t.game_id; _ }) ->
+  | Ok (`GameCreated game_id) ->
     let uri = Uri.of_string (server_url ^ "/join/" ^ string_of_int game_id) in
     Eio.Switch.run (fun sw ->
       let player = Ws.Client.connect ~sw ~env uri in
       let (_ : int) = expect_joined player in
       let late = Ws.Client.connect ~sw ~env uri in
       Eio.Time.with_timeout_exn (Eio.Stdenv.clock env) 2. (fun () ->
-        match Ws_conn.receive late with
-        | `Rejected reason -> check "reason" (reason = "Game already started!")
-        | _ -> failwith "expected Rejected for a running game");
+        check "reason" (expect_rejected late = "Game already started!"));
       Ws.Client.close late;
       Ws.Client.close player)
   | Ok _ -> failwith "unexpected response to /create_game"
@@ -92,7 +96,7 @@ let run_test env =
     match
       Network.HttpClient.post ~env (server_url ^ "/create_game") (`CreateGame test_config)
     with
-    | Ok (`GameCreated game) -> game.Game_t.game_id
+    | Ok (`GameCreated game_id) -> game_id
     | Ok _ -> failwith "unexpected response to /create_game"
     | Error e -> failwith (Httpc.Raw_client.show_error e)
   in
@@ -108,9 +112,7 @@ let run_test env =
     let bad =
       Ws.Client.connect ~sw ~env (Uri.of_string (server_url ^ "/join/424242"))
     in
-    (match Ws_conn.receive bad with
-     | `Rejected _ -> ()
-     | _ -> failwith "expected Rejected for unknown game");
+    check "unknown game" (expect_rejected bad = "Game not found!");
     Ws.Client.close bad);
   (* A player joining then leaving before the game starts frees the slot. *)
   Eio.Switch.run (fun sw ->
@@ -160,7 +162,7 @@ let run_test env =
     match
       Network.HttpClient.post ~env (server_url ^ "/create_game") (`CreateGame test_config)
     with
-    | Ok (`GameCreated game) -> game.Game_t.game_id
+    | Ok (`GameCreated game_id) -> game_id
     | Ok _ -> failwith "unexpected response to /create_game"
     | Error e -> failwith (Httpc.Raw_client.show_error e)
   in
@@ -170,7 +172,7 @@ let run_test env =
       (fun () -> play_full_game second_game_id)
   in
   (match (winner_a, winner_b) with
-   | (`Human | `Zombie), (`Human | `Zombie) -> ());
+   | (Human | Zombie), (Human | Zombie) -> ());
   check_slow_tick env server_url;
   (* The finished game no longer appears in the lobby list. *)
   (match Network.HttpClient.get ~env (server_url ^ "/lobbies") with

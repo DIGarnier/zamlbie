@@ -89,5 +89,5 @@ sig
   val expire : t -> t
 
   (** Plays one tick of a running game, [elapsed] seconds after it started. *)
-  val tick : t -> moves:(int -> Game_t.move option) -> elapsed:float -> t
+  val tick : t -> moves:(int -> Game.move option) -> elapsed:float -> t
 end)

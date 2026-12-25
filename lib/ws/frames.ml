@@ -55,7 +55,7 @@ include (struct
     then (
       (* A client masks the bytes in place, so they must be a copy. *)
       let payload = Bytes.of_string message in
-      Wsd.send_bytes wsd ~kind:`Text payload ~off:0 ~len:(Bytes.length payload))
+      Wsd.send_bytes wsd ~kind:`Binary payload ~off:0 ~len:(Bytes.length payload))
   ;;
 
   let flush wsd =
@@ -158,7 +158,7 @@ sig
 
   val handlers : t -> Httpun_ws.Wsd.t -> Httpun_ws.Websocket_connection.input_handlers
 
-  (** Sends a text message; does nothing if the connection is closing. *)
+  (** Sends a binary message; does nothing if the connection is closing. *)
   val send : Httpun_ws.Wsd.t -> string -> unit
 
   (** Waits until everything sent so far was handed to the operating system, or

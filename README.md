@@ -17,7 +17,7 @@ Zamlbie is a networked multiplayer TUI (Text-based User Interface) zombie infect
 - **Language**: [OxCaml](https://oxcaml.org) 5.4 (Jane Street's OCaml branch; multicore, effects-based concurrency)
 - **Concurrency**: [Eio](https://github.com/ocaml-multicore/eio) with domains for parallelism
 - **API**: REST + WebSockets ([httpun](https://github.com/anmonteiro/httpun) / [httpun-ws](vendor/httpun_ws/README.md) on the server, [cohttp-eio](https://github.com/mirage/ocaml-cohttp) + httpun-ws with [ocaml-tls](https://github.com/mirleft/ocaml-tls) on the client)
-- **Type Definitions**: ATD
+- **Messages**: JSON defined with ATD for the REST API, a small [binary protocol](#websocket-protocol) during games
 - **Architecture**: Client-Server model
 
 ## Server Architecture
@@ -80,10 +80,26 @@ The compiler also checks that:
 - computing what a player sees allocates nothing (`[@zero_alloc]` on
   `Visibility.scan`).
 
-Eio, httpun and gluten are the ordinary upstream releases, with no mode
+Eio and gluten are the ordinary upstream releases, with no mode
 annotations: `Eio.Domain_manager.run` and `Eio.Stream` accept any value, so for
-those the ownership rules above remain a convention. httpun-ws is
-[vendored](vendor/httpun_ws/README.md), with fixes.
+those the ownership rules above remain a convention. [httpun](vendor/httpun/README.md)
+and [httpun-ws](vendor/httpun_ws/README.md) are vendored, with fixes.
+
+### Websocket protocol
+Every message is a byte telling what it is, followed by its content
+(`lib/protocol.ml`). Client and server must be of the same version.
+
+| From the server | |
+|---|---|
+| `J` id | joined, with this player id (decimal) |
+| `R` text | rejected, with the reason |
+| `U` floor cells | what the player sees: the floor, then 3 bytes per visible cell, its x and y relative to the player (signed) and its tile (`lib/view.ml`) |
+| `GH`, `GZ` | game over, the humans or the zombies won |
+
+The client sends `u`, `d`, `l` or `r` to move, and `q` to quit.
+
+`test/test_fuzz.ml` checks that arbitrary bytes are either refused or are the only
+encoding of a valid message.
 
 ## Installation
 1. Install opam and create an OxCaml switch. OxCaml needs an x86_64 or arm64

@@ -249,8 +249,10 @@ open struct
   ;;
 
   let themes = ThemeMap.of_list themes_list
-  let theme_names : Theme_t.theme_name array = Array.of_list (List.map fst themes_list)
+  let floor_themes = Array.of_list (List.map snd themes_list)
 end
 
-let get_theme_by_name name = ThemeMap.find name themes
-let get_theme_by_index index = theme_names.(index mod Array.length theme_names)
+let default = ThemeMap.find `Default themes
+
+(** Every floor has its own theme. *)
+let of_floor floor = floor_themes.(floor mod Array.length floor_themes)

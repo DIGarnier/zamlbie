@@ -2,8 +2,10 @@
 
     A client is first {!joining}, and is {!playing} once the server has said
     [Joined]. The phase decides which events can be sent or received, so that
-    joining twice or an update before joining can't be written on the server,
-    and can't get past {!decode} on the client. *)
+    joining twice or an update before joining can't be written on the server, and
+    can't get past {!decode} on the client.
+
+    Every message is a byte telling what it is, followed by its content. *)
 
 type joining = private Joining_phase
 type playing = private Playing_phase
@@ -15,46 +17,59 @@ type _ phase =
 type _ event =
   | Joined : int -> joining event
   | Rejected : string -> joining event
-  | Update : Game_t.game -> playing event
-  | Game_over : Game_t.character_type -> playing event
+  | Update : View.t -> playing event
+  | Game_over : Game.role -> playing event
 
-let encode (type phase) (event : phase event) =
-  let message : Message_t.server_message =
-    match event with
-    | Joined id -> `Joined id
-    | Rejected reason -> `Rejected reason
-    | Update game -> `Update game
-    | Game_over winner -> `GameOver winner
-  in
-  Message_j.string_of_server_message message
+let encode (type p) (event : p event) =
+  match event with
+  | Joined id -> Printf.sprintf "J%d" id
+  | Rejected reason -> "R" ^ reason
+  | Update view -> "U" ^ View.to_string view
+  | Game_over Human -> "GH"
+  | Game_over Zombie -> "GZ"
 ;;
 
-type 'phase decoded =
-  | Event of 'phase event
-  | Ignored  (** Valid, but of no interest in any phase. *)
-  | Invalid of string  (** Malformed, or not allowed in this phase. *)
-
-let decode (type p) (phase : p phase) text : p decoded =
-  match (phase, Message_j.server_message_of_string text) with
-  | exception (Yojson.Json_error _ | Atdgen_runtime.Oj_run.Error _) ->
-    Invalid "malformed message from the server"
-  | _, `Misc _ -> Ignored
-  | Joining, `Joined id -> Event (Joined id)
-  | Joining, `Rejected reason -> Event (Rejected reason)
-  | Playing, `Update game -> Event (Update game)
-  | Playing, `GameOver winner -> Event (Game_over winner)
-  | Joining, (`Update _ | `GameOver _) -> Invalid "game message before joining"
-  | Playing, `Joined _ -> Invalid "joined twice"
-  | Playing, `Rejected reason -> Invalid ("rejected while playing: " ^ reason)
+(** An error is a message that is malformed, or not allowed in this phase. *)
+let decode (type p) (phase : p phase) message : (p event, string) result =
+  let content () = String.sub message 1 (String.length message - 1) in
+  match (phase, if message = "" then ' ' else message.[0]) with
+  | Joining, 'J' ->
+    (match int_of_string_opt (content ()) with
+     (* [int_of_string] also takes the likes of "0x10" and "1_0". *)
+     | Some id when content () = string_of_int id -> Ok (Joined id)
+     | _ -> Error "malformed player id")
+  | Joining, 'R' -> Ok (Rejected (content ()))
+  | Playing, 'U' ->
+    (match View.of_string (content ()) with
+     | Some view -> Ok (Update view)
+     | None -> Error "malformed update")
+  | Playing, 'G' ->
+    (match content () with
+     | "H" -> Ok (Game_over Human)
+     | "Z" -> Ok (Game_over Zombie)
+     | _ -> Error "malformed winner")
+  | Joining, _ -> Error "unexpected message while joining"
+  | Playing, _ -> Error "unexpected message while playing"
 ;;
 
 (** Commands are the same in every phase. *)
-type command = Message_t.client_message
+type command =
+  | Move of Game.move
+  | Quit
 
-let encode_command command = Message_j.string_of_client_message command
+let encode_command = function
+  | Move `Up -> "u"
+  | Move `Down -> "d"
+  | Move `Left -> "l"
+  | Move `Right -> "r"
+  | Quit -> "q"
+;;
 
-let decode_command text =
-  match Message_j.client_message_of_string text with
-  | command -> Some command
-  | exception (Yojson.Json_error _ | Atdgen_runtime.Oj_run.Error _) -> None
+let decode_command = function
+  | "u" -> Some (Move `Up)
+  | "d" -> Some (Move `Down)
+  | "l" -> Some (Move `Left)
+  | "r" -> Some (Move `Right)
+  | "q" -> Some Quit
+  | _ -> None
 ;;

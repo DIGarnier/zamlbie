@@ -51,18 +51,29 @@ open struct
   (* Shows the match to the player and passes their commands on, until the match
      is over, they leave, or their connection closes. *)
   let play ~clock ~wsd ~frames seat =
+    let sent = ref 0
+    and sending = ref false in
     let send event =
       Ws.Frames.send wsd (Protocol.encode event);
       (* Waiting here is what makes a slow client skip views (see
          [Match.Seat.next_screen]) instead of piling them up. *)
-      let timeout = Eio.Time.Timeout.seconds clock stall_timeout in
-      try Eio.Time.Timeout.run_exn timeout (fun () -> Ws.Frames.flush wsd) with
-      | Eio.Time.Timeout -> raise Unresponsive_client
+      sending := true;
+      Ws.Frames.flush wsd;
+      sending := false;
+      incr sent
+    in
+    (* Ends the session if a send takes too long: between one and two times
+       [stall_timeout]. A single fiber watches over all sends, as a timeout for each
+       would cost more than sending. *)
+    let rec watch_for_stall previously_sent =
+      Eio.Time.Mono.sleep clock stall_timeout;
+      if !sending && !sent = previously_sent then raise Unresponsive_client;
+      watch_for_stall !sent
     in
     let rec show_screens () =
       match Match.Seat.next_screen seat with
-      | View game ->
-        send (Update game);
+      | View view ->
+        send (Update view);
         show_screens ()
       | Game_over winner -> send (Game_over winner)
       | Aborted -> ()
@@ -72,16 +83,19 @@ open struct
       | Closed -> ()
       | Message text ->
         (match Protocol.decode_command text with
-         | Some (`Move move) ->
+         | Some (Move move) ->
            Match.Seat.move seat move;
            handle_commands ()
-         | Some `Quit -> ()
+         | Some Quit -> ()
          | None ->
            log_error "ignoring a malformed message from player %d" (Match.Seat.id seat);
            handle_commands ())
     in
-    send (Joined (Match.Seat.id seat));
-    Fiber.first show_screens handle_commands
+    let send_events () =
+      send (Joined (Match.Seat.id seat));
+      show_screens ()
+    in
+    Fiber.any [ send_events; handle_commands; (fun () -> watch_for_stall !sent) ]
   ;;
 
   let websocket_session ~clock ~wsd ~frames match_id =
@@ -194,7 +208,7 @@ open struct
            | Error reason -> respond reqd `Bad_request (`HttpError reason)
            | Ok game_id ->
              log "created game %d" game_id;
-             respond reqd `OK (`GameCreated { Game_t.game_id; entities = [] }))
+             respond reqd `OK (`GameCreated game_id))
        | `Fixed _ -> respond reqd `Payload_too_large (`HttpError "Request too large")
        | `Chunked | `Error _ ->
          respond reqd `Length_required (`HttpError "Content-Length is required"))
@@ -230,6 +244,7 @@ open struct
   ;;
 end
 
+(** Runs the server, forever. *)
 let run () =
   let port = Config.get_server_port () in
   let interface = Config.get_server_interface () in

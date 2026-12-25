@@ -1,7 +1,16 @@
 (** The rules of a running game, with neither I/O nor clocks: a [t] is an immutable
     value and every function here returns a new one. *)
 
-type role = Game_t.character_type
+type role =
+  | Human
+  | Zombie
+
+type move =
+  [ `Up
+  | `Down
+  | `Left
+  | `Right
+  ]
 
 type player =
   { id : int;
@@ -16,7 +25,7 @@ open struct
       let compare = compare
     end)
 
-  let move level (pos : Level.pos) (move : Game_t.move) =
+  let move level (pos : Level.pos) (move : move) =
     let moved =
       match move with
       | `Up -> { pos with y = pos.y - 1 }
@@ -45,7 +54,7 @@ include (struct
     let players =
       List.combine ids spawns
       |> List.mapi (fun i (id, pos) ->
-        { id; role = (if i = zombie then `Zombie else `Human); pos })
+        { id; role = (if i = zombie then Zombie else Human); pos })
     in
     { rules; level; players }
   ;;
@@ -70,15 +79,15 @@ include (struct
       List.fold_left
         (fun cells player ->
           match player.role with
-          | `Zombie -> Pos_set.add player.pos cells
-          | `Human -> cells)
+          | Zombie -> Pos_set.add player.pos cells
+          | Human -> cells)
         Pos_set.empty
         players
     in
     let infect player =
       match player.role with
-      | `Human when Pos_set.mem player.pos infected -> { player with role = `Zombie }
-      | `Human | `Zombie -> player
+      | Human when Pos_set.mem player.pos infected -> { player with role = Zombie }
+      | Human | Zombie -> player
     in
     { t with players = List.map infect players }
   ;;
@@ -100,7 +109,7 @@ sig
   (** One tick: every player makes their move, if they have one, then takes the
       staircase they stand on. Finally the zombies infect the humans they share a
       cell with. *)
-  val step : t -> moves:(int -> Game_t.move option) -> t
+  val step : t -> moves:(int -> move option) -> t
 
   (** Trusts that the level fits the rules and the players the level. For tests. *)
   val make_unsafe : Rules.t -> Level.t -> player list -> t
@@ -108,70 +117,97 @@ end)
 
 (** Who has won, if the game is over [elapsed] seconds after it started. *)
 let winner t ~elapsed =
-  let is_human player = player.role = `Human in
+  let is_human player = player.role = Human in
   if not (List.exists is_human t.players)
-  then Some `Zombie
+  then Some Zombie
   else if elapsed >= float (Rules.config t.rules).time_limit
-  then Some `Human
+  then Some Human
   else None
 ;;
 
+(** Working memory to draw views, for the games of one match. *)
+type canvas =
+  { visibility : Visibility.t;
+    builder : View.Builder.t
+  }
+
+let canvas rules =
+  let visibility = Visibility.create rules in
+  let builder = View.Builder.create ~max_cells:(Visibility.max_cells visibility) in
+  { visibility; builder }
+;;
+
 open struct
-  let environment level ~x ~y ~z : Game_t.entity_type =
-    match Level.get level ~x ~y ~z with
-    | Empty -> `Environment `Floor
-    | Wall | Outside -> `Environment `Wall
-    | Glass -> `Environment `Glass
-    | Stairs_up -> `Environment `StairsUp
-    | Stairs_down -> `Environment `StairsDown
+  let[@zero_alloc] tile_of_role = function
+    | Human -> View.Human
+    | Zombie -> View.Zombie
   ;;
 
-  let view_of level players rules visibility viewer =
-    let config = Rules.config rules in
+  let[@zero_alloc] tile_of_cell : Level.tile -> View.tile = function
+    | Empty -> Floor
+    | Wall | Outside -> Wall
+    | Glass -> Glass
+    | Stairs_up -> Stairs_up
+    | Stairs_down -> Stairs_down
+  ;;
+
+  let[@zero_alloc] draw_player { visibility; builder } ~(from : Level.pos) player =
+    let ({ x; y; z } : Level.pos) = player.pos in
+    if z = from.z && Visibility.claim visibility ~x ~y
+    then
+      View.Builder.add builder ~x:(x - from.x) ~y:(y - from.y) (tile_of_role player.role)
+  ;;
+
+  let[@zero_alloc] rec draw_players canvas ~from role = function
+    | [] -> ()
+    | player :: players ->
+      if player.role == role then draw_player canvas ~from player;
+      draw_players canvas ~from role players
+  ;;
+
+  let[@zero_alloc] rec draw_cells ({ visibility; builder } as canvas) level ~from i =
+    let i = Visibility.next_unclaimed visibility i in
+    if i >= 0
+    then (
+      let x = Visibility.cell_x visibility i
+      and y = Visibility.cell_y visibility i in
+      let ({ x = px; y = py; z } : Level.pos) = from in
+      let tile = tile_of_cell (Level.get level ~x ~y ~z) in
+      View.Builder.add builder ~x:(x - px) ~y:(y - py) tile;
+      draw_cells canvas level ~from (i + 1))
+  ;;
+
+  let[@zero_alloc] draw canvas (config : Game_t.config) level players viewer =
     let radius =
       match viewer.role with
-      | `Human -> config.human_view_radius
-      | `Zombie -> config.zombie_view_radius
+      | Human -> config.human_view_radius
+      | Zombie -> config.zombie_view_radius
     in
-    let ({ x = px; y = py; z } : Level.pos) = viewer.pos in
-    let theme = Theme.get_theme_by_index z in
-    Visibility.scan visibility level ~from:viewer.pos ~radius;
-    let add_player entities player =
-      let ({ x; y; _ } : Level.pos) = player.pos in
-      if player.pos.z = z && Visibility.claim visibility ~x ~y
-      then
-        { Game_t.entity_type = `Player player.role;
-          id = player.id;
-          x = x - px;
-          y = y - py;
-          theme
-        }
-        :: entities
-      else entities
-    in
+    let from = viewer.pos in
+    Visibility.scan canvas.visibility level ~from ~radius;
+    View.Builder.start canvas.builder ~floor:from.z;
     (* On a shared cell players see themselves first, then zombies: the first to
        claim a cell is the one shown. *)
-    let zombies, humans = List.partition (fun p -> p.role = `Zombie) players in
-    let entities = add_player [] viewer in
-    let entities = List.fold_left add_player entities zombies in
-    let entities = List.fold_left add_player entities humans in
-    Visibility.fold_unclaimed visibility ~init:entities ~f:(fun entities ~x ~y ->
-      let entity_type = environment level ~x ~y ~z in
-      (* Negative, so that they can't be mistaken for players. *)
-      let id = -1 - (((y + 1) * (level.width + 2)) + x + 1) in
-      { Game_t.entity_type; id; x = x - px; y = y - py; theme } :: entities)
+    draw_player canvas ~from viewer;
+    draw_players canvas ~from Zombie players;
+    draw_players canvas ~from Human players;
+    draw_cells canvas level ~from 0
   ;;
 end
 
-(** What the given player sees, with coordinates relative to them: exactly one
-    entity per visible cell. [None] if they are not in the game. *)
-let view t visibility id =
-  List.find_opt (fun player -> player.id = id) t.players
-  |> Option.map (view_of t.level t.players t.rules visibility)
+(** What the given player sees. [None] if they are not in the game. *)
+let view t canvas id =
+  match List.find_opt (fun player -> player.id = id) t.players with
+  | None -> None
+  | Some viewer ->
+    draw canvas (Rules.config t.rules) t.level t.players viewer;
+    Some (View.Builder.finish canvas.builder)
 ;;
 
 (** What a player sees while waiting for the game to start. *)
-let waiting_view rules id =
-  let viewer = { id; role = `Human; pos = { x = 0; y = 0; z = 0 } } in
-  view_of (Level.empty rules) [ viewer ] rules (Visibility.create rules) viewer
+let waiting_view rules =
+  let viewer = { id = 0; role = Human; pos = { x = 0; y = 0; z = 0 } } in
+  let canvas = canvas rules in
+  draw canvas (Rules.config rules) (Level.empty rules) [] viewer;
+  View.Builder.finish canvas.builder
 ;;
