@@ -236,6 +236,12 @@ module Reader = struct
      * If we were already in a `Partial` state, return the error. *)
     if initial && len = 0 then t.parse_state <- Done;
     match t.parse_state with
+    | Done when consumed = 0 && len > 0 ->
+      (* The parser can't make anything of this input, such as a frame header
+         cut short by the end of the connection. Trying again would loop
+         forever. *)
+      t.parse_state <- Fail (`Parse ([], "malformed frame"));
+      consumed
     | Done when consumed < len ->
       let off = off + consumed
       and len = len - consumed in

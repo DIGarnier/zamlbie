@@ -99,11 +99,9 @@ let rec _next_read_operation t =
         (* we just don't advance the request queue in the case of a parser
           error. *)
         op
-      | `Read as op ->
-        (* Keep reading when in a "partial" state (`Read). *)
-        advance_frame_queue t;
-        op
-      | `Close ->
+      | `Read | `Close ->
+        (* Handle every frame received so far before reading again: the peer may
+           not send anything more until it gets an answer to them. *)
         advance_frame_queue t;
         _next_read_operation t
       end

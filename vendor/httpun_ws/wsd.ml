@@ -94,6 +94,8 @@ let flushed t f = Faraday.flush t.faraday f
 
 let close ?code t =
   begin match code with
+  (* Nothing can be written once closed; trying to would raise. *)
+  | Some _ when is_closed t -> ()
   | Some code ->
     let payload = Bytes.create 2 in
     Bytes.set_uint16_be payload 0 (Websocket.Close_code.to_int code);
