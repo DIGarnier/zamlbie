@@ -78,7 +78,7 @@
   eio_main
   mtime
   httpun
-  httpun-eio
+  httpun_eio
   httpun_ws
   gluten
   digestif

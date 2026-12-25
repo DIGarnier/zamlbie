@@ -30,8 +30,8 @@
    (>= 1.0))
   eio_main
   mtime
-  httpun
-  httpun-eio
+  httpun-types
+  gluten-eio
   angstrom
   base64
   gluten
