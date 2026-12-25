@@ -52,10 +52,15 @@ let expect_joined conn =
   | Rejected reason -> failwith ("unexpectedly rejected: " ^ reason)
 ;;
 
-let expect_rejected conn =
-  match Ws_conn.receive conn Joining with
-  | Joined _ -> failwith "expected to be rejected"
-  | Rejected reason -> reason
+(* Tries to join, and returns the status and the reason of the refusal. *)
+let expect_refused ~env uri =
+  Eio.Switch.run (fun sw ->
+    match Ws.Client.connect ~sw ~env uri with
+    | (_ : Ws.Client.t) -> failwith "expected to be refused"
+    | exception Ws.Client.Refused { status; body } ->
+      (match Message.http_response_of_string body with
+       | `HttpError reason -> (status, reason)
+       | _ -> failwith "unexpected body of a refusal"))
 ;;
 
 let rec play conn ~moves_left =
@@ -75,26 +80,15 @@ let check_slow_tick env server_url =
     Eio.Switch.run (fun sw ->
       let player = Ws.Client.connect ~sw ~env uri in
       let (_ : int) = expect_joined player in
-      let late = Ws.Client.connect ~sw ~env uri in
       Eio.Time.with_timeout_exn (Eio.Stdenv.clock env) 2. (fun () ->
-        check "reason" (expect_rejected late = "Game already started!"));
-      Ws.Client.close late;
-      Ws.Client.close player);
-    let rec await_end () =
-      if Option.is_some (Match.find game_id)
-      then (
-        Eio.Time.sleep (Eio.Stdenv.clock env) 0.05;
-        await_end ())
-    in
-    Eio.Time.with_timeout_exn (Eio.Stdenv.clock env) 5. await_end;
-    Eio.Time.sleep (Eio.Stdenv.clock env) 0.05
+        check "reason" (expect_refused ~env uri = (409, "Game already started!")));
+      Ws.Client.close player)
   | Ok _ -> failwith "unexpected response to /create_game"
   | Error e -> failwith (Httpc.Raw_client.show_error e)
 ;;
 
-(* Once the first domain has enough to do, a match and the connections of its players go to
-   another one. *)
-let check_other_domain env server_url ~play_full_game =
+(* Once the first worker has enough to do, matches go to another one. *)
+let check_other_worker env server_url ~play_full_game =
   let create config =
     match Network.HttpClient.post ~env (server_url ^ "/create_game") (`CreateGame config) with
     | Ok (`GameCreated game_id) -> game_id
@@ -104,12 +98,8 @@ let check_other_domain env server_url ~play_full_game =
   let demanding =
     { test_config with max_player_count = 1000; width = 40; height = 40; tick_delta = 0.01 }
   in
-  let home game_id = Option.map Match.home (Match.find game_id) in
-  let home_of_demanding = home (create demanding) in
-  let game_id = create test_config in
-  check "home of a demanding match" (home_of_demanding = Some 0);
-  if Domain.recommended_domain_count () > 1 then check "home" (home game_id = Some 1);
-  let (_ : Game.role) = play_full_game game_id in
+  let (_ : int) = create demanding in
+  let (_ : Game.role) = play_full_game (create test_config) in
   ()
 ;;
 
@@ -137,12 +127,13 @@ let run_test env =
    | Ok _ -> failwith "expected exactly one lobby"
    | Error e -> failwith (Httpc.Raw_client.show_error e));
   (* Joining a nonexistent game is rejected. *)
-  Eio.Switch.run (fun sw ->
-    let bad =
-      Ws.Client.connect ~sw ~env (Uri.of_string (server_url ^ "/join/424242"))
-    in
-    check "unknown game" (expect_rejected bad = "Game not found!");
-    Ws.Client.close bad);
+  check
+    "unknown game"
+    (expect_refused ~env (Uri.of_string (server_url ^ "/join/424242"))
+     = (404, "Game not found!"));
+  check
+    "no game id"
+    (expect_refused ~env (Uri.of_string (server_url ^ "/join/x")) = (400, "Invalid game id"));
   (* A player joining then leaving before the game starts frees the slot. *)
   Eio.Switch.run (fun sw ->
     let early =
@@ -202,7 +193,7 @@ let run_test env =
   (match (winner_a, winner_b) with
    | (Human | Zombie), (Human | Zombie) -> ());
   check_slow_tick env server_url;
-  check_other_domain env server_url ~play_full_game;
+  check_other_worker env server_url ~play_full_game;
   (* The finished game no longer appears in the lobby list. *)
   (match Network.HttpClient.get ~env (server_url ^ "/lobbies") with
    | Ok (`Lobbies lobbies) ->

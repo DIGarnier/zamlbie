@@ -125,7 +125,7 @@ let winner t ~elapsed =
   else None
 ;;
 
-(** Working memory to draw views, for the games of one match. *)
+(** Working memory to draw views, for all the games of a domain. *)
 type canvas =
   { visibility : Visibility.t;
     builder : View.Builder.t
@@ -206,7 +206,7 @@ let view t canvas id =
 
 (** What a player sees while waiting for the game to start: the corner of an empty
     map. *)
-let waiting_view rules =
+let waiting_view canvas rules =
   let config = Rules.config rules in
   let visible_part size = Int.min size (View.max_offset + 1) in
   let level =
@@ -217,7 +217,6 @@ let waiting_view rules =
       (fun _ -> Empty)
   in
   let viewer = { id = 0; role = Human; pos = { x = 0; y = 0; z = 0 } } in
-  let canvas = canvas () in
   draw canvas config level [] viewer;
   View.Builder.finish canvas.builder
 ;;

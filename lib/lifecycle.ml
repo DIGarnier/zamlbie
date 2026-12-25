@@ -1,93 +1,93 @@
 (** The states a match goes through, and every transition between them:
 
     {v
-      Lobby --(last seat taken)--> Running --(a side wins)-------> Over (Won _)
-        |                             \-----(everyone has left)--> Over Abandoned
-        \--(nobody came)-----------------------------------------> Over Abandoned
+      lobby --(last seat taken)--> running --(a side wins)--> Win
+        |                             \----(everyone left)--> Abandon
+        \--(nobody came)------------------------------------> Abandon
     v}
 
-    Transitions are pure and total. Whatever arrives in whatever state, such as a
-    player leaving twice or joining too late, has a defined result. *)
+    A lifecycle is typed by its state, and {!next} is the arrows of the drawing. So a
+    lobby can't be ticked, nobody can join a running game, and a game that went back to
+    being a lobby is not a case to handle: it can't be written. Once a match is over there
+    is no lifecycle left, only how it ended. *)
 
-type outcome =
-  | Won of Game.role
-  | Abandoned
+type lobby = private Lobby_state
+type running = private Running_state
 
-type phase =
-  | Lobby of int list  (** The players waiting; always fewer than there are seats. *)
-  | Running of Game.t  (** Always has at least one player. *)
-  | Over of outcome
-
-type refusal =
-  | Already_started
-  | Finished
+type _ phase =
+  | Lobby : int list -> lobby phase
+  (** The players waiting; always fewer than there are seats. *)
+  | Running : Game.t -> running phase  (** Always has at least one player. *)
 
 include (struct
-  type t =
+  type 'state t =
     { rules : Rules.t;
-      phase : phase
+      phase : 'state phase
     }
+
+  type _ next =
+    | Stay : 'state t -> 'state next
+    | Start : running t -> lobby next
+    | Win : Game.role -> running next
+    | Abandon : _ next
 
   let create rules = { rules; phase = Lobby [] }
 
-  let join ~rng t id =
-    match t.phase with
-    | Running _ -> Error Already_started
-    | Over _ -> Error Finished
-    | Lobby players when List.mem id players -> Ok t
-    | Lobby players ->
+  let join ~rng ({ rules; phase = Lobby players } as t) id =
+    if List.mem id players
+    then Stay t
+    else (
       let players = players @ [ id ] in
-      let seats = (Rules.config t.rules).max_player_count in
-      if List.length players < seats
-      then Ok { t with phase = Lobby players }
-      else Ok { t with phase = Running (Game.start ~rng t.rules players) }
+      if List.length players < (Rules.config rules).max_player_count
+      then Stay { rules; phase = Lobby players }
+      else Start { rules; phase = Running (Game.start ~rng rules players) })
   ;;
 
-  let leave t id =
+  let leave (type state) (t : state t) id : state next =
     match t.phase with
-    | Lobby players -> { t with phase = Lobby (List.filter (( <> ) id) players) }
+    | Lobby players -> Stay { t with phase = Lobby (List.filter (( <> ) id) players) }
     | Running game ->
       let game = Game.remove_player game id in
-      let phase = if game.players = [] then Over Abandoned else Running game in
-      { t with phase }
-    | Over _ -> t
+      if game.players = [] then Abandon else Stay { t with phase = Running game }
   ;;
 
-  let expire t =
-    match t.phase with
-    | Lobby [] -> { t with phase = Over Abandoned }
-    | Lobby (_ :: _) | Running _ | Over _ -> t
-  ;;
+  let expire ({ phase = Lobby players; _ } as t) = if players = [] then Abandon else Stay t
 
-  let tick t ~moves ~elapsed =
-    match t.phase with
-    | Lobby _ | Over _ -> t
-    | Running game ->
-      let game = Game.step game ~moves in
-      let phase =
-        match Game.winner game ~elapsed with
-        | None -> Running game
-        | Some role -> Over (Won role)
-      in
-      { t with phase }
+  let tick ({ rules; phase = Running game } : running t) ~moves ~elapsed =
+    let game = Game.step game ~moves in
+    match Game.winner game ~elapsed with
+    | None -> Stay { rules; phase = Running game }
+    | Some role -> Win role
   ;;
 end :
 sig
-  type t = private
+  type 'state t = private
     { rules : Rules.t;
-      phase : phase
+      phase : 'state phase
     }
 
-  val create : Rules.t -> t
+  (** What can come after a state. *)
+  type _ next =
+    | Stay : 'state t -> 'state next
+    | Start : running t -> lobby next
+    | Win : Game.role -> running next
+    | Abandon : _ next
+
+  val create : Rules.t -> lobby t
 
   (** Seats a player, and starts the game if they take the last seat. *)
-  val join : rng:Random.State.t -> t -> int -> (t, refusal) result
+  val join : rng:Random.State.t -> lobby t -> int -> lobby next
 
-  val leave : t -> int -> t
+  (** Does nothing for a player who isn't there. *)
+  val leave : 'state t -> int -> 'state next
 
-  (** Gives up on a lobby nobody is in; changes nothing in any other state. *)
-  val expire : t -> t
+  (** Gives up on the lobby if nobody is in it. *)
+  val expire : lobby t -> lobby next
 
-  (** Plays one tick of a running game, [elapsed] seconds after it started. *)
-  val tick : t -> moves:(int -> Game.move option) -> elapsed:float -> t
+  (** Plays one tick, [elapsed] seconds after the start. *)
+  val tick
+    :  running t
+    -> moves:(int -> Game.move option)
+    -> elapsed:float
+    -> running next
 end)

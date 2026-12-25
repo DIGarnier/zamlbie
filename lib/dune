@@ -49,10 +49,12 @@
   client
   client_arg
   config
-  domains
+  front
   game
   game_j
   game_t
+  log
+  mailbox
   match
   message
   message_j
@@ -61,13 +63,18 @@
   theme
   theme_j
   theme_t
+  http1
   latest
   level
   lifecycle
   protocol
   rules
+  scheduler
+  session
+  socket
   view
-  visibility)
+  visibility
+  worker)
  (libraries
   ws
   httpc

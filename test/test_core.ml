@@ -384,68 +384,64 @@ let test_lifecycle () =
     let seats = config.max_player_count in
     let config = if config.width < 2 then { config with width = 2 } else config in
     let random_id () = int 6 in
-    let in_match (t : Lifecycle.t) id =
+    let players (type state) (t : state Lifecycle.t) =
       match t.phase with
-      | Lobby players -> List.mem id players
-      | Running game -> List.exists (fun (p : Game.player) -> p.id = id) game.players
-      | Over _ -> false
+      | Lobby players -> players
+      | Running game -> List.map (fun (p : Game.player) -> p.id) game.players
     in
-    let check_state (t : Lifecycle.t) =
+    let check_state (type state) (t : state Lifecycle.t) =
+      let count = List.length (players t) in
+      check "no duplicates" (List.length (List.sort_uniq compare (players t)) = count);
       match t.phase with
-      | Lobby players ->
-        check "lobbies have a free seat" (List.length players < seats);
-        check "no duplicates" (List.sort_uniq compare players = List.sort compare players)
-      | Running game ->
-        let count = List.length game.players in
-        check "running games have players" (count > 0 && count <= seats)
-      | Over _ -> ()
+      | Lobby _ -> check "lobbies have a free seat" (count < seats)
+      | Running _ -> check "running games have players" (count > 0 && count <= seats)
     in
-    let step (t : Lifecycle.t) elapsed =
-      let before = t.phase in
-      let id = random_id () in
-      let t' =
-        match int 6 with
-        | 0 | 1 ->
-          (match (Lifecycle.join ~rng t id, before) with
-           | Ok t', Lobby _ ->
-             check "joined" (in_match t' id);
-             t'
-           | Error Already_started, Running _ | Error Finished, Over _ -> t
-           | _ -> failwith "wrong answer to join")
-        | 2 ->
-          let t' = Lifecycle.leave t id in
-          check "left" (not (in_match t' id));
-          t'
-        | 3 when int 20 = 0 -> Lifecycle.expire t
-        | _ ->
+    let rec go : type state. state Lifecycle.t -> int -> unit =
+      fun t elapsed ->
+      check_state t;
+      if elapsed <= 40
+      then (
+        let id = random_id () in
+        let continue : type state. state Lifecycle.next -> unit = function
+          | Stay t -> go t (elapsed + 1)
+          | Start t ->
+            check "started when full" (List.length (players t) = seats);
+            go t (elapsed + 1)
+          | Win _ -> incr won
+          | Abandon -> incr abandoned
+        in
+        match (int 6, t.phase) with
+        | (0 | 1), Lobby _ ->
+          let next = Lifecycle.join ~rng t id in
+          (match next with
+           | Stay t -> check "joined" (List.mem id (players t))
+           | Start t -> check "joined and started" (List.mem id (players t))
+           | Abandon -> failwith "abandoned by joining");
+          continue next
+        | 2, _ ->
+          let next = Lifecycle.leave t id in
+          (match next with
+           | Stay t -> check "left" (not (List.mem id (players t)))
+           | Start _ | Win _ -> failwith "wrong result of leaving"
+           | Abandon -> ());
+          continue next
+        | 3, Lobby players when int 20 = 0 ->
+          let next = Lifecycle.expire t in
+          check "expires when empty" ((next = Abandon) = (players = []));
+          continue next
+        | _, Lobby _ -> go t (elapsed + 1)
+        | _, Running _ ->
           let moves _ = Some (List.nth [ `Up; `Down; `Left; `Right ] (int 4)) in
-          Lifecycle.tick t ~moves ~elapsed
-      in
-      (match (before, t'.phase) with
-       | Lobby _, (Lobby _ | Running _ | Over Abandoned)
-       | Running _, (Running _ | Over _) -> ()
-       | Over a, Over b -> check "over is final" (a = b)
-       | Lobby _, Over (Won _) | Running _, Lobby _ | Over _, (Lobby _ | Running _) ->
-         failwith "impossible transition");
-      check_state t';
-      t'
+          continue (Lifecycle.tick t ~moves ~elapsed:(float elapsed)))
     in
-    let rec go t elapsed =
-      if elapsed > 40
-      then t
-      else go (step t (float elapsed)) (elapsed + 1)
-    in
-    match (go (Lifecycle.create (rules config)) 0).phase with
-    | Over (Won _) -> incr won
-    | Over Abandoned -> incr abandoned
-    | Lobby _ | Running _ -> ()
+    go (Lifecycle.create (rules config)) 0
   done;
   check "both ends were explored" (!won > 100 && !abandoned > 100)
 ;;
 
 let test_protocol () =
   let rules = rules open_field in
-  let view = Game.waiting_view rules in
+  let view = Game.waiting_view (Game.canvas ()) rules in
   let open Protocol in
   let same phase event =
     check "decoded as encoded" (decode phase (encode event) = Ok event)
@@ -478,45 +474,145 @@ let test_protocol () =
   done
 ;;
 
-(* Domains are filled one after the other, run what they are given, survive a crash, and
-   stop when idle, after which they can be started again. *)
-let test_domains () =
-  Eio_main.run (fun env ->
-    Eio.Switch.run (fun sw ->
-      let crashes = Atomic.make 0 in
-      let domains =
-        Domains.create
-          ~linger:0.02
-          ~sw
-          ~domain_mgr:(Eio.Stdenv.domain_mgr env)
-          ~clock:(Eio.Stdenv.mono_clock env)
-          ~count:3
-          ~enough:10
-          ~on_crash:(fun _ -> Atomic.incr crashes)
-          ()
-      in
-      let homes loads = List.map (fun load -> Domains.choose_home domains ~load) loads in
-      check "filled in order" (homes [ 4; 6; 1; 9; 20; 1 ] = [ 0; 0; 1; 1; 2; 0 ]);
-      Domains.release domains 1 ~load:9;
-      check "released" (homes [ 9 ] = [ 1 ]);
-      let domain_of home =
-        let id, resolve = Eio.Promise.create () in
-        Domains.run domains home (fun () ->
-          Eio.Promise.resolve resolve (Domain.self () :> int));
-        Eio.Promise.await id
-      in
-      let here = (Domain.self () :> int) in
-      check "home 0 is here" (domain_of 0 = here);
-      let first = domain_of 1 in
-      check "home 1 is elsewhere" (first <> here && domain_of 2 <> first);
-      Domains.run domains 1 (fun () -> failwith "crash");
-      check "survives a crash" (domain_of 1 = first && Atomic.get crashes = 1);
-      Eio_unix.sleep 0.3;
-      check "stops and starts again" (domain_of 1 <> first)))
+(* Drives a scheduler, and checks after every event what must always hold, against a
+   simple model of what the workers were told and have reported. *)
+let test_scheduler () =
+  let load = 10 in
+  let rules =
+    rules { Config.default_game_config with max_player_count = 1; tick_delta = 0.1 }
+  in
+  let scheduler = ref (Scheduler.create ~workers:3 ~enough:30 ~max_games:12) in
+  let ask event =
+    let #(answer, next, actions) = Scheduler.handle !scheduler event in
+    scheduler := next;
+    (answer, actions)
+  in
+  let tell event =
+    let (), actions = ask event in
+    actions
+  in
+  let create () =
+    let #(answer, next, actions) = Scheduler.handle !scheduler (Create_game rules) in
+    scheduler := next;
+    match answer with
+    | Null -> (None, actions)
+    | This game -> (Some game, actions)
+  in
+  let host game = Worker.Host { game; rules } in
+  let ended game = Worker.Game { game; status = Ended } in
+  check "load" (Rules.load rules = load);
+  (* Workers are filled one after the other. *)
+  check "first" (create () = (Some 0, [ Start 0; Tell (0, host 0) ]));
+  check "second" (create () = (Some 1, [ Tell (0, host 1) ]));
+  check "third" (create () = (Some 2, [ Tell (0, host 2) ]));
+  check "fourth" (create () = (Some 3, [ Start 1; Tell (1, host 3) ]));
+  check "room again" (tell (Report (0, ended 1)) = [] && create () = (Some 4, [ Tell (0, host 4) ]));
+  check "unknown" (fst (ask (Join 1)) = Error No_such_game);
+  check "known" (fst (ask (Join 3)) = Ok 1);
+  check "started" (tell (Report (1, Game { game = 3; status = Started })) = []);
+  check "too late" (fst (ask (Join 3)) = Error Already_started);
+  (* One that can't keep up gets no more games until it can. *)
+  check "ended" (tell (Report (0, ended 4)) = []);
+  check "strained" (tell (Report (0, Health Strained)) = []);
+  check "avoided" (create () = (Some 5, [ Tell (1, host 5) ]));
+  check "fine" (tell (Report (0, Health Fine)) = []);
+  check "used again" (create () = (Some 6, [ Tell (0, host 6) ]));
+  (* An idle worker stops, unless a game is on its way. *)
+  check "not idle" (tell (Report (1, Idle)) = []);
+  check "last games" (tell (Report (1, ended 3)) @ tell (Report (1, ended 5)) = []);
+  check "stops" (tell (Report (1, Idle)) = [ Tell (1, Stop) ]);
+  check "passed over" (create () = (Some 7, [ Start 2; Tell (2, host 7) ]));
+  check "stopped" (tell (Exited 1) = []);
+  (* A crash takes its games with it. *)
+  check "crash" (tell (Exited 2) = [ Discard_orders 2 ]);
+  check "lost" (fst (ask (Join 7)) = Error No_such_game);
+  check "reported too late" (tell (Report (2, ended 7)) = []);
+  (* Anything, in any order. *)
+  let started = Array.make 3 false
+  and hosted = Array.make 3 []
+  and orders = Array.init 3 (fun _ -> Queue.create ()) in
+  let scheduler = ref (Scheduler.create ~workers:3 ~enough:30 ~max_games:12) in
+  let restarts = ref 0
+  and given_up = ref 0 in
+  let act = function
+    | Scheduler.Start id ->
+      check "started once" (not started.(id));
+      incr restarts;
+      started.(id) <- true
+    | Tell (id, order) -> Queue.add order orders.(id)
+    | Discard_orders id -> Queue.clear orders.(id)
+  in
+  let tell event =
+    let #((), next, actions) = Scheduler.handle !scheduler event in
+    scheduler := next;
+    List.iter act actions
+  in
+  let exit id =
+    started.(id) <- false;
+    hosted.(id) <- [];
+    tell (Exited id)
+  in
+  let obey id : Worker.control -> unit = function
+    | Host { game; _ } -> hosted.(id) <- (game, ref 0) :: hosted.(id)
+    | Give_up { game } ->
+      (match List.assoc_opt game hosted.(id) with
+       | Some { contents = 0 } ->
+         incr given_up;
+         hosted.(id) <- List.remove_assoc game hosted.(id);
+         tell (Report (id, ended game))
+       | Some players ->
+         tell (Report (id, Game { game; status = Waiting { players = !players } }))
+       | None -> ())
+    | Stop ->
+      check "stops without games" (hosted.(id) = []);
+      exit id
+  in
+  for _ = 1 to 100_000 do
+    let id = int 3 in
+    (match int 10 with
+     | 0 | 1 | 2 ->
+       let #(answer, next, actions) = Scheduler.handle !scheduler (Create_game rules) in
+       scheduler := next;
+       List.iter act actions;
+       (match answer with
+        | This _ -> ()
+        | Null -> check "refused for a reason" (actions = []))
+     | (3 | 4 | 5) when started.(id) -> Option.iter (obey id) (Queue.take_opt orders.(id))
+     | (6 | 7) when hosted.(id) <> [] ->
+       let game, players = List.nth hosted.(id) (int (List.length hosted.(id))) in
+       if int 3 = 0
+       then (
+         players := int 2;
+         tell (Report (id, Game { game; status = Waiting { players = !players } })))
+       else (
+         hosted.(id) <- List.remove_assoc game hosted.(id);
+         tell (Report (id, ended game)))
+     | 8 when started.(id) && hosted.(id) = [] -> tell (Report (id, Idle))
+     | 9 when started.(id) && int 50 = 0 -> exit id
+     | 9 when started.(id) ->
+       tell (Report (id, Health (if int 2 = 0 then Strained else Fine)))
+     | _ -> ());
+    Array.iteri
+      (fun id orders ->
+        check "nothing waits for a stopped worker" (started.(id) || Queue.is_empty orders))
+      orders
+  done;
+  (* When all is done, nothing must be left. *)
+  while Array.exists (fun orders -> not (Queue.is_empty orders)) orders do
+    Array.iteri
+      (fun id orders -> if started.(id) then Option.iter (obey id) (Queue.take_opt orders))
+      orders
+  done;
+  Array.iteri
+    (fun id games -> List.iter (fun (game, _) -> tell (Report (id, ended game))) games)
+    hosted;
+  let #(lobbies, _, _) = Scheduler.handle !scheduler List_lobbies in
+  check "no lobby is left" (lobbies = []);
+  check "all was explored" (!restarts > 100 && !given_up > 100)
 ;;
 
 let () =
-  test_domains ();
+  test_scheduler ();
   test_rules ();
   test_get ();
   test_levels ();

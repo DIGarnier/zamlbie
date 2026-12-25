@@ -22,31 +22,28 @@ Zamlbie is a networked multiplayer TUI (Text-based User Interface) zombie infect
 
 ## Server Architecture
 
-The server uses as few cores as its load needs, and can use all of them:
+One domain is specialised in connections, the others in games:
 
-- **Every match has a home domain.** One *orchestrator* fiber exclusively owns the
-  game's state, so there are no locks around game logic, and the connections of its
-  players are served on the same domain. An update goes from the game to the socket
-  without waking another core up.
-- **Domains are filled one after the other** (`Domains`). Another one is started once
-  those before it send 12,000 updates per second, and stops when it runs out of work.
-  Every domain has to stop for each minor collection of any other, so idle ones would
-  be a burden. `ZAMLBIE_DOMAINS` limits their number.
-- **The first domain takes all connections.** It looks at the first line of the request
-  without reading it, and hands the untouched socket over to the home of the match that
-  the player wants to join.
+| Module | Where | What it does |
+| ------ | ----- | ------------ |
+| `Front` | its own domain | Takes all connections, answers `/create_game` and `/lobbies`, and passes players on to the worker of their match. Never runs a match |
+| `Scheduler` | in the front | Decides which worker runs which game, and when workers start and stop. No I/O: events in, actions out |
+| `Worker` | one domain each | Runs matches and the connections of their players. Knows nothing of the other workers |
 
-A player can also join from another domain than the match's home, for example when a
-proxy reuses a connection. All they exchange is messages:
+- **A match and its players share a domain**, so an update goes from the game to the
+  socket without waking another core up, and there are no locks around game logic.
+- **There are as few workers as the load needs.** Games go to the first one that sends
+  less than 12,000 updates per second and keeps up with its ticks. Another one is started
+  when there is none, and stopped after 10 seconds without a match, as every domain has to
+  stop for each minor collection of any other. `ZAMLBIE_DOMAINS` limits their number; the
+  front comes on top, as it has too little to do to deserve a core of its own.
+- **Sockets change hands.** The front looks at the first line of a request without taking
+  it, then gives the untouched connection to the worker. That is why a connection
+  serves only one request.
 
-- a per-match **inbox** (`Eio.Stream`) carries join and leave events (joins are
-  answered through an `Eio.Promise`),
-- a per-player **move mailbox** and **screen mailbox** (`Latest`) each hold a
-  single value, the most recent one. Writing never blocks, so a slow client
-  skips updates but can neither stall a match nor miss the end of the game.
-
-The only shared mutable structures are the match registry (a mutex-guarded
-table) and the atomic id generators.
+Domains share nothing: they only send each other messages, through a `Mailbox`.
+Within a worker, a slow client can neither stall a match nor miss the end of the game, as
+its screens go through a `Latest`, which only keeps the most recent one.
 
 ### State machines
 
@@ -55,8 +52,9 @@ separate from the code that does I/O:
 
 | Module | States |
 | ------ | ------ |
-| `Lifecycle` | a match: `Lobby`, `Running`, `Over`. Pure and total: every event has a defined result in every state |
+| `Lifecycle` | a match: `Lobby`, then `Running`. A GADT, as are the transitions between the two: ticking a lobby, joining a running game or going back to the lobby don't compile |
 | `Match` | runs a `Lifecycle`: the only place where a match meets clocks and players |
+| `Scheduler` | a worker: `Stopped`, `Running`, `Stopping`. Its events are a GADT, so that each has an answer of its own type: a worker or a refusal for a player who joins, a list for the lobbies |
 | `Protocol` | a connection: `Joining`, then `Playing`. A GADT, so sending an update to someone who hasn't joined doesn't compile |
 | `Ws.Frames` | a websocket's input: between messages, in a message, finished |
 | `Rules` | settings that were validated; a game can't be created from anything else |
@@ -80,14 +78,18 @@ any domain).
 
 The compiler also checks that:
 
-- only data that can't be raced on goes through a `Latest` mailbox (its type
-  parameter must have the kind `value mod contended portable`),
+- domains only exchange data that can't be raced on (what goes through a `Mailbox` must
+  have the kind `value mod contended portable`),
+- a connection that was handed over is never used again by the front, nor used twice by
+  a worker (`Socket.t` is `unique`),
+- the scheduler touches nothing that is shared (`Scheduler.handle` is `portable`), and
+  choosing a worker allocates nothing,
 - drawing what a player sees allocates nothing but the resulting message
   (`[@zero_alloc]` on `Game.draw`), and a view never goes further than the screen.
 
 Eio and gluten are the ordinary upstream releases, with no mode
-annotations: `Eio.Domain_manager.run` and `Eio.Stream` accept any value, so for
-those the ownership rules above remain a convention. [httpun](vendor/httpun/README.md)
+annotations: `Eio.Domain_manager.run` accepts any function, so that a worker captures
+nothing but mailboxes when it starts (`Front.start_worker`) remains a convention. [httpun](vendor/httpun/README.md)
 and [httpun-ws](vendor/httpun_ws/README.md) are vendored, with fixes.
 
 ### Websocket protocol
@@ -97,7 +99,7 @@ Every message is a byte telling what it is, followed by its content
 | From the server | |
 |---|---|
 | `J` id | joined, with this player id (decimal) |
-| `R` text | rejected, with the reason |
+| `R` text | rejected, with the reason: the game started or ended while the player was connecting. Those who come later get an HTTP error, 409 or 404, instead of a websocket |
 | `U` floor cells | what the player sees: the floor, then 3 bytes per visible cell, its x and y relative to the player (signed) and its tile (`lib/view.ml`) |
 | `GH`, `GZ` | game over, the humans or the zombies won |
 
@@ -227,7 +229,7 @@ The server supports the following environment variables:
 | `ZAMLBIE_SERVER_PORT` | Server port (fallback if PORT not set) | 7777 |
 | `ZAMLBIE_SERVER_INTERFACE` | Network interface to bind to | 0.0.0.0 |
 | `ZAMLBIE_SERVER_URL` | Client: Server URL to connect to | http://127.0.0.1:7777 |
-| `ZAMLBIE_DOMAINS` | The most cores to use | All |
+| `ZAMLBIE_DOMAINS` | The most domains to run games on | One per core |
 
 Priority for port configuration: `PORT` > `ZAMLBIE_SERVER_PORT` > default (7777)
 

@@ -41,8 +41,9 @@ let get_server_interface () : string =
   with Not_found -> default_server_interface
 ;;
 
-(* The most domains to use. Lower it where a container may only use part of the cores *)
-let get_domain_count () : int =
+(* The most domains to run games on. The one that takes connections comes on top: it has so
+   little to do that giving it a core of its own would waste most of it. *)
+let get_worker_count () : int =
   let cores = Domain.recommended_domain_count () in
   match Option.bind (Sys.getenv_opt "ZAMLBIE_DOMAINS") int_of_string_opt with
   | Some count when count >= 1 -> Int.min count cores

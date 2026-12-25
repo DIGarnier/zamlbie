@@ -1,5 +1,12 @@
 open Eio.Std
 
+(** The server answered with something else than a websocket. *)
+exception
+  Refused of
+    { status : int;
+      body : string
+    }
+
 open struct
   let max_message_size = 16 * 1024 * 1024
   let sha1 s = Digestif.SHA1.(digest_string s |> to_raw_string)
@@ -7,12 +14,22 @@ open struct
     Random.self_init ();
     String.init 16 (fun _ -> Char.chr (Random.int 256))
 
-  let show_error : Httpun_ws.Client_connection.error -> string = function
-    | `Handshake_failure (response, _body) ->
-      Format.asprintf "handshake failure: %a" Httpun.Response.pp_hum response
-    | `Malformed_response reason -> "malformed response: " ^ reason
-    | `Invalid_response_body_length _ -> "invalid response body length"
-    | `Exn exn -> Printexc.to_string exn
+  let failed reason = Failure ("websocket connection failed: " ^ reason)
+
+  (* Passes the start of the body to [continue], once it is complete. *)
+  let read_body body continue =
+    let max_size = 1000 in
+    let buffer = Buffer.create 64 in
+    let rec read () =
+      Httpun.Body.Reader.schedule_read
+        body
+        ~on_eof:(fun () -> continue (Buffer.contents buffer))
+        ~on_read:(fun data ~off ~len ->
+          let len = Int.min len (max_size - Buffer.length buffer) in
+          Buffer.add_string buffer (Bigstringaf.substring data ~off ~len);
+          read ())
+    in
+    read ()
   ;;
 
   let endpoint_of_uri uri =
@@ -74,10 +91,22 @@ include (struct
       Promise.resolve resolve_connected (Ok wsd);
       Frames.handlers frames wsd
     in
-    let error_handler error =
+    let fail exn =
+      if not (Promise.is_resolved connected)
+      then Promise.resolve resolve_connected (Error exn)
+    in
+    let error_handler : Httpun_ws.Client_connection.error -> unit =
+      fun error ->
       if Promise.is_resolved connected
       then Frames.close frames
-      else Promise.resolve resolve_connected (Error (show_error error))
+      else (
+        match error with
+        | `Handshake_failure (response, body) ->
+          read_body body (fun body ->
+            fail (Refused { status = Httpun.Status.to_code response.status; body }))
+        | `Malformed_response reason -> fail (failed ("malformed response: " ^ reason))
+        | `Invalid_response_body_length _ -> fail (failed "invalid response body length")
+        | `Exn exn -> fail (failed (Printexc.to_string exn)))
     in
     let connection =
       Httpun_ws.Client_connection.connect
@@ -100,12 +129,11 @@ include (struct
       (* By now every message that arrived has been handled. *)
       Promise.await (Gluten_eio_flow.Client.finished runtime);
       Frames.close frames;
-      if not (Promise.is_resolved connected)
-      then Promise.resolve resolve_connected (Error "connection closed by the server");
+      fail (failed "connection closed by the server");
       `Stop_daemon);
     match Promise.await connected with
     | Ok wsd -> { wsd; frames; runtime }
-    | Error reason -> failwith ("websocket connection failed: " ^ reason)
+    | Error exn -> raise exn
   ;;
 
   let receive t = Frames.next t.frames
@@ -122,8 +150,8 @@ sig
 
   (** Connect to a [ws://] or [wss://] (also accepts [http(s)://]) endpoint and
       perform the websocket handshake. The connection lives until [sw] is
-      released. Raises [Failure] if the endpoint cannot be reached or rejects
-      the handshake. *)
+      released. Raises {!Refused} if the server doesn't want to, and [Failure] if it
+      can't be reached or makes no sense. *)
   val connect : sw:Eio.Switch.t -> env:Eio_unix.Stdenv.base -> Uri.t -> t
 
   (** Waits for the next complete message. Must not be called again after

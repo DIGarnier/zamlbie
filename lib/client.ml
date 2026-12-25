@@ -184,6 +184,15 @@ let join_game ~env ~sw ~server_url game_id =
         Ok (conn, receive conn Protocol.Joining))
     with
     | Ok answered -> answered
+    | exception Ws.Client.Refused { status; body } ->
+      let reason =
+        match Message.http_response_of_string body with
+        | `HttpError reason -> reason
+        | `Lobbies _ | `GameCreated _ -> body
+        | exception (Yojson.Json_error _ | Atdgen_runtime.Oj_run.Error _) ->
+          Printf.sprintf "%d %s" status body
+      in
+      failwith ("joining the game failed: " ^ reason)
     | Error `Timeout -> failwith "the server does not answer"
   in
   (match answer with
