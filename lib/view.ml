@@ -65,29 +65,34 @@ include (struct
   module Builder = struct
     type t =
       { bytes : Bytes.t;
-        mutable length : int
+        (* Where the next cell goes. *)
+        mutable at : int
       }
 
+    let headroom = 8
+
     let create ~max_cells =
-      { bytes = Bytes.create (header + (max_cells * cell_size)); length = 0 }
+      { bytes = Bytes.create (headroom + header + (max_cells * cell_size)); at = headroom }
     ;;
 
     let[@zero_alloc] start t ~floor =
-      Bytes.set t.bytes 0 (Char.unsafe_chr (floor land 255));
-      t.length <- header
+      Bytes.set t.bytes headroom (Char.unsafe_chr (floor land 255));
+      t.at <- headroom + header
     ;;
 
     let[@zero_alloc] add t ~x ~y tile =
       if x < -max_offset || x > max_offset || y < -max_offset || y > max_offset
       then invalid_arg "View.Builder.add";
-      let at = t.length in
+      let at = t.at in
       Bytes.set t.bytes at (Char.unsafe_chr (x land 255));
       Bytes.set t.bytes (at + 1) (Char.unsafe_chr (y land 255));
       Bytes.set t.bytes (at + 2) (Char.unsafe_chr (int_of_tile tile));
-      t.length <- at + cell_size
+      t.at <- at + cell_size
     ;;
 
-    let finish t = Bytes.sub_string t.bytes 0 t.length
+    let[@zero_alloc] length t = t.at - headroom
+    let[@zero_alloc] bytes t = t.bytes
+    let finish t = Bytes.sub_string t.bytes headroom (length t)
   end
 end :
 sig
@@ -113,5 +118,12 @@ sig
     val start : t -> floor:int -> unit [@@zero_alloc]
     val add : t -> x:int -> y:int -> tile -> unit [@@zero_alloc]
     val finish : t -> view
+
+    (** To send a view without making a copy of it: it is in [bytes], from [headroom] on.
+        What is before is for those who send it to put their headers. *)
+    val bytes : t -> Bytes.t [@@zero_alloc]
+
+    val headroom : int
+    val length : t -> int [@@zero_alloc]
   end
 end)

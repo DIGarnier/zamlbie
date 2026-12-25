@@ -10,3 +10,4 @@ Changes from upstream, each covered by `test/test_frames.ml`:
 - `websocket_connection.ml`: of the frames received together, only one was
   handled per read, so the others waited for the peer to send something else.
 - `wsd.ml`: closing with a code raised if the connection was already closed.
+- `wsd.ml`: `is_idle` and `send_raw`, for frames written straight to the socket.

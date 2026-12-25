@@ -23,6 +23,10 @@ let create mode =
 let is_closed t =
   Faraday.is_closed t.faraday
 
+let[@zero_alloc] is_idle t =
+  not (Faraday.is_closed t.faraday)
+  && not ((Faraday.has_pending_output [@zero_alloc assume]) t.faraday)
+
 let on_wakeup t k =
   if Faraday.is_closed t.faraday
   then failwith "on_wakeup on closed writer"
@@ -88,6 +92,10 @@ let send_pong ?application_data t =
       ~off
       ~len;
   end;
+  wakeup t
+
+let send_raw t bytes ~off ~len =
+  Faraday.write_bytes t.faraday bytes ~off ~len;
   wakeup t
 
 let flushed t f = Faraday.flush t.faraday f

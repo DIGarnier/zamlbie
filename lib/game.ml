@@ -177,7 +177,7 @@ open struct
       draw_cells canvas level ~from (i + 1))
   ;;
 
-  let[@zero_alloc] draw canvas (config : Game_t.config) level players viewer =
+  let[@zero_alloc] draw_level canvas (config : Game_t.config) level players viewer =
     let radius =
       match viewer.role with
       | Human -> config.human_view_radius
@@ -195,12 +195,18 @@ open struct
   ;;
 end
 
+(** Draws what a player of the game sees on the canvas, where it stays until the next
+    drawing. *)
+let[@zero_alloc] draw t canvas viewer =
+  draw_level canvas (Rules.config t.rules) t.level t.players viewer
+;;
+
 (** What the given player sees. [None] if they are not in the game. *)
 let view t canvas id =
   match List.find_opt (fun player -> player.id = id) t.players with
   | None -> None
   | Some viewer ->
-    draw canvas (Rules.config t.rules) t.level t.players viewer;
+    draw t canvas viewer;
     Some (View.Builder.finish canvas.builder)
 ;;
 
@@ -217,6 +223,6 @@ let waiting_view canvas rules =
       (fun _ -> Empty)
   in
   let viewer = { id = 0; role = Human; pos = { x = 0; y = 0; z = 0 } } in
-  draw canvas config level [] viewer;
+  draw_level canvas config level [] viewer;
   View.Builder.finish canvas.builder
 ;;

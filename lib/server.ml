@@ -4,7 +4,7 @@ open struct
   (* The updates per second one worker sends before another one is started: a quarter of
      what it can do on a fast machine, as games that share one must also not wait for
      each other. *)
-  let enough_load = 12_000
+  let enough_load = 20_000
   let max_games = 2000
 end
 

@@ -33,7 +33,7 @@ One domain is specialised in connections, the others in games:
 - **A match and its players share a domain**, so an update goes from the game to the
   socket without waking another core up, and there are no locks around game logic.
 - **There are as few workers as the load needs.** Games go to the first one that sends
-  less than 12,000 updates per second and keeps up with its ticks. Another one is started
+  less than 20,000 updates per second and keeps up with its ticks. Another one is started
   when there is none, and stopped after 10 seconds without a match, as every domain has to
   stop for each minor collection of any other. `ZAMLBIE_DOMAINS` limits their number; the
   front comes on top, as it has too little to do to deserve a core of its own.
@@ -42,8 +42,15 @@ One domain is specialised in connections, the others in games:
   serves only one request.
 
 Domains share nothing: they only send each other messages, through a `Mailbox`.
-Within a worker, a slow client can neither stall a match nor miss the end of the game, as
-its screens go through a `Latest`, which only keeps the most recent one.
+
+An update takes one of two ways from the tick to the player:
+
+- **Straight to the socket**, when nothing else is waiting to be sent. The view is drawn
+  in the one buffer of the worker, gets its headers in place, and is sent from there
+  without waiting (`Ws.Frames.send_now`). No fiber wakes up and nothing is allocated.
+- **Through a `Latest`**, when the client is slow. It only keeps the most recent view, so
+  a slow client can neither stall a match, nor fill the memory, nor miss the end of the
+  game. If the system took only a part of a message, the rest goes this way too.
 
 ### State machines
 
@@ -84,8 +91,8 @@ The compiler also checks that:
   a worker (`Socket.t` is `unique`),
 - the scheduler touches nothing that is shared (`Scheduler.handle` is `portable`), and
   choosing a worker allocates nothing,
-- drawing what a player sees allocates nothing but the resulting message
-  (`[@zero_alloc]` on `Game.draw`), and a view never goes further than the screen.
+- drawing what a player sees and sending it allocates nothing (`[@zero_alloc]` on
+  `Game.draw` and `Ws.Frames.send_now`), and a view never goes further than the screen.
 
 Eio and gluten are the ordinary upstream releases, with no mode
 annotations: `Eio.Domain_manager.run` accepts any function, so that a worker captures

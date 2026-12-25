@@ -61,7 +61,7 @@ sig
   val validate : Game_t.config -> (t, string) result
 end)
 
-let config (t : t) = (t :> Game_t.config)
+let[@zero_alloc] config (t : t) = (t :> Game_t.config)
 
 (** The work a game takes, in updates to send per second. *)
 let load t =

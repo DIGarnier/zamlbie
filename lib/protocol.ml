@@ -29,6 +29,14 @@ let encode (type p) (event : p event) =
   | Game_over Zombie -> "GZ"
 ;;
 
+(** Makes an [Update] of the view that was just built, in place. Returns where in the bytes
+    of the builder it starts, and its length. *)
+let[@zero_alloc] encode_update_in_place builder =
+  let off = View.Builder.headroom - 1 in
+  Bytes.set (View.Builder.bytes builder) off 'U';
+  #(off, View.Builder.length builder + 1)
+;;
+
 (** An error is a message that is malformed, or not allowed in this phase. *)
 let decode (type p) (phase : p phase) message : (p event, string) result =
   let content () = String.sub message 1 (String.length message - 1) in

@@ -72,6 +72,38 @@ include (struct
       Wsd.send_bytes wsd ~kind:`Binary payload ~off:0 ~len:(Bytes.length payload))
   ;;
 
+  external send_nowait
+    :  Unix.file_descr
+    -> Bytes.t
+    -> int
+    -> int
+    -> int
+    = "zamlbie_send_now"
+  [@@noalloc]
+
+  let header_size = 4
+
+  let[@zero_alloc] send_now fd wsd bytes ~off ~len =
+    if off < header_size || len > 0xffff then invalid_arg "Ws.Frames.send_now";
+    Wsd.is_idle wsd
+    && (
+      (* A final, binary and unmasked frame. *)
+      let start = if len < 126 then off - 2 else off - 4 in
+      Bytes.set bytes start '\x82';
+      if len < 126
+      then Bytes.set bytes (start + 1) (Char.unsafe_chr len)
+      else (
+        Bytes.set bytes (start + 1) '\x7e';
+        Bytes.set bytes (start + 2) (Char.unsafe_chr (len lsr 8));
+        Bytes.set bytes (start + 3) (Char.unsafe_chr (len land 0xff)));
+      let total = off + len - start in
+      let sent = send_nowait fd bytes start total in
+      if sent > 0 && sent < total
+      then
+        (Wsd.send_raw [@zero_alloc assume]) wsd bytes ~off:(start + sent) ~len:(total - sent);
+      sent > 0)
+  ;;
+
   let flush wsd =
     if not (Wsd.is_closed wsd)
     then (
@@ -208,6 +240,22 @@ sig
 
   (** Sends a binary message; does nothing if the connection is closing. *)
   val send : Httpun_ws.Wsd.t -> string -> unit
+
+  (** The space {!send_now} needs in front of a message. *)
+  val header_size : int
+
+  (** Sends a binary message of a server straight to the socket, without waiting or waking
+      anybody up. The bytes before [off] are overwritten with the header of the frame.
+      Returns whether the message was sent. If not, because others are waiting to be sent
+      or the system has no room, it must be sent with {!send}. *)
+  val send_now
+    :  Unix.file_descr
+    -> Httpun_ws.Wsd.t
+    -> Bytes.t
+    -> off:int
+    -> len:int
+    -> bool
+  [@@zero_alloc]
 
   (** Waits until everything sent so far was handed to the operating system, or
       the connection is closing. *)

@@ -180,6 +180,128 @@ let test_upgrade ~answer_sent =
     | `Read | `Yield -> failwith "the connection stays open")
 ;;
 
+(* The messages of a server, unmasked and never fragmented. *)
+let rec parse bytes at =
+  if at = String.length bytes
+  then []
+  else (
+    check "header" (bytes.[at] = '\x82');
+    let len, at =
+      match Char.code bytes.[at + 1] with
+      | 126 -> (String.get_uint16_be bytes (at + 2), at + 4)
+      | len ->
+        check "short" (len < 126);
+        (len, at + 2)
+    in
+    String.sub bytes at len :: parse bytes (at + len))
+;;
+
+let size_of_frame message =
+  let len = String.length message in
+  if len < 126 then len + 2 else len + 4
+;;
+
+(* With little room. Much less at the receiving end, and TCP waits for a while to see if
+   there will be more. *)
+let tcp_pair () =
+  let listener = Unix.socket PF_INET SOCK_STREAM 0 in
+  Unix.setsockopt_int listener SO_RCVBUF 4096;
+  Unix.bind listener (ADDR_INET (Unix.inet_addr_loopback, 0));
+  Unix.listen listener 1;
+  let ours = Unix.socket PF_INET SOCK_STREAM 0 in
+  Unix.setsockopt_int ours SO_SNDBUF 1;
+  Unix.connect ours (Unix.getsockname listener);
+  let theirs, _ = Unix.accept listener in
+  Unix.close listener;
+  (ours, theirs)
+;;
+
+(* Sends messages both ways, straight to a socket and through the connection, while both the
+   connection and the reader make progress by bits. Everything said to be sent must
+   arrive whole and in order. *)
+let test_send_now () =
+  let split = ref 0
+  and refused = ref 0
+  and sent_now = ref 0 in
+  for seed = 1 to 300 do
+    let rng = Random.State.make [| seed |] in
+    let int n = Random.State.int rng n in
+    let ours, theirs = tcp_pair () in
+    Unix.set_nonblock ours;
+    Unix.set_nonblock theirs;
+    let wsd = ref None in
+    let connection =
+      Connection.create_websocket (fun it ->
+        wsd := Some it;
+        Ws.Frames.handlers (Ws.Frames.create ~max_message_size:1000) it)
+    in
+    let wsd = Option.get !wsd in
+    let expected = ref []
+    and received = Buffer.create 1000 in
+    let read_some size =
+      let bytes = Bytes.create size in
+      match Unix.read theirs bytes 0 size with
+      | n ->
+        Buffer.add_subbytes received bytes 0 n;
+        n > 0
+      | exception Unix.Unix_error ((EAGAIN | EWOULDBLOCK), _, _) -> false
+    in
+    (* As the I/O loop would, but at most [limit] bytes. *)
+    let write_some limit =
+      match Connection.next_write_operation connection with
+      | `Write ({ Httpun.IOVec.buffer; off; len } :: _) ->
+        let bytes = Bigstringaf.substring buffer ~off ~len:(min len limit) in
+        (match Unix.write_substring ours bytes 0 (String.length bytes) with
+         | n ->
+           Connection.report_write_result connection (`Ok n);
+           true
+         | exception Unix.Unix_error ((EAGAIN | EWOULDBLOCK), _, _) -> false)
+      | `Write [] | `Yield | `Close _ -> false
+    in
+    for i = 1 to 100 do
+      match int 6 with
+      | 0 | 1 | 2 ->
+        let message = String.init (1 + int 1500) (fun at -> Char.chr ((i + at) land 255)) in
+        let len = String.length message in
+        let was_idle = Httpun_ws.Wsd.is_idle wsd in
+        let bytes = Bytes.of_string ("....." ^ message) in
+        if Ws.Frames.send_now ours wsd bytes ~off:5 ~len
+        then (
+          incr sent_now;
+          check "in its turn" was_idle;
+          if not (Httpun_ws.Wsd.is_idle wsd) then incr split;
+          expected := message :: !expected)
+        else (
+          incr refused;
+          if int 2 = 0
+          then (
+            Ws.Frames.send wsd message;
+            expected := message :: !expected))
+      | 3 -> ignore (read_some (1 + int 5000) : bool)
+      | _ -> ignore (write_some (1 + int 2000) : bool)
+    done;
+    let total = List.fold_left (fun sum m -> sum + size_of_frame m) 0 !expected in
+    let deadline = Unix.gettimeofday () +. 5. in
+    while Buffer.length received < total && Unix.gettimeofday () < deadline do
+      if not (write_some max_int || read_some 5000)
+      then ignore (Unix.select [ theirs ] [] [] 0.01 : _ * _ * _)
+    done;
+    check
+      "all arrived, in order"
+      (parse (Buffer.contents received) 0 = List.rev !expected);
+    (* Nobody is there any more. *)
+    Unix.close theirs;
+    let rec is_noticed tries =
+      tries > 0
+      && ((not (Ws.Frames.send_now ours wsd (Bytes.create 20) ~off:5 ~len:10))
+          || is_noticed (tries - 1))
+    in
+    check "gone" (is_noticed 100);
+    Unix.close ours
+  done;
+  check "all was explored" (!split > 100 && !refused > 100 && !sent_now > 1000)
+;;
+
 let () =
   test_upgrade ~answer_sent:true;
   test_upgrade ~answer_sent:false;
@@ -236,5 +358,6 @@ let () =
     ~reply:"\003\241"
     [ text ~fin:false (String.make 600 'x'); continuation ~fin:true (String.make 600 'x') ]
     [];
+  test_send_now ();
   print_endline "frames: all checks passed"
 ;;

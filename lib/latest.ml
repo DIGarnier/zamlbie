@@ -10,6 +10,12 @@ include (struct
 
   let create () = { slot = Null; filled = Eio.Condition.create () }
 
+  let[@zero_alloc] is_empty t =
+    match t.slot with
+    | Null -> true
+    | This _ -> false
+  ;;
+
   let put t value =
     t.slot <- This value;
     Eio.Condition.broadcast t.filled
@@ -29,6 +35,7 @@ sig
   type 'a t
 
   val create : unit -> 'a t
+  val is_empty : 'a t -> bool [@@zero_alloc]
   val put : 'a t -> 'a -> unit
 
   (** Waits for a value. For one reader at a time. *)

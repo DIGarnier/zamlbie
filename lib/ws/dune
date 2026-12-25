@@ -1,6 +1,9 @@
 (library
  (name ws)
  (modules client frames gluten_eio_flow)
+ (foreign_stubs
+  (language c)
+  (names send_now))
  (libraries
   net_support
   eio

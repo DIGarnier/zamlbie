@@ -20,7 +20,7 @@ open struct
 
   (* Shows the match to the player and passes their commands on, until the match
      is over, they leave, or their connection closes. *)
-  let play ~clock ~wsd ~frames seat =
+  let play ~clock ~wsd ~frames ~fd seat =
     let sent = ref 0
     and sending = ref false in
     let send event =
@@ -65,16 +65,19 @@ open struct
     in
     let send_events () =
       send (Joined (Match.Seat.id seat));
+      Match.Seat.set_send_now seat (fun builder ->
+        let #(off, len) = Protocol.encode_update_in_place builder in
+        Ws.Frames.send_now fd wsd (View.Builder.bytes builder) ~off ~len);
       show_screens ()
     in
     Fiber.any [ send_events; handle_commands; (fun () -> watch_for_stall None) ]
   ;;
 
-  let websocket_session ~clock ~wsd ~frames game_match =
+  let websocket_session ~clock ~wsd ~frames ~fd game_match =
     let result =
       match game_match with
       | None -> Error Match.Finished
-      | Some game_match -> Match.with_seat game_match (play ~clock ~wsd ~frames)
+      | Some game_match -> Match.with_seat game_match (play ~clock ~wsd ~frames ~fd)
     in
     (match result with
      | Ok () -> ()
@@ -93,7 +96,7 @@ open struct
     raise Unresponsive
   ;;
 
-  let request_handler ~conn_sw ~clock ~upgraded game_match { Gluten.Reqd.reqd; upgrade } =
+  let request_handler ~conn_sw ~clock ~upgraded ~fd game_match { Gluten.Reqd.reqd; upgrade } =
     let upgrade_handler () =
       Promise.resolve upgraded ();
       let frames = Ws.Frames.create ~max_message_size in
@@ -102,7 +105,9 @@ open struct
           (* A daemon of the connection's switch, so that the session, and with it
              the player's seat, can't outlive the connection however it ends. *)
           Fiber.fork_daemon ~sw:conn_sw (fun () ->
-            websocket_session ~clock ~wsd ~frames game_match);
+            (* The socket stays open for as long as we hold its descriptor. *)
+            Eio_unix.Fd.use_exn "session" fd (fun fd ->
+              websocket_session ~clock ~wsd ~frames ~fd game_match));
           Ws.Frames.handlers frames wsd)
       in
       upgrade (Gluten.make (module Httpun_ws.Server_connection) ws_connection)
@@ -126,6 +131,11 @@ let run ~clock game_match socket =
       `Stop_daemon);
     Http1.serve
       ~sw:conn_sw
-      ~request_handler:(request_handler ~conn_sw ~clock ~upgraded game_match)
+      ~request_handler:(request_handler
+           ~conn_sw
+           ~clock
+           ~upgraded
+           ~fd:(Eio_unix.Net.fd socket)
+           game_match)
       socket)
 ;;

@@ -22,13 +22,25 @@ include (struct
     type t =
       { id : int;
         mutable move : Game.move or_null;
-        screens : screen Latest.t
+        screens : screen Latest.t;
+        mutable send_now : (View.Builder.t -> bool) or_null
       }
 
     let id t = t.id
     let move t move = t.move <- This move
     let next_screen t = Latest.await t.screens
     let show t screen = Latest.put t.screens screen
+    let set_send_now t send_now = t.send_now <- This send_now
+
+    (* A view that is waiting to be taken must not be overtaken by a newer one. *)
+    let show_drawn t builder =
+      let is_sent =
+        match t.send_now with
+        | This send_now -> Latest.is_empty t.screens && send_now builder
+        | Null -> false
+      in
+      if not is_sent then show t (View (View.Builder.finish builder))
+    ;;
 
     let take_move t =
       match t.move with
@@ -99,11 +111,15 @@ include (struct
       t.notify Ended
   ;;
 
-  let show_game t game =
-    Hashtbl.iter
-      (fun id seat ->
-        Option.iter (fun view -> Seat.show seat (View view)) (Game.view game t.canvas id))
-      t.seats
+  let show_game t (game : Game.t) =
+    List.iter
+      (fun (player : Game.player) ->
+        match Hashtbl.find t.seats player.id with
+        | exception Not_found -> ()
+        | seat ->
+          Game.draw game t.canvas player;
+          Seat.show_drawn seat t.canvas.builder)
+      game.players
   ;;
 
   let enter (type state) t (lifecycle : state Lifecycle.t) =
@@ -227,7 +243,7 @@ include (struct
     | Over -> Error Finished
     | State { phase = Running _; _ } -> Error Already_started
     | State ({ phase = Lobby _; _ } as lobby) ->
-      let seat = { Seat.id = t.next_seat; move = Null; screens = Latest.create () } in
+      let seat = { Seat.id = t.next_seat; move = Null; screens = Latest.create (); send_now = Null } in
       t.next_seat <- t.next_seat + 1;
       Fun.protect
         ~finally:(fun () -> leave t seat)
@@ -257,6 +273,10 @@ sig
     (** Waits for something new to show. A player too slow to see every view
         misses the older ones, but never the final screen. *)
     val next_screen : t -> screen
+
+    (** Provides a shortcut for views, for when there is nothing for {!next_screen} to
+        return. It must not wait, and tells whether it has sent the view. *)
+    val set_send_now : t -> (View.Builder.t -> bool) -> unit
   end
 
   type t

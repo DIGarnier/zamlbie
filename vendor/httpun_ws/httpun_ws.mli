@@ -122,6 +122,15 @@ module Wsd : sig
   val close   : ?code:Websocket.Close_code.t -> t -> unit
 
   val is_closed : t -> bool
+
+  val is_idle : t -> bool [@@zero_alloc]
+  (** Whether it is open and everything sent so far was handed to the operating system,
+      so that a frame written straight to the socket takes its place among the others. *)
+
+  val send_raw : t -> Bytes.t -> off:int -> len:int -> unit
+  (** Sends bytes as they are: the end of a frame whose start was written straight to the
+      socket. *)
+
   val error_code : t -> [> `Exn of exn] option
 end
 
