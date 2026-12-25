@@ -152,6 +152,21 @@ include (struct
       Int.compare a.game_id b.game_id)
   ;;
 
+  (* Ticks fall on whole multiples of this, common to all matches, so that a domain
+     wakes up once for many matches instead of once for each. *)
+  let grain = 5_000_000L (* 5 ms *)
+
+  let on_grain time =
+    let time = Mtime.to_uint64_ns time in
+    let past_grain = Int64.rem time grain in
+    if Int64.equal past_grain 0L
+    then Mtime.of_uint64_ns time
+    else Mtime.of_uint64_ns (Int64.add time (Int64.sub grain past_grain))
+  ;;
+
+  (* Events can wait this long to be handled. *)
+  let short_wait = Mtime.Span.(100 * ms)
+
   let run ~clock t =
     let rng = Random.State.make_self_init () in
     let canvas = lazy (Game.canvas ()) in
@@ -220,16 +235,19 @@ include (struct
           Eio.Time.Mono.sleep_until clock time;
           None)
     in
-    (* Time is up, but a match running late must handle some events too: those that
-       are already there. *)
+    (* Only those already there, so that new ones can't delay the tick. *)
     let rec handle_waiting count lifecycle =
       match if count > 0 then Eio.Stream.take_nonblocking t.inbox else None with
       | None -> lifecycle
       | Some event -> handle_waiting (count - 1) (handle lifecycle event)
     in
     let rec handle_events_until time lifecycle =
-      if Mtime.is_later (now ()) ~than:time
-      then handle_waiting (Eio.Stream.length t.inbox) lifecycle
+      let now = now () in
+      if not (Mtime.is_later time ~than:(after now short_wait))
+      then (
+        (* Much cheaper than also waiting for events, which matters at each tick. *)
+        if Mtime.is_later time ~than:now then Eio.Time.Mono.sleep_until clock time;
+        handle_waiting (Eio.Stream.length t.inbox) lifecycle)
       else (
         match next_event_until time with
         | None -> lifecycle
@@ -256,7 +274,7 @@ include (struct
       (* The last tick comes early if the time is up before. *)
       let time_up = after start time_limit in
       let next_tick = if Mtime.is_earlier time_up ~than:next_tick then time_up else next_tick in
-      let lifecycle = handle_events_until next_tick lifecycle in
+      let lifecycle = handle_events_until (on_grain next_tick) lifecycle in
       let lifecycle = Lifecycle.tick lifecycle ~moves ~elapsed:(seconds_since start) in
       match lifecycle.Lifecycle.phase with
       | Over outcome -> outcome
