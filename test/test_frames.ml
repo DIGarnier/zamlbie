@@ -197,6 +197,18 @@ let () =
     ~reply:"\138\004beep"
     [ text ~fin:false "a"; ping "beep"; continuation ~fin:true "b"; text "c" ]
     [ "ab"; "c" ];
+  expect "large ping" ~reply:"\003\234" [ text "a"; ping (String.make 126 'x'); text "b" ] [ "a" ];
+  expect
+    "ping in pieces"
+    ~reply:"\003\234"
+    [ { (ping "x") with fin = false }; continuation ~fin:true "y" ]
+    [];
+  (* Pings received together get a single answer, to the last one or two. *)
+  (let pings = List.init 1000 (fun i -> encode (ping (string_of_int i))) in
+   let messages, sent = run (String.concat "" pings ^ encode (text "x")) in
+   check "ping flood" (messages = [ "x" ] && contains sent "\138\003999");
+   (* Two answers, and maybe a closing frame. *)
+   check "ping flood (replies)" (String.length sent <= 3 + 5 + 4));
   expect "empty ping" ~reply:"\138\000" [ ping ""; text "x" ] [ "x" ];
   expect "pong" [ { opcode = 10; fin = true; payload = "x" }; text "y" ] [ "y" ];
   expect "message then close" ~reply:"\136" [ text "bye"; close_frame ] [ "bye" ];

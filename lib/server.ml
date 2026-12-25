@@ -62,12 +62,13 @@ open struct
       sending := false;
       incr sent
     in
-    (* Ends the session if a send takes too long: between one and two times
-       [stall_timeout]. A single fiber watches over all sends, as a timeout for each
+    (* Ends the session if a send takes too long, or if the client vanished without a
+       word: between one and two times [stall_timeout]. A single fiber watches over all sends, as a timeout for each
        would cost more than sending. *)
     let rec watch_for_stall previously_sent =
       Eio.Time.Mono.sleep clock stall_timeout;
-      if !sending && !sent = previously_sent then raise Unresponsive_client;
+      if (!sending && !sent = previously_sent) || not (Ws.Frames.check_alive frames wsd)
+      then raise Unresponsive_client;
       watch_for_stall !sent
     in
     let rec show_screens () =
@@ -234,6 +235,10 @@ open struct
   ;;
 
   let connection_handler ~clock ~runner client_addr client_socket =
+    (* Updates must leave at once, and those that can't must not pile up in the
+       system's buffer, where it is too late to skip them. *)
+    Eio.Net.setsockopt client_socket Eio.Net.Sockopt.TCP_NODELAY true;
+    Eio.Net.setsockopt client_socket Eio.Net.Sockopt.SO_SNDBUF 16384;
     Switch.run (fun conn_sw ->
       Httpun_eio.Server.create_connection_handler
         ~request_handler:(request_handler ~conn_sw ~clock ~runner)

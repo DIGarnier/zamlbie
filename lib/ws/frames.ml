@@ -25,14 +25,28 @@ include (struct
     | In_message of Buffer.t
     | Finished
 
+  (* At most one pong waits to be written, and then the newest ping is answered: a
+     peer that sends pings without reading the answers must not fill our memory. *)
+  type pong =
+    | Idle
+    | Writing of { newest_ping : string option }
+
   type t =
     { max_message_size : int;
       incoming : incoming Eio.Stream.t;
-      mutable state : state
+      mutable state : state;
+      mutable pong : pong;
+      (* Whether anything has come from the peer since the last [check_alive]. *)
+      mutable heard : bool
     }
 
   let create ~max_message_size =
-    { max_message_size; incoming = Eio.Stream.create 64; state = Between_messages }
+    { max_message_size;
+      incoming = Eio.Stream.create 64;
+      state = Between_messages;
+      pong = Idle;
+      heard = true
+    }
   ;;
 
   let next t = Eio.Stream.take t.incoming
@@ -104,22 +118,53 @@ include (struct
           Eio.Stream.add t.incoming (Message (Buffer.contents buffer))))
   ;;
 
+  let rec answer_ping t wsd data =
+    match t.pong with
+    | Writing _ -> t.pong <- Writing { newest_ping = Some data }
+    | Idle ->
+      if not (Wsd.is_closed wsd)
+      then (
+        t.pong <- Writing { newest_ping = None };
+        let len = String.length data in
+        let buffer = Bigstringaf.of_string ~off:0 ~len data in
+        Wsd.send_pong ~application_data:{ Httpun.IOVec.buffer; off = 0; len } wsd;
+        Wsd.flushed wsd (fun () ->
+          let newest_ping =
+            match t.pong with
+            | Writing { newest_ping } -> newest_ping
+            | Idle -> None
+          in
+          t.pong <- Idle;
+          Option.iter (answer_ping t wsd) newest_ping))
+  ;;
+
+  let check_alive t wsd =
+    let heard = t.heard in
+    t.heard <- false;
+    if not (Wsd.is_closed wsd) then Wsd.send_ping wsd;
+    heard
+  ;;
+
   let handlers t wsd =
     let frame ~(opcode : Httpun_ws.Websocket.Opcode.t) ~is_fin ~len payload =
+      t.heard <- true;
       let ignore_payload () = read_payload payload ~on_data:ignore ~on_end:ignore in
       match (opcode, t.state) with
       | `Connection_close, _ ->
         ignore_payload ();
         send_close wsd;
         close t
+      (* The limits the protocol sets, without which a single ping could fill our
+         memory. *)
+      | (`Ping | `Pong), _ when len < 0 || len > 125 || not is_fin ->
+        ignore_payload ();
+        fail t wsd `Protocol_error
       | `Ping, _ ->
-        let buffer = Buffer.create 125 in
-        read_payload payload ~on_data:(fun data -> Buffer.add_string buffer data) ~on_end:(fun () ->
-          if not (Wsd.is_closed wsd)
-          then (
-            let len = Buffer.length buffer in
-            let buffer = Bigstringaf.of_string ~off:0 ~len (Buffer.contents buffer) in
-            Wsd.send_pong ~application_data:{ Httpun.IOVec.buffer; off = 0; len } wsd))
+        let buffer = Buffer.create len in
+        read_payload
+          payload
+          ~on_data:(fun data -> Buffer.add_string buffer data)
+          ~on_end:(fun () -> answer_ping t wsd (Buffer.contents buffer))
       | (`Pong | `Other _), _ | _, Finished -> ignore_payload ()
       | (`Text | `Binary), Between_messages ->
         handle_data_frame t wsd (Buffer.create 256) ~is_fin ~len payload
@@ -155,6 +200,9 @@ sig
 
   (** To be called when nothing more can arrive. Does nothing if already closed. *)
   val close : t -> unit
+
+  (** Pings the peer, and tells whether it has sent anything since the last call. *)
+  val check_alive : t -> Httpun_ws.Wsd.t -> bool
 
   val handlers : t -> Httpun_ws.Wsd.t -> Httpun_ws.Websocket_connection.input_handlers
 
