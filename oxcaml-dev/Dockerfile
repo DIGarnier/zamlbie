@@ -23,13 +23,21 @@ RUN opam init --bare --disable-sandboxing --no-setup && \
       --repos "ox=git+https://github.com/oxcaml/opam-repository.git#${OXCAML_REPO_REV},default" && \
     opam clean
 
-# Tools, then libraries. The last two lines are what zamlbie needs.
+# The tools. This version of ocaml-lsp-server doesn't build with a newer odoc-parser.
+RUN opam install dune merlin ocaml-lsp-server ocamlformat utop "odoc-parser<3.3" && \
+    opam clean
+
+# Common libraries, and from atdgen on what else zamlbie needs.
 RUN opam install \
-      dune merlin ocaml-lsp-server ocamlformat utop \
-      core ppx_jane parallel eio_main cmdliner yojson \
-      angstrom atdgen atdgen-runtime base64 bigstringaf ca-certs cohttp-eio cstruct digestif \
+      core ppx_jane eio_main cmdliner yojson \
+      atdgen atdgen-runtime angstrom base64 bigstringaf ca-certs cohttp-eio cstruct digestif \
       domain-name faraday gluten-eio http httpun-types mtime notty-community tls-eio uri x509 && \
-    opam clean -a
+    opam clean
+
+# Compiling ox, which parallel depends on, takes 8 GB of memory for a single file, so
+# only one at a time.
+RUN opam install --jobs=1 ox && opam clean
+RUN opam install parallel && opam clean -a
 
 COPY slim.py /tmp/
 RUN python3 /tmp/slim.py /opt/oxcaml/opam
