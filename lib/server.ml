@@ -1,8 +1,7 @@
-open Base
 open Eio.Std
 
-let log fmt = Stdlib.Printf.printf (Stdlib.( ^^ ) fmt "\n%!")
-let log_error fmt = Stdlib.Printf.eprintf (Stdlib.( ^^ ) fmt "\n%!")
+let log fmt = Printf.printf (fmt ^^ "\n%!")
+let log_error fmt = Printf.eprintf (fmt ^^ "\n%!")
 
 (* Runs match orchestrators on a dedicated pool of domains, so game loops
    never compete with connection handling and many matches can tick in
@@ -20,8 +19,10 @@ module Match_runner = struct
             let rec worker () =
               let job = Eio.Stream.take jobs in
               Fiber.fork ~sw:match_sw (fun () ->
+                (* A match that crashes must not take the others down. *)
                 try job () with
-                | exn -> log_error "match orchestrator crashed: %s" (Exn.to_string exn));
+                | Eio.Cancel.Cancelled _ as exn -> raise exn
+                | exn -> log_error "match orchestrator crashed: %s" (Printexc.to_string exn));
               worker ()
             in
             worker ())))
@@ -32,274 +33,183 @@ module Match_runner = struct
   let spawn t job = Eio.Stream.add t job
 end
 
-let game_update_message ?player_id game =
-  let entities =
-    match player_id with
-    | None ->
-      (* For global view, convert all server entities to wire entities *)
-      game.Game.entities
-      |> Hashtbl.data
-      |> List.map ~f:(fun ({ entity_type; id; x; y; _ } : Game.entity) ->
-        Game.WireFormat.{ entity_type; id; x; y; theme = game.Game.config.theme_name })
-    | Some id -> Game.visible_map_relative id game
-  in
-  `Update (Game.WireFormat.wire_format ~game_id:game.game_id ~entities)
-;;
-
-let game_update_message_for_player player_id game =
-  let relative_entities = Game.visible_map_relative player_id game in
-  `Update (Game.WireFormat.wire_format ~game_id:game.game_id ~entities:relative_entities)
-;;
-
-let send_game_updates_for_players game_match =
-  Match.players_iter game_match ~f:(fun player_id player ->
-    Match.Player.send
-      player
-      (game_update_message_for_player player_id game_match.Match.state))
-;;
-
-(* The orchestrator fiber: exclusive owner of the match state. See match.ml
-   for the ownership rules. *)
-let match_orchestrator ~clock game_match =
-  let handle_join reply =
-    match Match.try_join game_match with
-    | Error _ as rejected -> Promise.resolve reply rejected
-    | Ok ({ player_id; player } : Match.joined) as joined ->
-      (* Queue the handshake messages before the session fiber starts
-         pumping; stream order guarantees the client sees Joined first. *)
-      Match.Player.send player (`Joined player_id);
-      Match.Player.send player (game_update_message ~player_id game_match.Match.state);
-      Promise.resolve reply joined
-  in
-  let rec lobby () =
-    if not (Match.is_started game_match)
-    then (
-      match Match.next_event game_match with
-      | Join { reply } ->
-        handle_join reply;
-        lobby ()
-      | Disconnect player_id ->
-        Match.disconnect game_match player_id;
-        lobby ())
-  in
-  let drain_inbox () =
-    let rec drain () =
-      match Match.poll_event game_match with
-      | None -> ()
-      | Some (Join { reply }) ->
-        Promise.resolve reply (Error "Game already started!");
-        drain ()
-      | Some (Disconnect player_id) ->
-        Match.disconnect game_match player_id;
-        drain ()
-    in
-    drain ()
-  in
-  let execute_player_moves () =
-    let walls =
-      Game.gather_positions
-        ~p:(fun e ->
-          let open Stdlib in
-          e = `Environment `Wall || e = `Environment `Glass)
-        ~entities:game_match.Match.state.entities
-    in
-    Match.players_iter game_match ~f:(fun entity_id player ->
-      Match.Player.take_mail player
-      |> Stdlib.Option.iter (fun move ->
-        Game.move ~walls ~game:game_match.Match.state ~entity_id ~move
-        |> Stdlib.Option.iter (Match.update_game_state game_match)))
-  in
-  let apply_in_game_effects () =
-    Effects.(apply Tick.effects game_match.Match.state)
-    |> Match.update_game_state game_match
-  in
-  lobby ();
-  send_game_updates_for_players game_match;
-  let start_time = Unix.time () in
-  let rec tick () =
-    Eio.Time.sleep clock game_match.Match.state.config.tick_delta;
-    drain_inbox ();
-    execute_player_moves ();
-    apply_in_game_effects ();
-    send_game_updates_for_players game_match;
-    match Game.verify_end_conditions game_match.Match.state start_time with
-    | None -> tick ()
-    | Some (Other _) -> assert false (* future other end state? *)
-    | Some (Win who) ->
-      Match.Registry.remove game_match.Match.match_id;
-      Match.broadcast game_match (`GameOver who)
-  in
-  tick ()
-;;
-
 let sha1 s = Digestif.SHA1.(digest_string s |> to_raw_string)
 
-(* Per-websocket session fiber: joins the match, then pumps the player's
-   outbox to the socket while feeding inputs back to the match. *)
-let websocket_session ~clock ~wsd ~incoming candidate_match_id =
-  (* The peer can close the connection at any moment (its Close frame is
-     processed concurrently on the read fiber), so sending on a closing
-     websocket is a no-op, not an error. *)
-  let send message =
-    if not (Httpun_ws.Wsd.is_closed wsd)
-    then (
-      let payload = Bytes.of_string (Message.string_of_server_message message) in
-      try
-        Httpun_ws.Wsd.send_bytes
-          wsd
-          ~kind:`Text
-          payload
-          ~off:0
-          ~len:(Bytes.length payload)
-      with
-      | Failure _ -> ())
+(* Player commands are tiny. *)
+let max_message_size = 4096
+let max_body_size = 65536L
+
+(* A client this slow to take a message, close, or send a request, is given up
+   on. *)
+let stall_timeout = 30.
+let close_timeout = 5.
+let body_timeout = 10.
+
+exception Unresponsive_client
+
+(* Shows the match to the player and passes their commands on, until the match
+   is over, they leave, or their connection closes. *)
+let play ~clock ~wsd ~frames seat =
+  let send event =
+    Ws.Frames.send wsd (Protocol.encode event);
+    (* Waiting here is what makes a slow client skip views (see
+       [Match.Seat.next_screen]) instead of piling them up. *)
+    let timeout = Eio.Time.Timeout.seconds clock stall_timeout in
+    try Eio.Time.Timeout.run_exn timeout (fun () -> Ws.Frames.flush wsd) with
+    | Eio.Time.Timeout -> raise Unresponsive_client
   in
-  let close () = if not (Httpun_ws.Wsd.is_closed wsd) then Httpun_ws.Wsd.close wsd in
-  let reject reason =
-    send (`Rejected reason);
-    close ()
+  let rec show_screens () =
+    match Match.Seat.next_screen seat with
+    | View game ->
+      send (Update game);
+      show_screens ()
+    | Game_over winner -> send (Game_over winner)
+    | Aborted -> ()
   in
-  match Match.Registry.find candidate_match_id with
-  | None -> reject "Game not found!"
-  | Some game_match ->
-    let reply, resolve_reply = Promise.create () in
-    Match.post game_match (Match.Join { reply = resolve_reply });
-    (* The timeout covers the race where the orchestrator finishes (game
-       over) between the registry lookup and it seeing our Join event. *)
-    let join_result =
-      Eio.Time.with_timeout clock 10.0 (fun () ->
-        match Promise.await reply with
-        | Ok joined -> Ok (Ok joined)
-        | Error reason -> Ok (Error reason))
-    in
-    (match join_result with
-     | Error `Timeout -> reject "Game not available!"
-     | Ok (Error reason) -> reject reason
-     | Ok (Ok ({ player_id; player } : Match.joined)) ->
-       let pump_outbox () =
-         let rec pump () =
-           let message = Match.Player.receive player in
-           send message;
-           match message with
-           | `GameOver _ -> close ()
-           | _ -> pump ()
-         in
-         pump ()
-       in
-       let handle_inputs () =
-         let disconnect () = Match.post game_match (Match.Disconnect player_id) in
-         let rec handle () =
-           match Eio.Stream.take incoming with
-           | `Eof -> disconnect ()
-           | `Msg raw ->
-             (match Message.client_message_of_string raw with
-              | `Move move ->
-                Match.Player.mail move player;
-                handle ()
-              | `Quit ->
-                disconnect ();
-                close ()
-              | exception _ ->
-                log_error "ignoring malformed client message: %s" raw;
-                handle ())
-         in
-         handle ()
-       in
-       (* Whichever side finishes first (game over on the outbox side,
-          disconnect on the input side) cancels the other. *)
-       Fiber.first pump_outbox handle_inputs)
+  let rec handle_commands () =
+    match Ws.Frames.next frames with
+    | Closed -> ()
+    | Message text ->
+      (match Protocol.decode_command text with
+       | Some (`Move move) ->
+         Match.Seat.move seat move;
+         handle_commands ()
+       | Some `Quit -> ()
+       | None ->
+         log_error "ignoring a malformed message from player %d" (Match.Seat.id seat);
+         handle_commands ())
+  in
+  send (Joined (Match.Seat.id seat));
+  Fiber.first show_screens handle_commands
 ;;
 
-let read_body reqd continue =
+let websocket_session ~clock ~wsd ~frames match_id =
+  (match Match.with_seat match_id (play ~clock ~wsd ~frames) with
+   | Ok () -> ()
+   | Error refusal ->
+     Ws.Frames.send wsd (Protocol.encode (Rejected (Match.refusal_to_string refusal))));
+  Ws.Frames.send_close wsd;
+  (* The connection ends when the client closes its side, at which point this
+     fiber is cancelled. Until then, what the client still sends must be taken for
+     its end to be noticed. *)
+  let rec discard_messages () =
+    match Ws.Frames.next frames with
+    | Message _ -> discard_messages ()
+    | Closed -> Fiber.await_cancel ()
+  in
+  Fiber.first discard_messages (fun () -> Eio.Time.Mono.sleep clock close_timeout);
+  raise Unresponsive_client
+;;
+
+(* Passes the whole body to [continue]. The connection is dropped if it takes too
+   long to come. *)
+let read_body ~conn_sw ~clock reqd ~length continue =
+  let received, resolve_received = Promise.create () in
+  Fiber.fork_daemon ~sw:conn_sw (fun () ->
+    Fiber.first
+      (fun () -> Promise.await received)
+      (fun () ->
+        Eio.Time.Mono.sleep clock body_timeout;
+        raise Unresponsive_client);
+    `Stop_daemon);
   let body = Httpun.Reqd.request_body reqd in
-  let buffer = Stdlib.Buffer.create 1024 in
+  let buffer = Buffer.create length in
   let rec read () =
     Httpun.Body.Reader.schedule_read
       body
-      ~on_read:(fun bs ~off ~len ->
-        Stdlib.Buffer.add_string buffer (Bigstringaf.substring bs ~off ~len);
+      ~on_eof:(fun () ->
+        (* If the client left before sending everything, httpun has already
+           answered, and a second answer would leave the connection stuck. *)
+        if Buffer.length buffer = length
+        then (
+          Promise.resolve resolve_received ();
+          continue (Buffer.contents buffer)))
+      ~on_read:(fun data ~off ~len ->
+        Buffer.add_string buffer (Bigstringaf.substring data ~off ~len);
         read ())
-      ~on_eof:(fun () -> continue (Stdlib.Buffer.contents buffer))
   in
   read ()
 ;;
 
-let respond_string reqd status body =
+let respond reqd status response =
+  let body = Message.string_of_http_response response in
   let headers =
     Httpun.Headers.of_list
       [ ("content-type", "application/json");
-        ("content-length", Int.to_string (String.length body))
+        ("content-length", string_of_int (String.length body))
       ]
   in
   Httpun.Reqd.respond_with_string reqd (Httpun.Response.create ~headers status) body
+;;
+
+let create_game ~clock ~runner body =
+  match Message.http_request_of_string body with
+  | exception (Yojson.Json_error _ | Atdgen_runtime.Oj_run.Error _) ->
+    Error "Malformed request"
+  | `GetLobbies -> Error "Invalid request type for /create_game"
+  | `CreateGame config ->
+    Rules.validate config
+    |> Result.map (fun rules ->
+      let game_match = Match.create rules in
+      Match_runner.spawn runner (fun () -> Match.run ~clock game_match);
+      Match.id game_match)
+;;
+
+let join_target target =
+  let prefix = "/join/" in
+  if String.starts_with ~prefix target
+  then (
+    let from = String.length prefix in
+    Some (String.sub target from (String.length target - from)))
+  else None
+;;
+
+let upgrade_to_websocket ~conn_sw ~clock reqd upgrade match_id =
+  let upgrade_handler () =
+    let frames = Ws.Frames.create ~max_message_size in
+    let ws_connection =
+      Httpun_ws.Server_connection.create_websocket (fun wsd ->
+        (* A daemon of the connection's switch, so that the session, and with it
+           the player's seat, can't outlive the connection however it ends. *)
+        Fiber.fork_daemon ~sw:conn_sw (fun () ->
+          websocket_session ~clock ~wsd ~frames match_id);
+        Ws.Frames.handlers frames wsd)
+    in
+    upgrade (Gluten.make (module Httpun_ws.Server_connection) ws_connection)
+  in
+  match Httpun_ws.Handshake.respond_with_upgrade ~sha1 reqd upgrade_handler with
+  | Ok () -> ()
+  | Error error -> respond reqd `Bad_request (`HttpError error)
 ;;
 
 let request_handler ~conn_sw ~clock ~runner _client_addr { Gluten.Reqd.reqd; upgrade } =
   let request : Httpun.Request.t = Httpun.Reqd.request reqd in
   match (request.meth, request.target) with
   | `POST, "/create_game" ->
-    read_body reqd (fun body ->
-      match Message.http_request_of_string body with
-      | `CreateGame config ->
-        let game_match = Match.Registry.new_match config in
-        (* Snapshot the response before the orchestrator takes ownership of
-           the state. *)
-        let (`Update game) = game_update_message game_match.Match.state in
-        Match_runner.spawn runner (fun () -> match_orchestrator ~clock game_match);
-        log "created game %d" game_match.Match.match_id;
-        respond_string reqd `OK (Message.string_of_http_response (`GameCreated game))
-      | `GetLobbies ->
-        respond_string
-          reqd
-          `Bad_request
-          (Message.string_of_http_response
-             (`HttpError "Invalid request type for /create_game"))
-      | exception _ ->
-        respond_string
-          reqd
-          `Bad_request
-          (Message.string_of_http_response (`HttpError "Malformed request")))
-  | `GET, "/lobbies" ->
-    let lobbies = Match.Registry.list_waiting_matches () in
-    respond_string reqd `OK (Message.string_of_http_response (`Lobbies lobbies))
-  | `GET, target when String.is_prefix target ~prefix:"/join/" ->
-    (match Int.of_string_opt (String.drop_prefix target 6) with
-     | None ->
-       respond_string
-         reqd
-         `Bad_request
-         (Message.string_of_http_response (`HttpError "Invalid game id"))
-     | Some match_id ->
-       let upgrade_handler () =
-         let incoming = Ws.Frames.create_incoming () in
-         let ws_connection =
-           Httpun_ws.Server_connection.create_websocket (fun wsd ->
-             (* The session fiber runs under the connection's switch and in
-                the connection's domain; only it touches [wsd]. *)
-             Fiber.fork ~sw:conn_sw (fun () ->
-               websocket_session ~clock ~wsd ~incoming match_id);
-             Ws.Frames.handlers ~wsd incoming)
-         in
-         upgrade (Gluten.make (module Httpun_ws.Server_connection) ws_connection)
-       in
-       (match Httpun_ws.Handshake.respond_with_upgrade ~sha1 reqd upgrade_handler with
-        | Ok () -> ()
-        | Error error ->
-          respond_string
-            reqd
-            `Bad_request
-            (Message.string_of_http_response (`HttpError error))))
-  | _ ->
-    respond_string
-      reqd
-      `Not_found
-      (Message.string_of_http_response (`HttpError "Not found"))
+    (match Httpun.Request.body_length request with
+     | `Fixed length when Int64.compare length max_body_size <= 0 ->
+       read_body ~conn_sw ~clock reqd ~length:(Int64.to_int length) (fun body ->
+         match create_game ~clock ~runner body with
+         | Error reason -> respond reqd `Bad_request (`HttpError reason)
+         | Ok game_id ->
+           log "created game %d" game_id;
+           respond reqd `OK (`GameCreated { Game_t.game_id; entities = [] }))
+     | `Fixed _ -> respond reqd `Payload_too_large (`HttpError "Request too large")
+     | `Chunked | `Error _ ->
+       respond reqd `Length_required (`HttpError "Content-Length is required"))
+  | `GET, "/lobbies" -> respond reqd `OK (`Lobbies (Match.lobbies ()))
+  | `GET, target ->
+    (match Option.map int_of_string_opt (join_target target) with
+     | Some (Some match_id) -> upgrade_to_websocket ~conn_sw ~clock reqd upgrade match_id
+     | Some None -> respond reqd `Bad_request (`HttpError "Invalid game id")
+     | None -> respond reqd `Not_found (`HttpError "Not found"))
+  | _ -> respond reqd `Not_found (`HttpError "Not found")
 ;;
 
 let error_handler _client_addr ?request:_ error start_response =
   let message =
     match error with
-    | `Exn exn -> Exn.to_string exn
+    | `Exn exn -> Printexc.to_string exn
     | (#Httpun.Status.client_error | #Httpun.Status.server_error) as status ->
       Httpun.Status.to_string status
   in
@@ -326,11 +236,11 @@ let run () =
   Switch.run
   @@ fun sw ->
   let net = Eio.Stdenv.net env in
-  let clock = Eio.Stdenv.clock env in
+  let clock = Eio.Stdenv.mono_clock env in
   let domain_mgr = Eio.Stdenv.domain_mgr env in
   (* Split the available cores between game loops and connection handling;
      the main domain always runs an accept loop, extra domains add more. *)
-  let total_domains = Stdlib.Domain.recommended_domain_count () in
+  let total_domains = Domain.recommended_domain_count () in
   let match_domains = Int.max 1 (total_domains / 2) in
   let extra_accept_domains = Int.max 0 (total_domains - 1 - match_domains) in
   log
@@ -350,12 +260,19 @@ let run () =
     Switch.run
     @@ fun accept_sw ->
     let rec loop () =
-      Eio.Net.accept_fork
-        listening_socket
-        ~sw:accept_sw
-        ~on_error:(fun exn -> log_error "connection error: %s" (Exn.to_string exn))
-        (fun client_socket client_addr ->
-           connection_handler ~clock ~runner client_addr client_socket);
+      (try
+         Eio.Net.accept_fork
+           listening_socket
+           ~sw:accept_sw
+           ~on_error:(fun exn ->
+             log_error "connection error: %s" (Printexc.to_string exn))
+           (fun client_socket client_addr ->
+             connection_handler ~clock ~runner client_addr client_socket)
+       with
+       | (Eio.Io _ | Unix.Unix_error _) as exn ->
+         (* Such as running out of file descriptors: wait for some to be freed. *)
+         log_error "cannot accept connections: %s" (Printexc.to_string exn);
+         Eio.Time.Mono.sleep clock 0.1);
       loop ()
     in
     loop ()

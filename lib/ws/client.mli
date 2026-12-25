@@ -1,33 +1,16 @@
-(** Module type defining serialization/deserialization requirements *)
-module type Serializer = sig
-  (** Type of messages received from the WebSocket *)
-  type message_in
+type t
 
-  (** Type of messages sent to the WebSocket *)
-  type message_out
+(** Connect to a [ws://] or [wss://] (also accepts [http(s)://]) endpoint and
+    perform the websocket handshake. The connection lives until [sw] is
+    released. Raises [Failure] if the endpoint cannot be reached or rejects
+    the handshake. *)
+val connect : sw:Eio.Switch.t -> env:Eio_unix.Stdenv.base -> Uri.t -> t
 
-  (** [serialize msg] converts an outgoing message to a string *)
-  val serialize : message_out -> string
+(** Waits for the next complete message. Must not be called again after
+    [Closed]. *)
+val receive : t -> Frames.incoming
 
-  (** [deserialize str] converts an incoming string to a message *)
-  val deserialize : string -> message_in
-end
+(** Does nothing if the connection is closing. *)
+val send : t -> string -> unit
 
-(** Functor to create a typed WebSocket client *)
-module Make (S : Serializer) : sig
-  (** Type of the WebSocket client *)
-  type t
-
-  (** [connect ~sw ~env uri] connects to a WebSocket server at the given URI *)
-  val connect : sw:Eio.Switch.t -> env:Eio_unix.Stdenv.base -> Uri.t -> t
-
-  (** [receive_one client] waits for a single message from the WebSocket.
-      @raise End_of_file once the connection is closed. *)
-  val receive_one : t -> S.message_in
-
-  (** [send_one client message] sends a single message to the WebSocket *)
-  val send_one : t -> S.message_out -> unit
-
-  (** [close client] closes the WebSocket connection *)
-  val close : t -> unit
-end
+val close : t -> unit

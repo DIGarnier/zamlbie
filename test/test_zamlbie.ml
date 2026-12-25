@@ -18,7 +18,7 @@ let test_port =
       | ADDR_UNIX _ -> assert false)
 ;;
 
-let test_config : Game.WireFormat.config =
+let test_config : Game_t.config =
   { Config.default_game_config with
     max_player_count = 2;
     time_limit = 3;
@@ -34,8 +34,13 @@ let test_config : Game.WireFormat.config =
 let check name condition = if not condition then failwith ("check failed: " ^ name)
 
 module Ws_conn = struct
-  let receive conn = Message.server_message_of_string (Ws.Raw_client.receive_one conn)
-  let send conn msg = Ws.Raw_client.send_one conn (Message.string_of_client_message msg)
+  let receive conn =
+    match Ws.Client.receive conn with
+    | Message text -> Message.server_message_of_string text
+    | Closed -> failwith "connection closed by the server"
+  ;;
+
+  let send conn msg = Ws.Client.send conn (Message.string_of_client_message msg)
 end
 
 let expect_joined conn =
@@ -55,6 +60,26 @@ let rec play conn ~moves_left =
   | `Joined _ -> failwith "duplicate Joined"
 ;;
 
+(* Joining a running game is refused at once, not at its next tick. *)
+let check_slow_tick env server_url =
+  let config = { test_config with max_player_count = 1; tick_delta = 60. } in
+  match Network.HttpClient.post ~env (server_url ^ "/create_game") (`CreateGame config) with
+  | Ok (`GameCreated { Game_t.game_id; _ }) ->
+    let uri = Uri.of_string (server_url ^ "/join/" ^ string_of_int game_id) in
+    Eio.Switch.run (fun sw ->
+      let player = Ws.Client.connect ~sw ~env uri in
+      let (_ : int) = expect_joined player in
+      let late = Ws.Client.connect ~sw ~env uri in
+      Eio.Time.with_timeout_exn (Eio.Stdenv.clock env) 2. (fun () ->
+        match Ws_conn.receive late with
+        | `Rejected reason -> check "reason" (reason = "Game already started!")
+        | _ -> failwith "expected Rejected for a running game");
+      Ws.Client.close late;
+      Ws.Client.close player)
+  | Ok _ -> failwith "unexpected response to /create_game"
+  | Error e -> failwith (Httpc.Raw_client.show_error e)
+;;
+
 let run_test env =
   let server_url = Printf.sprintf "http://127.0.0.1:%d" test_port in
   (* Lobby list starts empty. *)
@@ -67,40 +92,40 @@ let run_test env =
     match
       Network.HttpClient.post ~env (server_url ^ "/create_game") (`CreateGame test_config)
     with
-    | Ok (`GameCreated game) -> game.Game.WireFormat.game_id
+    | Ok (`GameCreated game) -> game.Game_t.game_id
     | Ok _ -> failwith "unexpected response to /create_game"
     | Error e -> failwith (Httpc.Raw_client.show_error e)
   in
   (* It shows up as a waiting lobby. *)
   (match Network.HttpClient.get ~env (server_url ^ "/lobbies") with
    | Ok (`Lobbies [ lobby ]) ->
-     check "lobby id" (lobby.Game.WireFormat.game_id = game_id);
+     check "lobby id" (lobby.Game_t.game_id = game_id);
      check "lobby players" (lobby.current_players = 0)
    | Ok _ -> failwith "expected exactly one lobby"
    | Error e -> failwith (Httpc.Raw_client.show_error e));
   (* Joining a nonexistent game is rejected. *)
   Eio.Switch.run (fun sw ->
     let bad =
-      Ws.Raw_client.connect ~sw ~env (Uri.of_string (server_url ^ "/join/424242"))
+      Ws.Client.connect ~sw ~env (Uri.of_string (server_url ^ "/join/424242"))
     in
     (match Ws_conn.receive bad with
      | `Rejected _ -> ()
      | _ -> failwith "expected Rejected for unknown game");
-    Ws.Raw_client.close bad);
+    Ws.Client.close bad);
   (* A player joining then leaving before the game starts frees the slot. *)
   Eio.Switch.run (fun sw ->
     let early =
-      Ws.Raw_client.connect
+      Ws.Client.connect
         ~sw
         ~env
         (Uri.of_string (server_url ^ "/join/" ^ string_of_int game_id))
     in
     let (_ : int) = expect_joined early in
-    Ws.Raw_client.close early);
+    Ws.Client.close early);
   let rec await_empty_lobby retries =
     if retries = 0 then failwith "lobby never returned to 0 players";
     match Network.HttpClient.get ~env (server_url ^ "/lobbies") with
-    | Ok (`Lobbies [ lobby ]) when lobby.Game.WireFormat.current_players = 0 -> ()
+    | Ok (`Lobbies [ lobby ]) when lobby.Game_t.current_players = 0 -> ()
     | Ok (`Lobbies [ _ ]) ->
       Eio.Time.sleep (Eio.Stdenv.clock env) 0.1;
       await_empty_lobby (retries - 1)
@@ -113,7 +138,7 @@ let run_test env =
   let play_full_game game_id =
     Eio.Switch.run (fun sw ->
       let join () =
-        Ws.Raw_client.connect
+        Ws.Client.connect
           ~sw
           ~env
           (Uri.of_string (server_url ^ "/join/" ^ string_of_int game_id))
@@ -127,15 +152,15 @@ let run_test env =
         Eio.Fiber.pair (fun () -> play p1 ~moves_left:5) (fun () -> play p2 ~moves_left:5)
       in
       check "both players see the same winner" (winner1 = winner2);
-      Ws.Raw_client.close p1;
-      Ws.Raw_client.close p2;
+      Ws.Client.close p1;
+      Ws.Client.close p2;
       winner1)
   in
   let second_game_id =
     match
       Network.HttpClient.post ~env (server_url ^ "/create_game") (`CreateGame test_config)
     with
-    | Ok (`GameCreated game) -> game.Game.WireFormat.game_id
+    | Ok (`GameCreated game) -> game.Game_t.game_id
     | Ok _ -> failwith "unexpected response to /create_game"
     | Error e -> failwith (Httpc.Raw_client.show_error e)
   in
@@ -146,6 +171,7 @@ let run_test env =
   in
   (match (winner_a, winner_b) with
    | (`Human | `Zombie), (`Human | `Zombie) -> ());
+  check_slow_tick env server_url;
   (* The finished game no longer appears in the lobby list. *)
   (match Network.HttpClient.get ~env (server_url ^ "/lobbies") with
    | Ok (`Lobbies lobbies) -> check "no lobbies after game over" (lobbies = [])

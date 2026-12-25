@@ -92,15 +92,7 @@ module IO_loop = struct
     fun (module Runtime) ~read_buffer_size ~read_closed t socket ->
     let read_closed, resolve_read_closed = read_closed
     and write_closed = ref false in
-    (* Deviation from upstream: reporting an exception during connection
-       teardown can itself raise (httpun-ws's [report_exn] tries to write a
-       Close frame, which fails if the writer is already closed). The
-       connection is dying either way; don't let the secondary failure
-       escape and take the caller's switch down with it. *)
-    let report_exn t exn =
-      try Runtime.report_exn t exn with
-      | Failure _ -> ()
-    in
+    let report_exn = Runtime.report_exn in
     let read_buffer = Buffer.create read_buffer_size in
     (* Deviation from upstream: the peer's first websocket frame can arrive in
        the same read as the "101 Switching Protocols" response. The runtime
@@ -227,5 +219,7 @@ module Client = struct
     t.shutdown_complete
   ;;
 
+  (* Resolved once the connection is over and all input has been handled. *)
+  let finished t = t.shutdown_complete
   let is_closed t = Gluten.Client.is_closed t.connection
 end

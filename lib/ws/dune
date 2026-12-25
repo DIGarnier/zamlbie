@@ -1,13 +1,13 @@
 (library
  (name ws)
- (modules client raw_client frames gluten_eio_flow)
+ (modules client frames gluten_eio_flow)
  (libraries
   net_support
   eio
   eio.unix
   gluten
   httpun
-  httpun-ws
+  httpun_ws
   faraday
   cstruct
   bigstringaf

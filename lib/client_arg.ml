@@ -1,9 +1,9 @@
 open Cmdliner
 
 type command =
-  | Create of Game.WireFormat.config
+  | Create of Game_t.config
   | Join of int
-  | Test of Game.WireFormat.config
+  | Test of Game_t.config
   | List
 
 type parsed_args =
@@ -12,7 +12,7 @@ type parsed_args =
   }
 
 let game_config_term =
-  let open Game.WireFormat in
+  let open Game_t in
   let mk_config
     width
     height

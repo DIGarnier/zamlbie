@@ -1,0 +1,192 @@
+(* Drives the websocket state machine with raw bytes, without any socket. *)
+
+module Connection = Httpun_ws.Server_connection
+
+let check name condition = if not condition then failwith ("check failed: " ^ name)
+
+type frame =
+  { opcode : int;
+    fin : bool;
+    payload : string
+  }
+
+let text ?(fin = true) payload = { opcode = 1; fin; payload }
+let continuation ~fin payload = { opcode = 0; fin; payload }
+
+(* A frame as a client sends it, masked with zeros. *)
+let encode { opcode; fin; payload } =
+  let buffer = Buffer.create 64 in
+  let len = String.length payload in
+  Buffer.add_uint8 buffer ((if fin then 0x80 else 0) lor opcode);
+  if len < 126
+  then Buffer.add_uint8 buffer (0x80 lor len)
+  else (
+    Buffer.add_uint8 buffer (0x80 lor 126);
+    Buffer.add_uint16_be buffer len);
+  Buffer.add_string buffer "\000\000\000\000";
+  Buffer.add_string buffer payload;
+  Buffer.contents buffer
+;;
+
+(* Feeds the bytes in chunks, like the I/O loop would, and returns the messages
+   received and the bytes sent in reply. *)
+let run ?(chunk = max_int) bytes =
+  let frames = Ws.Frames.create ~max_message_size:1000 in
+  let connection = Connection.create_websocket (Ws.Frames.handlers frames) in
+  let sent = Buffer.create 64 in
+  let rec flush () =
+    match Connection.next_write_operation connection with
+    | `Write iovecs ->
+      List.iter
+        (fun { Httpun.IOVec.buffer; off; len } ->
+          Buffer.add_string sent (Bigstringaf.substring buffer ~off ~len))
+        iovecs;
+      let len = Httpun.IOVec.lengthv iovecs in
+      Connection.report_write_result connection (`Ok len);
+      flush ()
+    | `Yield | `Close _ -> ()
+  in
+  let rec feed pending rest =
+    flush ();
+    match Connection.next_read_operation connection with
+    | `Close -> ()
+    | `Yield -> failwith "the connection is blocked"
+    | `Read ->
+      let taken = min chunk (String.length rest) in
+      let input = pending ^ String.sub rest 0 taken in
+      let rest = String.sub rest taken (String.length rest - taken) in
+      let len = String.length input in
+      let data = Bigstringaf.of_string ~off:0 ~len input in
+      if taken = 0
+      then (
+        ignore (Connection.read_eof connection data ~off:0 ~len : int);
+        match Connection.next_read_operation connection with
+        | `Close -> ()
+        | `Read | `Yield -> failwith "the connection outlives its end")
+      else (
+        let consumed = Connection.read connection data ~off:0 ~len in
+        feed (String.sub input consumed (len - consumed)) rest)
+  in
+  feed "" bytes;
+  flush ();
+  (* What whoever runs the connection does at its end. *)
+  Ws.Frames.close frames;
+  Ws.Frames.close frames;
+  let rec messages acc =
+    match Ws.Frames.next frames with
+    | Message message -> messages (message :: acc)
+    | Closed -> List.rev acc
+  in
+  (messages [], Buffer.contents sent)
+;;
+
+let contains text part =
+  let n = String.length part in
+  let rec go i = i + n <= String.length text && (String.sub text i n = part || go (i + 1)) in
+  go 0
+;;
+
+let close_frame = { opcode = 8; fin = true; payload = "\003\232" }
+let ping payload = { opcode = 9; fin = true; payload }
+
+let expect ?reply name ?truncate frames expected =
+  let bytes = String.concat "" (List.map encode frames) in
+  let bytes =
+    match truncate with
+    | None -> bytes
+    | Some n -> String.sub bytes 0 (String.length bytes - n)
+  in
+  List.iter
+    (fun chunk ->
+      let name = Printf.sprintf "%s, %d bytes at a time" name chunk in
+      let messages, sent =
+        try run ~chunk bytes with
+        | Failure reason -> failwith (name ^ ": " ^ reason)
+      in
+      check name (messages = expected);
+      Option.iter (fun reply -> check (name ^ " (reply)") (contains sent reply)) reply)
+    [ 1; 3; 7; 100_000 ]
+;;
+
+(* Messages that arrive together must all be handled before the next read, which
+   may have to wait for as long as the peer has nothing to add. *)
+let check_all_at_once () =
+  let frames = Ws.Frames.create ~max_message_size:1000 in
+  let connection = Connection.create_websocket (Ws.Frames.handlers frames) in
+  let bytes = String.concat "" (List.map encode [ text "a"; text "b"; text "c" ]) in
+  let len = String.length bytes in
+  let data = Bigstringaf.of_string ~off:0 ~len bytes in
+  check "read" (Connection.next_read_operation connection = `Read);
+  check "consumed" (Connection.read connection data ~off:0 ~len = len);
+  check "read more" (Connection.next_read_operation connection = `Read);
+  Ws.Frames.close frames;
+  List.iter
+    (fun expected ->
+      check
+        ("all at once: " ^ expected)
+        (Ws.Frames.next frames = Message expected))
+    [ "a"; "b"; "c" ]
+;;
+
+(* A length that doesn't fit is refused rather than read as a negative number. *)
+let huge_length = "\129\255\255\255\255\255\255\255\255\255\000\000\000\000xxxx"
+
+let check_close_twice () =
+  let wsd = ref None in
+  let frames = Ws.Frames.create ~max_message_size:1000 in
+  let connection =
+    Connection.create_websocket (fun w ->
+      wsd := Some w;
+      Ws.Frames.handlers frames w)
+  in
+  let wsd = Option.get !wsd in
+  Httpun_ws.Wsd.close ~code:`Normal_closure wsd;
+  Httpun_ws.Wsd.close ~code:`Normal_closure wsd;
+  Connection.report_exn connection Exit;
+  Connection.report_exn connection Exit
+;;
+
+let () =
+  Eio_main.run
+  @@ fun _env ->
+  expect "nothing" [] [];
+  expect "whole messages" [ text "one"; text "two" ] [ "one"; "two" ];
+  expect "empty message" [ text ""; text "x" ] [ ""; "x" ];
+  expect
+    "fragments"
+    [ text ~fin:false "a"; continuation ~fin:false "b"; continuation ~fin:true "c" ]
+    [ "abc" ];
+  expect
+    "ping between fragments"
+    ~reply:"\138\004beep"
+    [ text ~fin:false "a"; ping "beep"; continuation ~fin:true "b"; text "c" ]
+    [ "ab"; "c" ];
+  expect "empty ping" ~reply:"\138\000" [ ping ""; text "x" ] [ "x" ];
+  expect "pong" [ { opcode = 10; fin = true; payload = "x" }; text "y" ] [ "y" ];
+  expect "message then close" ~reply:"\136" [ text "bye"; close_frame ] [ "bye" ];
+  expect "nothing after a close" [ close_frame; text "late" ] [];
+  expect "cut inside a message" ~truncate:2 [ text "one"; text "two" ] [ "one" ];
+  (* The parser once retried an incomplete header forever. *)
+  expect "cut inside a header" ~truncate:4 [ text "one"; text "" ] [ "one" ];
+  expect "cut after a byte" ~truncate:5 [ text "one"; text "" ] [ "one" ];
+  expect "cut between fragments" [ text ~fin:false "a" ] [];
+  let many = List.init 50 string_of_int in
+  expect "many at once" (List.map text many) many;
+  check_all_at_once ();
+  check_close_twice ();
+  expect "stray continuation" ~reply:"\003\234" [ continuation ~fin:true "a"; text "b" ] [];
+  expect "interrupted message" ~reply:"\003\234" [ text ~fin:false "a"; text "b" ] [];
+  expect "largest message" [ text (String.make 1000 'x') ] [ String.make 1000 'x' ];
+  expect
+    "too large"
+    ~reply:"\003\241"
+    [ text "ok"; text (String.make 1001 'x'); text "after" ]
+    [ "ok" ];
+  check "huge" (fst (run huge_length) = []);
+  expect
+    "too large in total"
+    ~reply:"\003\241"
+    [ text ~fin:false (String.make 600 'x'); continuation ~fin:true (String.make 600 'x') ]
+    [];
+  print_endline "frames: all checks passed"
+;;

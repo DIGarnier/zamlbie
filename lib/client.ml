@@ -20,13 +20,13 @@ let create_animated_fog x y center_x center_y =
   (`Fog, Base.Float.clamp_exn fog_alpha ~min:0.6 ~max:1.0, `Default)
 ;;
 
-let render_relative terminal Game.WireFormat.{ entities; _ } =
+let render_relative terminal entities =
   let window_height, window_width = (21, 21) in
   let center_x, center_y = (window_width / 2, window_height / 2) in
   let entities_set =
     Map.of_list
       (List.map
-         (fun entity -> ((entity.Game.WireFormat.x, entity.Game.WireFormat.y), entity))
+         (fun entity -> ((entity.Game_t.x, entity.Game_t.y), entity))
          entities)
   in
   let image =
@@ -74,7 +74,7 @@ let list_lobbies ~env ~server_url () =
      | _ ->
        print_endline "Available Lobbies:";
        List.iter
-         (fun (lobby : Game.WireFormat.lobby_info) ->
+         (fun (lobby : Game_t.lobby_info) ->
             Printf.printf
               "Game %d: %d/%d players (%s)\n"
               lobby.game_id
@@ -89,94 +89,95 @@ let list_lobbies ~env ~server_url () =
     Printf.printf "Error fetching lobbies: %s\n" (Httpc.Raw_client.show_error err)
 ;;
 
-(* Runs the TUI: one fiber renders whatever the server sends, the other
-   forwards key presses. Whichever finishes first (game over / disconnect /
-   escape) wins and tears the terminal down cleanly via the switch. *)
-let run_game_ui ~env conn =
-  let events = Eio.Stream.create 64 in
-  let outcome =
-    Notty_eio.Term.run
-      ~input:(Eio.Stdenv.stdin env)
-      ~output:(Eio.Stdenv.stdout env)
-      ~on_event:(fun event -> Eio.Stream.add events event)
-      (fun terminal ->
-         let rec server_loop () =
-           match Network.WsClient.receive_one conn with
-           | `Update updated_game ->
-             render_relative terminal updated_game;
-             server_loop ()
-           | `GameOver character -> `Winner character
-           | `Rejected reason -> `Error reason
-           | `Misc _ -> server_loop ()
-           | `Joined _ -> `Error "'Joined' should only be received once"
-           | exception End_of_file -> `Disconnected
-         in
-         let rec input_loop () =
-           match Eio.Stream.take events with
-           | `Key (`Arrow move, []) ->
-             Network.WsClient.send_one conn (`Move move);
-             input_loop ()
-           | `Key (`Escape, []) ->
-             Network.WsClient.close conn;
-             `Quit
-           | _ -> input_loop ()
-         in
-         Fiber.first server_loop input_loop)
-  in
-  (* The terminal is restored here; safe to print. *)
-  match outcome with
-  | `Winner character ->
-    print_endline (Message.string_of_character_type character ^ " won!")
-  | `Quit -> ()
-  | `Disconnected -> print_endline "Disconnected from server."
-  | `Error reason -> failwith reason
+(* How a game ended for this client. *)
+type outcome =
+  | Won of Game.role
+  | Quit
+  | Disconnected
+  | Failed of string
+
+(* What to do with something the server sent, in a phase of the protocol. *)
+type 'phase received =
+  | Received of 'phase Protocol.event
+  | Closed
+  | Broken of string
+
+let rec receive : type phase. Ws.Client.t -> phase Protocol.phase -> phase received =
+  fun conn phase ->
+  match Ws.Client.receive conn with
+  | Closed -> Closed
+  | Message text ->
+    (match Protocol.decode phase text with
+     | Event event -> Received event
+     | Ignored -> receive conn phase
+     | Invalid reason -> Broken reason)
 ;;
 
-let join_game ~env ~sw ~server_url game_id =
-  let uri = Uri.of_string (server_url ^ "/join/" ^ Int.to_string game_id) in
-  let conn = Network.WsClient.connect ~sw ~env uri in
-  match Network.WsClient.receive_one conn with
-  | `Joined _assigned_client_id -> run_game_ui ~env conn
-  | `Rejected reason -> print_endline ("Joining game failed: " ^ reason)
-  | _ -> failwith "First websocket message from server should be 'Joined' or 'Rejected'"
-;;
-
-let offline_game ~env config =
-  let game_update_message player_id game =
-    let entities = Game.visible_map_relative player_id game in
-    Game.WireFormat.wire_format ~game_id:game.game_id ~entities
-  in
-  let initialize_game config =
-    let base_game = Game.make 0 config in
-    let game_with_player = Game.add_entity base_game Game.default_entity |> snd in
-    ref @@ Effects.(apply Start.effects game_with_player)
-  in
-  let game = initialize_game config in
+let with_terminal ~env f =
   let events = Eio.Stream.create 64 in
   Notty_eio.Term.run
     ~input:(Eio.Stdenv.stdin env)
     ~output:(Eio.Stdenv.stdout env)
     ~on_event:(fun event -> Eio.Stream.add events event)
-    (fun terminal ->
-       render_relative terminal (game_update_message 0 !game);
-       let handle_move move =
-         let walls =
-           Game.gather_positions
-             ~p:(fun e -> e = `Environment `Wall || e = `Environment `Glass)
-             ~entities:!game.Game.entities
-         in
-         Game.move ~walls ~game:!game ~entity_id:0 ~move
-         |> Option.iter (fun ngame -> game := ngame);
-         (game := Effects.(apply Tick.effects !game));
-         render_relative terminal (game_update_message 0 !game)
-       in
-       let rec loop () =
-         match Eio.Stream.take events with
-         | `Key (`Arrow move, []) ->
-           handle_move move;
-           loop ()
-         | `Key (`Escape, []) -> ()
-         | _ -> loop ()
-       in
-       loop ())
+    (fun terminal -> f terminal events)
+;;
+
+(* One fiber renders whatever the server sends, the other forwards key presses.
+   The first to finish decides the outcome. *)
+let play ~env conn =
+  with_terminal ~env (fun terminal events ->
+    let rec show_updates () =
+      match receive conn Protocol.Playing with
+      | Received (Update game) ->
+        render_relative terminal game.entities;
+        show_updates ()
+      | Received (Game_over winner) -> Won winner
+      | Closed -> Disconnected
+      | Broken reason -> Failed reason
+    in
+    let rec send_moves () =
+      match Eio.Stream.take events with
+      | `Key (`Arrow move, []) ->
+        Ws.Client.send conn (Protocol.encode_command (`Move move));
+        send_moves ()
+      | `Key (`Escape, []) -> Quit
+      | _ -> send_moves ()
+    in
+    Fiber.first show_updates send_moves)
+;;
+
+let join_game ~env ~sw ~server_url game_id =
+  let uri = Uri.of_string (server_url ^ "/join/" ^ Int.to_string game_id) in
+  let conn = Ws.Client.connect ~sw ~env uri in
+  (match receive conn Protocol.Joining with
+   | Received (Rejected reason) -> print_endline ("Joining game failed: " ^ reason)
+   | Closed -> print_endline "Joining game failed: disconnected from server."
+   | Broken reason -> failwith reason
+   | Received (Joined _) ->
+     (* The terminal is restored when [play] returns; safe to print. *)
+     (match play ~env conn with
+      | Won role -> print_endline (Message.string_of_character_type role ^ " won!")
+      | Quit -> ()
+      | Disconnected -> print_endline "Disconnected from server."
+      | Failed reason -> failwith reason));
+  Ws.Client.close conn
+;;
+
+let offline_game ~env config =
+  match Rules.validate config with
+  | Error reason -> print_endline ("Invalid game settings: " ^ reason)
+  | Ok rules ->
+    let id = 0 in
+    let visibility = Visibility.create rules in
+    with_terminal ~env (fun terminal events ->
+      let rec loop game =
+        Option.iter (render_relative terminal) (Game.view game visibility id);
+        wait_for_move game
+      and wait_for_move game =
+        match Eio.Stream.take events with
+        | `Key (`Arrow move, []) -> loop (Game.step game ~moves:(fun _ -> Some move))
+        | `Key (`Escape, []) -> ()
+        | _ -> wait_for_move game
+      in
+      loop (Game.start ~rng:(Random.State.make_self_init ()) rules [ id ]))
 ;;

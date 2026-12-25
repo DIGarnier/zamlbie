@@ -250,9 +250,5 @@ let themes_list =
 let themes = ThemeMap.of_list themes_list
 let get_theme_by_name name = ThemeMap.find name themes
 
-let get_theme_by_index index =
-  let theme_count = List.length themes_list in
-  let theme_index = index mod theme_count in
-  let theme_name, _ = List.nth themes_list theme_index in
-  theme_name
-;;
+let theme_names : Theme_t.theme_name array = Array.of_list (List.map fst themes_list)
+let get_theme_by_index index = theme_names.(index mod Array.length theme_names)

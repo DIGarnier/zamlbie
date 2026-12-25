@@ -1,67 +1,125 @@
-(* Bridge between httpun-ws's callback-style frame input and a direct-style
-   [Eio.Stream.t] of whole (possibly fragmented) websocket messages. Used by
-   both the server's connection handler and the client. *)
+open Eio.Std
+module Wsd = Httpun_ws.Wsd
 
 type incoming =
-  [ `Msg of string
-  | `Eof
-  ]
+  | Message of string
+  | Closed
 
-(* Capacity of the incoming message stream. The frame callbacks below run on
-   the connection's read fiber; a large capacity means [Eio.Stream.add] never
-   blocks in practice for our tiny JSON messages, while still bounding memory
-   against a flooding peer (once full, the read loop is back-pressured). *)
-let incoming_capacity = 512
-let create_incoming () : incoming Eio.Stream.t = Eio.Stream.create incoming_capacity
+type state =
+  | Between_messages
+  | In_message of Buffer.t
+  | Finished
 
-(* [handlers ~wsd incoming] returns the [input_handlers] callbacks that
-   reassemble text/binary frames into whole messages pushed onto [incoming].
-   Sends [`Eof] exactly once, when the peer closes or the transport dies.
+type t =
+  { max_message_size : int;
+    incoming : incoming Eio.Stream.t;
+    mutable state : state
+  }
 
-   Subtlety: payload bytes are delivered through [Payload.schedule_read]
-   callbacks that can complete *after* the close/eof notification for the
-   connection (e.g. the final message of a connection the peer closes right
-   after sending it). Pushing [`Eof] eagerly would make it overtake that
-   final message, so while a payload is in flight the eof is only recorded
-   and pushed once the payload completes. *)
-let handlers ~wsd incoming =
-  let message_buffer = Buffer.create 256 in
-  let eof_sent = ref false in
-  let payload_in_flight = ref false in
-  let eof_pending = ref false in
-  let send_eof () =
-    if not !eof_sent
-    then (
-      eof_sent := true;
-      Eio.Stream.add incoming `Eof)
+let create ~max_message_size =
+  { max_message_size; incoming = Eio.Stream.create 64; state = Between_messages }
+;;
+
+let next t = Eio.Stream.take t.incoming
+
+let close t =
+  match t.state with
+  | Finished -> ()
+  | Between_messages | In_message _ ->
+    t.state <- Finished;
+    Eio.Stream.add t.incoming Closed
+;;
+
+let send_close ?(code = `Normal_closure) wsd =
+  if not (Wsd.is_closed wsd)
+  then Wsd.close ~code:(code :> Httpun_ws.Websocket.Close_code.t) wsd
+;;
+
+let send wsd message =
+  if not (Wsd.is_closed wsd)
+  then (
+    (* A client masks the bytes in place, so they must be a copy. *)
+    let payload = Bytes.of_string message in
+    Wsd.send_bytes wsd ~kind:`Text payload ~off:0 ~len:(Bytes.length payload))
+;;
+
+let flush wsd =
+  if not (Wsd.is_closed wsd)
+  then (
+    let flushed, resolve = Promise.create () in
+    Wsd.flushed wsd (fun () -> Promise.resolve resolve ());
+    Promise.await flushed)
+;;
+
+(* Every payload must be read to its end, wanted or not: the frames after it are
+   held back until then. *)
+let read_payload payload ~on_data ~on_end =
+  let rec read () =
+    Httpun_ws.Payload.schedule_read
+      payload
+      ~on_eof:on_end
+      ~on_read:(fun data ~off ~len ->
+        on_data (Bigstringaf.substring data ~off ~len);
+        read ())
   in
-  let notice_eof () = if !payload_in_flight then eof_pending := true else send_eof () in
-  let frame ~(opcode : Httpun_ws.Websocket.Opcode.t) ~is_fin ~len:_ payload =
-    match opcode with
-    | `Text | `Binary | `Continuation ->
-      payload_in_flight := true;
-      let rec drain () =
-        Httpun_ws.Payload.schedule_read
-          payload
-          ~on_read:(fun bs ~off ~len ->
-            Buffer.add_string message_buffer (Bigstringaf.substring bs ~off ~len);
-            drain ())
-          ~on_eof:(fun () ->
-            if is_fin
-            then (
-              let message = Buffer.contents message_buffer in
-              Buffer.clear message_buffer;
-              Eio.Stream.add incoming (`Msg message));
-            payload_in_flight := false;
-            if !eof_pending then send_eof ())
-      in
-      drain ()
-    | `Connection_close ->
-      if not (Httpun_ws.Wsd.is_closed wsd) then Httpun_ws.Wsd.close wsd;
-      notice_eof ()
-    | `Ping -> Httpun_ws.Wsd.send_pong wsd
-    | `Pong | `Other _ -> ()
+  read ()
+;;
+
+let fail t wsd code =
+  send_close ~code wsd;
+  close t
+;;
+
+let handle_data_frame t wsd buffer ~is_fin ~len payload =
+  if len < 0 || Buffer.length buffer + len > t.max_message_size
+  then fail t wsd `Message_too_big;
+  let still_open () =
+    match t.state with
+    | Between_messages | In_message _ -> true
+    | Finished -> false
   in
-  let eof ?error:_ () = notice_eof () in
+  if still_open () then t.state <- In_message buffer;
+  read_payload
+    payload
+    ~on_data:(fun data -> if still_open () then Buffer.add_string buffer data)
+    ~on_end:(fun () ->
+      if is_fin && still_open ()
+      then (
+        t.state <- Between_messages;
+        Eio.Stream.add t.incoming (Message (Buffer.contents buffer))))
+;;
+
+let handlers t wsd =
+  let frame ~(opcode : Httpun_ws.Websocket.Opcode.t) ~is_fin ~len payload =
+    let ignore_payload () = read_payload payload ~on_data:ignore ~on_end:ignore in
+    match (opcode, t.state) with
+    | `Connection_close, _ ->
+      ignore_payload ();
+      send_close wsd;
+      close t
+    | `Ping, _ ->
+      let buffer = Buffer.create 125 in
+      read_payload payload ~on_data:(fun data -> Buffer.add_string buffer data) ~on_end:(fun () ->
+        if not (Wsd.is_closed wsd)
+        then (
+          let len = Buffer.length buffer in
+          let buffer = Bigstringaf.of_string ~off:0 ~len (Buffer.contents buffer) in
+          Wsd.send_pong ~application_data:{ Httpun.IOVec.buffer; off = 0; len } wsd))
+    | (`Pong | `Other _), _ | _, Finished -> ignore_payload ()
+    | (`Text | `Binary), Between_messages ->
+      handle_data_frame t wsd (Buffer.create 256) ~is_fin ~len payload
+    | `Continuation, In_message buffer ->
+      handle_data_frame t wsd buffer ~is_fin ~len payload
+    | `Continuation, Between_messages | (`Text | `Binary), In_message _ ->
+      ignore_payload ();
+      fail t wsd `Protocol_error
+  in
+  (* Messages received before a clean end of file may not have been handled yet,
+     so only an error closes at once. *)
+  let eof ?error () =
+    match error with
+    | Some (`Exn _) -> close t
+    | None -> ()
+  in
   { Httpun_ws.Websocket_connection.frame; eof }
 ;;

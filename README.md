@@ -16,7 +16,7 @@ Zamlbie is a networked multiplayer TUI (Text-based User Interface) zombie infect
 ## Technical Stack
 - **Language**: [OxCaml](https://oxcaml.org) 5.4 (Jane Street's OCaml branch; multicore, effects-based concurrency)
 - **Concurrency**: [Eio](https://github.com/ocaml-multicore/eio) with domains for parallelism
-- **API**: REST + WebSockets ([httpun](https://github.com/anmonteiro/httpun) / [httpun-ws](https://github.com/anmonteiro/httpun-ws) on the server, [cohttp-eio](https://github.com/mirage/ocaml-cohttp) + httpun-ws with [ocaml-tls](https://github.com/mirleft/ocaml-tls) on the client)
+- **API**: REST + WebSockets ([httpun](https://github.com/anmonteiro/httpun) / [httpun-ws](vendor/httpun_ws/README.md) on the server, [cohttp-eio](https://github.com/mirage/ocaml-cohttp) + httpun-ws with [ocaml-tls](https://github.com/mirleft/ocaml-tls) on the client)
 - **Type Definitions**: ATD
 - **Architecture**: Client-Server model
 
@@ -34,15 +34,29 @@ cores (`Domain.recommended_domain_count`), split between two pools:
 
 Cross-domain communication is message-passing only:
 
-- a per-match **inbox** (`Eio.Stream`) carries join/disconnect events
-  (joins are answered through an `Eio.Promise`),
-- a per-player **move mailbox** (`Atomic`) keeps only the latest input,
-- a per-player **outbox** (`Eio.Stream`) carries updates back to the
-  websocket session; sends are non-blocking so a stuck client can never
-  stall a match.
+- a per-match **inbox** (`Eio.Stream`) carries join and leave events (joins are
+  answered through an `Eio.Promise`),
+- a per-player **move mailbox** and **screen mailbox** (`Latest`) each hold a
+  single value, the most recent one. Writing never blocks, so a slow client
+  skips updates but can neither stall a match nor miss the end of the game.
 
 The only shared mutable structures are the match registry (a mutex-guarded
 table) and the atomic id generators.
+
+### State machines
+
+What can happen when is written down as types, and the code that decides is
+separate from the code that does I/O:
+
+| Module | States |
+| ------ | ------ |
+| `Lifecycle` | a match: `Lobby`, `Running`, `Over`. Pure and total: every event has a defined result in every state |
+| `Match` | runs a `Lifecycle`: the only place where a match meets clocks and players |
+| `Protocol` | a connection: `Joining`, then `Playing`. A GADT, so sending an update to someone who hasn't joined doesn't compile |
+| `Ws.Frames` | a websocket's input: between messages, in a message, finished |
+| `Rules` | settings that were validated; a game can't be created from anything else |
+
+`Game`, `Level` and `Visibility` hold the game itself, without I/O either.
 
 ### OxCaml
 
@@ -52,10 +66,17 @@ from upstream Notty (for instance, its `SIGWINCH` hook only accepts a
 `portable` callback, so the compiler checks that the handler is safe to run on
 any domain).
 
+The compiler also checks that:
+
+- only data that can't be raced on goes through a `Latest` mailbox (its type
+  parameter must have the kind `value mod contended portable`),
+- computing what a player sees allocates nothing (`[@zero_alloc]` on
+  `Visibility.scan`).
+
 Eio, httpun and gluten are the ordinary upstream releases, with no mode
-annotations. The compiler therefore can't check the ownership rules described
-above across domains: `Eio.Domain_manager.run` and `Eio.Stream` accept any
-value, and the actor design remains a convention.
+annotations: `Eio.Domain_manager.run` and `Eio.Stream` accept any value, so for
+those the ownership rules above remain a convention. httpun-ws is
+[vendored](vendor/httpun_ws/README.md), with fixes.
 
 ## Installation
 1. Install opam and create an OxCaml switch. OxCaml needs an x86_64 or arm64

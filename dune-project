@@ -29,9 +29,11 @@
   (eio
    (>= 1.0))
   eio_main
+  mtime
   httpun
   httpun-eio
-  httpun-ws
+  angstrom
+  base64
   gluten
   faraday
   bigstringaf

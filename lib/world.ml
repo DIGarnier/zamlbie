@@ -35,8 +35,8 @@ let notty_color_of_rgb ?alpha (rgb : Theme.rgb) =
 ;;
 
 type tile =
-  [ Game.WireFormat.character_type
-  | Game.WireFormat.environment_type
+  [ Game_t.character_type
+  | Game_t.environment_type
   | `Hidden of int
   | `Visible
   | `Fog

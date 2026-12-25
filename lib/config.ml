@@ -1,4 +1,4 @@
-type t = Game.WireFormat.config
+type t = Game_t.config
 
 let default_server_url = "http://127.0.0.1:7777"
 let default_server_port = 7777
@@ -28,7 +28,7 @@ let get_server_interface () : string =
   with Not_found -> default_server_interface
 ;;
 
-let default_game_config : Game.WireFormat.config =
+let default_game_config : Game_t.config =
   { human_view_radius = 10;
     zombie_view_radius = 8;
     width = 20;

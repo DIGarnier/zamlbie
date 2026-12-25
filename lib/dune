@@ -43,7 +43,6 @@
 (library
  (name zamlbie)
  (modules
-  effects
   server
   network
   notty_eio
@@ -61,7 +60,12 @@
   theme
   theme_j
   theme_t
-  uuid)
+  latest
+  level
+  lifecycle
+  protocol
+  rules
+  visibility)
  (libraries
   ws
   httpc
@@ -72,9 +76,10 @@
   eio
   eio.unix
   eio_main
+  mtime
   httpun
   httpun-eio
-  httpun-ws
+  httpun_ws
   gluten
   digestif
   bigstringaf
