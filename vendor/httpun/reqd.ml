@@ -178,9 +178,9 @@ let unsafe_respond_with_upgrade t headers upgrade_handler =
     if t.persistent then
       t.persistent <- Response.persistent_connection response;
     t.response_state <- Upgrade (response, upgrade_handler);
-    Writer.flush t.writer (fun _reason ->
-      (* TODO(anmonteiro): probably need to check `Closed here? *)
-      upgrade_handler ());
+    Writer.flush t.writer (function
+      | `Written -> upgrade_handler ()
+      | `Closed -> ());
     Body.Reader.close t.request_body;
     Writer.wakeup t.writer
   | Streaming _ | Upgrade _ ->
@@ -232,7 +232,13 @@ let report_error t error =
       Body.Writer.close response_body;
       Writer.close_and_drain t.writer;
       Reader.wakeup t.reader;
-    | (Fixed _ | Streaming _ | Upgrade _ | Waiting) , _ ->
+    | Upgrade _, _ ->
+      (* The response could not be sent: there will be no upgrade, and nothing
+         else to wake the reader up. *)
+      Writer.close_and_drain t.writer;
+      Reader.force_close t.reader;
+      Reader.wakeup t.reader
+    | (Fixed _ | Streaming _ | Waiting) , _ ->
       (* XXX(seliopou): Once additional logging support is added, log the error
        * in case it is not spurious. *)
       ()
@@ -255,6 +261,11 @@ let error_code t =
 
 let persistent_connection t =
   t.persistent
+
+let is_upgrading t =
+  match t.response_state with
+  | Upgrade _ -> true
+  | Waiting | Fixed _ | Streaming _ -> false
 
 let input_state t : Input_state.t =
   match t.response_state with

@@ -252,6 +252,9 @@ let rec _next_read_operation t =
   ) else (
     let reqd = current_reqd_exn t in
     match Reqd.input_state reqd with
+    (* What comes after the request is not HTTP. Reading resumes with the new
+       protocol, when the upgrade shuts this connection down. *)
+    | _ when Reqd.is_upgrading reqd && not (Reader.is_closed t.reader) -> `Yield
     | Wait ->
       begin match Reqd.output_state reqd with
       | Complete ->

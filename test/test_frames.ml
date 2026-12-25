@@ -146,7 +146,43 @@ let check_close_twice () =
   Connection.report_exn connection Exit
 ;;
 
+(* The server's side of an upgrade, for a client that sends frames right after its
+   request instead of waiting for the answer. *)
+let test_upgrade ~answer_sent =
+  let module Http = Httpun.Server_connection in
+  let upgraded = ref false in
+  let http =
+    Http.create (fun reqd ->
+      Httpun.Reqd.respond_with_upgrade reqd Httpun.Headers.empty (fun () ->
+        upgraded := true))
+  in
+  let feed text =
+    let len = String.length text in
+    ignore (Http.read http (Bigstringaf.of_string ~off:0 ~len text) ~off:0 ~len : int)
+  in
+  feed "GET /join/0 HTTP/1.1\r\nHost: h\r\nConnection: Upgrade\r\n\r\n\x81\x81early";
+  let woken = ref false in
+  (match Http.next_read_operation http with
+   | `Yield -> Http.yield_reader http (fun () -> woken := true)
+   | `Read | `Close -> failwith "frames would be read as HTTP");
+  (match Http.next_write_operation http with
+   | `Write iovecs ->
+     if answer_sent
+     then Http.report_write_result http (`Ok (Httpun.IOVec.lengthv iovecs))
+     else Http.report_exn http End_of_file
+   | `Yield | `Close _ -> failwith "no answer to the upgrade request");
+  if !upgraded <> answer_sent then failwith "upgraded without an answer, or not at all";
+  if not answer_sent
+  then (
+    if not !woken then failwith "the reader sleeps forever";
+    match Http.next_read_operation http with
+    | `Close -> ()
+    | `Read | `Yield -> failwith "the connection stays open")
+;;
+
 let () =
+  test_upgrade ~answer_sent:true;
+  test_upgrade ~answer_sent:false;
   Eio_main.run
   @@ fun _env ->
   expect "nothing" [] [];
