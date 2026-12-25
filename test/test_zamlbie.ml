@@ -1,11 +1,22 @@
-(* End-to-end smoke test: starts the real server in-process (on a fixed test
+(* End-to-end smoke test: starts the real server in-process (on a free
    port), then drives it through the real HTTP and websocket client stacks —
    create a game, list lobbies, join with two players, move around, and play
    until the game ends on the time limit. *)
 
 open Zamlbie
 
-let test_port = 7799
+(* Ask the OS for a free port: with a fixed one, a run can find the socket of
+   the previous run still being torn down by the kernel. *)
+let test_port =
+  let socket = Unix.socket PF_INET SOCK_STREAM 0 in
+  Fun.protect
+    ~finally:(fun () -> Unix.close socket)
+    (fun () ->
+      Unix.bind socket (ADDR_INET (Unix.inet_addr_loopback, 0));
+      match Unix.getsockname socket with
+      | ADDR_INET (_, port) -> port
+      | ADDR_UNIX _ -> assert false)
+;;
 
 let test_config : Game.WireFormat.config =
   { Config.default_game_config with
@@ -145,11 +156,23 @@ let run_test env =
 
 let () =
   (* The server blocks its domain, so run it in its own and don't join it:
-     the test exits the process when the checks are done. *)
+     the test exits the process when the checks are done.
+
+     OxCaml's multidomain alerts don't apply here: the environment is only
+     mutated before the second domain exists, and that domain is the only one
+     the test spawns itself. *)
   Unix.putenv "PORT" (string_of_int test_port);
   Unix.putenv "ZAMLBIE_SERVER_INTERFACE" "127.0.0.1";
-  let (_ : unit Domain.t) = Domain.spawn (fun () -> Server.run ()) in
+  let run_server () =
+    (* The domain is never joined, so an exception would otherwise be lost. *)
+    try Server.run () with
+    | exn ->
+      prerr_endline ("server crashed: " ^ Printexc.to_string exn);
+      exit 1
+  in
+  let (_ : unit Domain.t) = Domain.spawn run_server in
   Unix.sleepf 0.5;
   Eio_main.run run_test;
   exit 0
+[@@alert "-unsafe_multidomain-do_not_spawn_domains"]
 ;;

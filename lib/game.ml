@@ -212,7 +212,7 @@ let update_entity game entity =
 ;;
 
 let move ~walls ~game ~entity_id ~move =
-  let ( let* ) = Base.Option.( >>= ) in
+  let ( let* ) = Option.bind in
   let* entity = find_entity game entity_id in
   let dx, dy = get_move_delta move in
   let nx, ny =

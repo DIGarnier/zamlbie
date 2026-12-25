@@ -1,4 +1,5 @@
 open Base
+module Atomic = Stdlib.Atomic
 
 (* A match is an actor: a single orchestrator fiber (running on one of the
    match-runner domains) exclusively owns the mutable game state and the
