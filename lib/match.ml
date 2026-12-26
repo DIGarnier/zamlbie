@@ -23,7 +23,7 @@ include (struct
       { id : int;
         mutable points : int;
         mutable move : Game.move or_null;
-        mutable drops : bool;
+        mutable acts : bool;
         (* With the position of the player, in a view of the game. *)
         screens : (screen * Level.pos or_null) Latest.t;
         mutable send_now : (View.Builder.t -> bool) or_null;
@@ -38,7 +38,7 @@ include (struct
       { id;
         points = 0;
         move = Null;
-        drops = false;
+        acts = false;
         screens = Latest.create ();
         send_now = Null;
         last_seen_from = Null;
@@ -48,12 +48,12 @@ include (struct
 
     let id t = t.id
     let move t move = t.move <- This move
-    let drop_shelf t = t.drops <- true
+    let act t = t.acts <- true
 
     (* Keys pressed while waiting don't count. *)
     let forget_keys t =
       t.move <- Null;
-      t.drops <- false
+      t.acts <- false
     ;;
 
     let next_screen t =
@@ -93,10 +93,10 @@ include (struct
         Some move
     ;;
 
-    let take_drop t =
-      let drops = t.drops in
-      t.drops <- false;
-      drops
+    let take_act t =
+      let acts = t.acts in
+      t.acts <- false;
+      acts
     ;;
   end
 
@@ -360,7 +360,7 @@ include (struct
           (Lifecycle.tick
              running
              ~moves:(ask None Seat.take_move)
-             ~drops:(ask false Seat.take_drop)
+             ~acts:(ask false Seat.take_act)
              ~elapsed:(seconds_since start));
         (* After falling behind, don't catch up. A match that is always late must also
            sleep, or the others on its domain would never run. *)
@@ -428,7 +428,7 @@ sig
     val move : t -> Game.move -> unit
 
     (** At the next tick. *)
-    val drop_shelf : t -> unit
+    val act : t -> unit
 
     (** Waits for something new to show. A player too slow to see every view
         misses the older ones, but never the final screen. *)

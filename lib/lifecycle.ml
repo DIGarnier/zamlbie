@@ -132,8 +132,8 @@ include (struct
 
   let expire (t : lobby t) = if t.round > 0 || players t = [] then Abandon else Stay t
 
-  let tick ({ phase = Running { game; here }; _ } as t : running t) ~moves ~drops ~elapsed =
-    let game = Game.step game ~moves ~drops ~elapsed in
+  let tick ({ phase = Running { game; here }; _ } as t : running t) ~moves ~acts ~elapsed =
+    let game = Game.step game ~moves ~acts ~elapsed in
     if Game.is_over game
     then rest t game here
     else Stay { t with phase = Running { game; here } }
@@ -188,7 +188,7 @@ sig
   val tick
     :  running t
     -> moves:(int -> Game.move option)
-    -> drops:(int -> bool)
+    -> acts:(int -> bool)
     -> elapsed:float
     -> running next
 end)

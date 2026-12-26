@@ -136,7 +136,7 @@ watch, the generators to repair, how close danger is, which way to go, the secon
 daylight gets them out. As the client must never be told where things are, danger is only a
 number from 0 to 3, and a way to go is one of 8 directions, sometimes by a staircase.
 
-The client sends `u`, `d`, `l` or `r` to move, `b` to drop a shelf, `p` to play again and `q`
+The client sends `u`, `d`, `l` or `r` to move, `b` to drop a shelf or lunge, `p` to play again and `q`
 to quit.
 
 `test/test_fuzz.ml` checks that arbitrary bytes are either refused or are the only
@@ -199,7 +199,8 @@ dune exec client -- test
 
 ### Game Controls
 - Use arrow keys to move your character
-- Press SPACE to drop the shelf next to you, behind you if you are clever
+- Press SPACE to drop the shelf next to you, behind you if you are clever. As a zombie, to
+  lunge
 - Press ENTER after a game to play again
 - Press ESC or Ctrl-C to exit the game at any time
 
@@ -317,12 +318,16 @@ game must not let them.
 6. Humans can drop each **shelf** once, when they are on it or next to it. It blocks the way
    for zombies, but not for humans, who climb over. A zombie next to it breaks it in 4
    seconds, and several do it faster
-7. Zombies **hear** repairs within 7 cells on their floor, and everywhere when a generator
+7. Zombies can **lunge**: two cells at once, the way they are going, which also catches who
+   is on the first. They must rest for 5 seconds before they can again, and so must those
+   who have just been infected. It catches who runs straight ahead, not who steps aside, and
+   it stops at a barricade
+8. Zombies **hear** repairs within 7 cells on their floor, and everywhere when a generator
    starts to work. An arrow tells them which way
-8. Zombies see the **tracks** of humans, for 3 seconds: red feet on the floor, brighter as
+9. Zombies see the **tracks** of humans, for 3 seconds: red feet on the floor, brighter as
    they are fresh. Humans don't see them
-9. Humans feel their **heart** beat when a zombie is near on their floor, even behind a wall:
-   the edges of the screen turn red. It doesn't tell where the zombie is
+10. Humans feel their **heart** beat when a zombie is near on their floor, even behind a wall:
+    the edges of the screen turn red. It doesn't tell where the zombie is
 
 The last line of the screen tells humans which way the next generator or exit is, and
 zombies which way noise comes from. They have to find the exits themselves. The arrow is the
@@ -339,7 +344,7 @@ someone.
 
 How many generators there are and how long they take is in `Rules`. Simulated players chose
 the numbers, some with zombies that wait near the exits: when humans hesitate a quarter of
-the time they see a zombie, a little less than half of them escape, whether there are 2
+the time they see a zombie, a little more than a third of them escape, whether there are 2
 players or 20.
 
 ### Playing again

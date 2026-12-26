@@ -27,13 +27,13 @@ let view
   ?(stage = View.Playing)
   ?(needed = 1)
   ?(catches = 0)
-  ?(out_in = 0)
+  ?(countdown = 0)
   ?(under = View.Floor)
   cells
   =
   let builder = View.Builder.create ~max_cells:(1 + List.length cells) in
   View.Builder.start builder ~floor;
-  View.Builder.set_status builder stage ~needed ~danger ~seconds_left:9 ~catches ~out_in;
+  View.Builder.set_status builder stage ~needed ~danger ~seconds_left:9 ~catches ~countdown;
   View.Builder.add builder ~x:0 ~y:0 under;
   View.Builder.take_as_under builder;
   Option.iter (fun (dx, dy) -> View.Builder.set_moved builder ~dx ~dy) moved;
@@ -237,12 +237,20 @@ let test_moves () =
     "never cured"
     (origins ~moved:(0, 0) [ ((3, 1), Zombie) ] [ ((3, 2), Human) ])
     [ ((0, 0), (0, 0)); ((3, 2), (3, 2)) ];
+  same
+    "a lunge"
+    (origins ~moved:(0, 0) [ ((3, 1), Zombie) ] [ ((5, 1), Zombie) ])
+    [ ((0, 0), (0, 0)); ((5, 1), (3, 1)) ];
+  same
+    "not by humans"
+    (origins ~moved:(0, 0) [ ((3, 1), Human) ] [ ((5, 1), Zombie) ])
+    [ ((0, 0), (0, 0)); ((5, 1), (5, 1)) ];
   let nobody_moved = [ ((0, 0), (0, 0)); ((3, 1), (3, 1)) ] in
   let now = [ ((3, 1), View.Human) ] in
   same "too far" (origins ~moved:(0, 0) [ ((3, 3), Human) ] now) nobody_moved;
   same "stairs" (origins ~floor:1 ~moved:(1, 0) [ ((3, 1), Human) ] now) nobody_moved;
   same "missed too much" (origins ~moved:(8, 0) [ ((10, 1), Human) ] now) nobody_moved;
-  (* Everyone comes from a cell of their own, a step away at most. *)
+  (* Everyone comes from a cell of their own, a step away at most, or a lunge. *)
   for _ = 1 to 5_000 do
     let some_people () =
       List.init (int 12) (fun _ ->
@@ -250,11 +258,20 @@ let test_moves () =
       |> List.sort_uniq (fun (a, _) (b, _) -> compare a b)
     in
     let before = some_people () in
-    let traced = origins ~moved:(0, 0) before (some_people ()) in
+    let after = some_people () in
+    let traced = origins ~moved:(0, 0) before after in
     let moved = List.filter (fun (now, from) -> now <> from) traced in
     List.iter
       (fun ((x, y), (from_x, from_y)) ->
-        check "a step" (abs (x - from_x) + abs (y - from_y) = 1);
+        let is_zombie cell people = List.assoc_opt cell people = Some View.Zombie in
+        let steps = abs (x - from_x) + abs (y - from_y) in
+        check
+          "a step"
+          (steps = 1
+           || (steps = 2
+               && (x = from_x || y = from_y)
+               && is_zombie (from_x, from_y) before
+               && is_zombie (x, y) after));
         check "someone was there" (List.mem_assoc (from_x, from_y) before))
       moved;
     let froms = List.map snd moved in
@@ -287,6 +304,42 @@ let test_gliding () =
       check "nothing else" (Picture.pixel arrived ~x ~y = Picture.pixel still ~x ~y)
     done
   done
+;;
+
+(* The player stands still while light comes to a cell and leaves others. *)
+let test_fading () =
+  let wall = ((0, -2), View.Wall)
+  and behind = [ ((-1, -2), View.Wall); ((0, -3), Floor) ]
+  and gone = ((3, 0), View.Floor)
+  and found = ((-3, 0), View.Floor) in
+  let me = ((0, 0), View.Human) in
+  let before = scene (me :: wall :: gone :: behind) in
+  let after = Scene.of_view ~before (view ~moved:(0, 0) [ me; wall; found ]) in
+  let pixels ~progress scene (cell_x, cell_y) =
+    let picture = Picture.draw ~progress scene ~width ~height in
+    let left = ((width - 6) / 2) + (6 * cell_x)
+    and top = (height / 2) + (4 * cell_y) in
+    List.init 24 (fun i ->
+      Picture.pixel picture ~x:(left + (i mod 6)) ~y:(top + (i / 6)))
+  in
+  let at progress (cell, _) = pixels ~progress after cell in
+  let steps cell = List.map (fun progress -> at progress cell) [ 0.; 0.5; 1. ] in
+  let light pixels =
+    List.fold_left (fun sum { Theme.r; g; b } -> sum + r + g + b) 0 pixels
+  in
+  let was (cell, _) = pixels ~progress:1. before cell in
+  let nowhere = ((5, 3), View.Floor) in
+  (match List.map light (steps found) with
+   | [ first; half; last ] -> check "comes slowly" (first < half && half < last)
+   | _ -> assert false);
+  check "from the dark" (at 0. found = at 0. nowhere);
+  (match List.map light (steps gone) with
+   | [ first; half; last ] -> check "goes slowly" (first > half && half > last)
+   | _ -> assert false);
+  check "from what it was" (at 0. gone = was gone);
+  check "to a memory" (at 1. gone <> at 1. nowhere);
+  (* A wall has the same shape when what is around it is no longer seen. *)
+  check "walls don't change" (List.for_all (( = ) (was wall)) (steps wall))
 ;;
 
 (* A walk through real games: what the scene remembers must be what was last seen in each
@@ -367,7 +420,7 @@ let test_memory () =
             then Some (if dx > 0 then `Right else `Left)
             else Some (if dy > 0 then `Down else `Up)
         in
-        game := Game.step !game ~moves ~drops:(fun _ -> int 5 = 0) ~elapsed:0.;
+        game := Game.step !game ~moves ~acts:(fun _ -> int 5 = 0) ~elapsed:0.;
         walk (count - 1)
     in
     walk 100
@@ -428,20 +481,20 @@ let test_news () =
   check "repairing" (advice Human (at_side (generator 2)) = Some "Repairing");
   check "repaired" (advice Human (at_side (generator View.lamps)) = None);
   check "not on the corner" (advice Human [ ((1, 1), generator 2) ] = None);
-  check "zombies don't repair" (advice Zombie (at_side (generator 2)) = None);
+  check "zombies don't repair" (has "lunges" (advice Zombie (at_side (generator 2))));
   check "shelf" (has "SPACE" (advice Human (at_side Shelf)));
   check "on it" (has "SPACE" (advice ~under:Shelf Human []));
-  check "not for zombies" (advice ~under:Shelf Zombie [] = None);
+  check "not for zombies" (has "lunges" (advice ~under:Shelf Zombie []));
   let barricade = at_side (Barricade { planks = 1 }) in
   check "breaking" (has "Breaking" (advice Zombie barricade) && advice Human barricade = None);
   check "light" (has "Safe" (advice ~under:Daylight Human []));
   (* The line and what matters in it fit in 80 columns. *)
-  let line ?under ?(needed = 4) ?(out_in = 0) ~hint role around =
+  let line ?under ?(needed = 4) ?(countdown = 0) ~hint role around =
     let builder = View.Builder.create ~max_cells:10 in
     View.Builder.start builder ~floor:0;
     View.Builder.add builder ~x:0 ~y:0 (Option.value under ~default:View.Floor);
     View.Builder.take_as_under builder;
-    View.Builder.set_status builder Playing ~needed ~danger:0 ~seconds_left:754 ~catches:0 ~out_in;
+    View.Builder.set_status builder Playing ~needed ~danger:0 ~seconds_left:754 ~catches:0 ~countdown;
     (let way, dx, dy = hint in
      View.Builder.set_hint builder way ~dx ~dy);
     List.iter (fun ((x, y), tile) -> View.Builder.add builder ~x ~y tile) (cells ~around role);
@@ -459,9 +512,13 @@ let test_news () =
     "12:34 ZOMBIE, floor 1 | 1 generator left | Noise: ← stairs up | Breaking it"
     (line ~needed:1 ~hint:(By_stairs_up, -1, 0) Zombie barricade);
   is
+    "longest"
+    "12:34 ZOMBIE, floor 1 | Exits open | Noise: ↘ stairs down | Lunge in 5 s"
+    (line ~needed:0 ~countdown:5 ~hint:(By_stairs_down, 1, 1) Zombie []);
+  is
     "way out"
     "12:34 HUMAN, floor 1 | Get out: ↓ | Safe here, out in 4 s"
-    (line ~needed:0 ~out_in:4 ~under:Daylight ~hint:(Straight, 0, 1) Human [])
+    (line ~needed:0 ~countdown:4 ~under:Daylight ~hint:(Straight, 0, 1) Human [])
 ;;
 
 let () =
@@ -469,6 +526,7 @@ let () =
   test_news ();
   test_moves ();
   test_gliding ();
+  test_fading ();
   test_nothing_is_hidden ();
   test_lamps ();
   test_heartbeat ();

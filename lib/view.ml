@@ -54,9 +54,9 @@ type status =
     seconds_left : int;  (** Before the time is up. *)
     under : tile;  (** What the player stands on, where the view shows the player. *)
     catches : int;  (** How many humans they have infected in this game. *)
-    out_in : int
-    (** For a human in the daylight, how many seconds before they count as out. 0 for the
-        others. *)
+    countdown : int
+    (** For a human in the daylight, how many seconds before they count as out. For a zombie,
+        how many before they can lunge again. 0 for the others. *)
   }
 
 let max_danger = 3
@@ -79,7 +79,7 @@ let max_offset = 10
 include (struct
   (* The floor, the motion as two signed 16 bit numbers, and the status: a byte for each of
      the stage, what is needed, the danger and the hint, then the time as 16 bits, and a byte
-     for each of what is under the player, their catches and when they will be out. Then 3
+     for each of what is under the player, their catches and their countdown. Then 3
      bytes per visible cell: its position relative to the player, as two signed bytes, and
      its tile. *)
   type t = string
@@ -91,7 +91,7 @@ include (struct
   let at_seconds = 9
   let at_under = 11
   let at_catches = 12
-  let at_out_in = 13
+  let at_countdown = 13
   let header = 14
   let cell_size = 3
   let first_lamp = 10
@@ -214,7 +214,7 @@ include (struct
       seconds_left = String.get_uint16_be t at_seconds;
       under = Option.get (tile_of_int (byte at_under));
       catches = byte at_catches;
-      out_in = byte at_out_in
+      countdown = byte at_countdown
     }
   ;;
 
@@ -252,8 +252,8 @@ include (struct
       Bytes.set t.bytes (headroom + at) (Char.unsafe_chr value)
     ;;
 
-    let[@zero_alloc] set_status t stage ~needed ~danger ~seconds_left ~catches ~out_in =
-      set_byte t at_out_in (Int.min 255 out_in) ~max:255;
+    let[@zero_alloc] set_status t stage ~needed ~danger ~seconds_left ~catches ~countdown =
+      set_byte t at_countdown (Int.min 255 countdown) ~max:255;
       set_byte t at_catches (Int.min 255 catches) ~max:255;
       set_byte t at_stage (int_of_stage stage) ~max:255;
       set_byte t at_needed needed ~max:255;
@@ -351,7 +351,7 @@ sig
       -> danger:int
       -> seconds_left:int
       -> catches:int
-      -> out_in:int
+      -> countdown:int
       -> unit
     [@@zero_alloc]
 

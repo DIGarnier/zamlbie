@@ -51,6 +51,12 @@ type climb =
     climbed_at : int
   }
 
+(** A zombie who can't lunge before a tick. *)
+type rest =
+  { lunger : int;
+    ready_at : int
+  }
+
 type shelf_state =
   | Standing
   | Fallen of { work : int }  (** What it still takes zombies to break it. *)
@@ -119,6 +125,8 @@ include (struct
       tracks : track list;
       in_light : (int * int) list;
       stairs_taken : climb list;
+      lunges : rest list;
+      facing : (int * move) list;
       ticks : int;
       max_age_of_tracks : int;
       max_ticks_in_light : int;
@@ -155,6 +163,8 @@ include (struct
       tracks = [];
       in_light = [];
       stairs_taken = [];
+      lunges = [];
+      facing = [];
       ticks = 0;
       max_age_of_tracks = Rules.max_age_of_tracks rules;
       max_ticks_in_light = Rules.max_ticks_in_light rules;
@@ -231,14 +241,14 @@ include (struct
   ;;
 
   (* A shelf falls if a human on it or next to it wants it, unless a zombie is there. *)
-  let drop_shelves t ~drops =
+  let drop_shelves t ~acts =
     let is_dropped shelf =
       let place = shelf.shelf_place in
       List.exists
         (fun player ->
           player.role = Human
           && (player.pos = place || is_next_to player.pos place)
-          && drops player.id)
+          && acts player.id)
         t.players
       && not (List.exists (fun p -> p.role = Zombie && p.pos = place) t.players)
     in
@@ -283,35 +293,70 @@ include (struct
         && ((not (in_daylight t pos)) || from_light t pos > from_light t player.pos))
   ;;
 
-  let step ?(drops = fun _ -> false) t ~moves ~elapsed =
-    let t = drop_shelves t ~drops in
+  let is_resting t id = List.exists (fun rest -> rest.lunger = id) t.lunges
+
+  (* What a player does in a tick. *)
+  type step =
+    { who : player;
+      (* Where they go, and where the stairs take them from there. *)
+      target : Level.pos;
+      arrival : Level.pos;
+      (* The cell in the middle of a lunge. *)
+      through : Level.pos option
+    }
+
+  let step ?(acts = fun _ -> false) t ~moves ~elapsed =
+    let t = drop_shelves t ~acts in
     let exits_are_open = t.still_needed = 0 in
-    (* Where each player comes from, goes to, and is taken by the stairs. *)
-    let steps =
-      List.map
-        (fun player ->
-          let target =
-            match moves player.id with
-            | None -> player.pos
-            | Some direction ->
-              move t.level ~exits_are_open ~climbs:t.stairs_taken player direction
-          in
-          let pos = Level.follow_stairs t.level target in
-          if can_stand t player pos
-          then (player, target, pos)
-          else (player, player.pos, player.pos))
-        t.players
+    let go_to player target =
+      let arrival = Level.follow_stairs t.level target in
+      if can_stand t player arrival
+      then { who = player; target; arrival; through = None }
+      else { who = player; target = player.pos; arrival = player.pos; through = None }
     in
+    let walk player direction =
+      go_to player (move t.level ~exits_are_open ~climbs:t.stairs_taken player direction)
+    in
+    let directions = List.map (fun player -> (player, moves player.id)) t.players in
+    let plan (player, direction) =
+      let lunges =
+        player.role = Zombie && acts player.id && not (is_resting t player.id)
+      in
+      let direction =
+        match direction with
+        | None when lunges -> List.assoc_opt player.id t.facing
+        | Some _ | None -> direction
+      in
+      match direction with
+      | None -> go_to player player.pos
+      | Some direction ->
+        let first = walk player direction in
+        (* Nobody lunges beyond a staircase. *)
+        if lunges && first.arrival <> player.pos && first.arrival = first.target
+        then (
+          let second = walk { player with pos = first.arrival } direction in
+          if second.arrival = first.arrival
+          then first
+          else { second with who = player; through = Some first.arrival })
+        else first
+    in
+    let steps = List.map plan directions in
+    (* Where a zombie goes at first, to swap cells with someone. *)
+    let first { target; through; _ } = Option.value through ~default:target in
     let infected, crossed =
       List.fold_left
-        (fun (infected, crossed) (player, target, pos) ->
-          match player.role with
-          | Zombie -> (Pos_set.add pos infected, Way_set.add (target, player.pos) crossed)
+        (fun (infected, crossed) ({ who; arrival; through; _ } as step) ->
+          match who.role with
+          | Zombie ->
+            let infected = Pos_set.add arrival infected in
+            ( Option.fold through ~none:infected ~some:(fun through ->
+                Pos_set.add through infected),
+              Way_set.add (first step, who.pos) crossed )
           | Human -> (infected, crossed))
         (Pos_set.empty, Way_set.empty)
         steps
     in
-    let finish (player, target, pos) =
+    let finish { who = player; target; arrival = pos; _ } =
       match player.role with
       | Human
         when (not (in_daylight t pos))
@@ -322,17 +367,20 @@ include (struct
     let moved = List.map finish steps in
     let catchers =
       List.map2
-        (fun ((before, target, pos) as step) after ->
-          let touches (zombie, zombie_target, zombie_pos) =
-            zombie.role = Zombie
-            && (zombie_pos = pos || (zombie_target = before.pos && zombie.pos = target))
+        (fun step after ->
+          let touches zombie =
+            zombie.who.role = Zombie
+            && (zombie.arrival = step.arrival
+                || zombie.through = Some step.arrival
+                || (first zombie = step.who.pos && zombie.who.pos = step.target))
           in
-          if before.role = after.role
+          if step.who.role = after.role
           then []
-          else List.filter_map
-                 (fun ((zombie, _, _) as other) ->
-                   if other != step && touches other then Some zombie.id else None)
-                 steps)
+          else
+            List.filter_map
+              (fun other ->
+                if other != step && touches other then Some other.who.id else None)
+              steps)
         steps
         moved
     in
@@ -357,21 +405,42 @@ include (struct
     let escaped, players = List.partition is_out moved in
     let left_behind =
       List.filter_map
-        (fun (player, _, pos) ->
-          if player.role = Human && pos <> player.pos
-          then Some { from = player.pos; left_at = t.ticks }
+        (fun { who; arrival; _ } ->
+          if who.role = Human && arrival <> who.pos
+          then Some { from = who.pos; left_at = t.ticks }
           else None)
         steps
     in
     let stairs_taken =
       let rest = Rules.rest_after_stairs t.rules in
-      let climb (player, (target : Level.pos), pos) =
-        if pos = target
+      let climb { who; target; arrival; _ } =
+        if arrival = target
         then None
-        else Some { climber = player.id; from_floor = target.z; climbed_at = t.ticks }
+        else Some { climber = who.id; from_floor = target.z; climbed_at = t.ticks }
       in
       List.filter_map climb steps
       @ List.filter (fun { climbed_at; _ } -> climbed_at + rest > t.ticks) t.stairs_taken
+    in
+    let lunges =
+      let ready_at = t.ticks + Rules.rest_after_lunge t.rules in
+      let rests step after =
+        if Option.is_some step.through || step.who.role <> after.role
+        then Some { lunger = after.id; ready_at }
+        else None
+      in
+      List.filter_map Fun.id (List.map2 rests steps moved)
+      @ List.filter (fun { ready_at; _ } -> ready_at > t.ticks + 1) t.lunges
+    in
+    let facing =
+      List.filter_map
+        (fun (player, direction) ->
+          let direction =
+            match direction with
+            | None -> List.assoc_opt player.id t.facing
+            | Some _ -> direction
+          in
+          Option.map (fun direction -> (player.id, direction)) direction)
+        (List.filter (fun (player, _) -> player.role = Zombie) directions)
     in
     let oldest = t.ticks - t.max_age_of_tracks in
     let is_recent i track = i < max_tracks && track.left_at > oldest in
@@ -382,6 +451,8 @@ include (struct
         catchers = List.concat (t.catchers :: catchers);
         in_light;
         stairs_taken;
+        lunges;
+        facing;
         tracks = List.filteri is_recent (left_behind @ t.tracks);
         ticks = t.ticks + 1;
         elapsed
@@ -418,6 +489,8 @@ sig
           (** For how many ticks some humans have been in the light. *)
       stairs_taken : climb list;
           (** Only the last ones, which can't be taken back yet. *)
+      lunges : rest list;  (** Only of those who can't lunge yet. *)
+      facing : (int * move) list;  (** Where zombies last went, or tried to. *)
       ticks : int;  (** Since the start. *)
       max_age_of_tracks : int;  (** In ticks. *)
       max_ticks_in_light : int;
@@ -440,11 +513,13 @@ sig
       Once the exits are open, there is daylight near them: humans in it are safe, and zombies
       can't go there.
 
-      Before all that, the shelves fall that humans next to them want to [drop]. In the end,
+      Shelves fall next to humans who want to [act], before all that. A
+      zombie who does lunges: they go two cells in the direction they move or last moved, and
+      infect who is on the way as well. They need some rest before they can again. In the end,
       zombies weaken the barricades next to them. Humans who stay in the light count as out
       after a while. *)
   val step
-    :  ?drops:(int -> bool)
+    :  ?acts:(int -> bool)
     -> t
     -> moves:(int -> move option)
     -> elapsed:float
@@ -811,13 +886,23 @@ open struct
     | _ :: others -> ticks_in_light id others
   ;;
 
-  (* How many seconds before they count as out, rounded up. *)
-  let[@zero_alloc] out_in t viewer =
-    if viewer.role = Human && in_daylight t viewer.pos
-    then (
-      let ticks = t.max_ticks_in_light - ticks_in_light viewer.id t.in_light in
-      Float.to_int (Float.ceil (float ticks *. (Rules.config t.rules).tick_delta)))
-    else 0
+  let[@zero_alloc] rec ticks_of_rest t id = function
+    | [] -> 0
+    | { lunger; ready_at } :: _ when Int.equal lunger id -> ready_at - t.ticks
+    | _ :: others -> ticks_of_rest t id others
+  ;;
+
+  (* How many seconds before they count as out or can lunge again, rounded up. *)
+  let[@zero_alloc] countdown t viewer =
+    let ticks =
+      match viewer.role with
+      | Zombie -> ticks_of_rest t viewer.id t.lunges
+      | Human ->
+        if in_daylight t viewer.pos
+        then t.max_ticks_in_light - ticks_in_light viewer.id t.in_light
+        else 0
+    in
+    Float.to_int (Float.ceil (float ticks *. (Rules.config t.rules).tick_delta))
   ;;
 
   let[@zero_alloc] draw_status builder t viewer (stage : View.stage) =
@@ -830,8 +915,8 @@ open struct
     let time_limit = (Rules.config t.rules).time_limit in
     let seconds_left = time_limit - Float.to_int t.elapsed in
     let catches = count_catches viewer.id 0 t.catchers in
-    let out_in = out_in t viewer in
-    View.Builder.set_status builder stage ~needed ~danger ~seconds_left ~catches ~out_in;
+    let countdown = countdown t viewer in
+    View.Builder.set_status builder stage ~needed ~danger ~seconds_left ~catches ~countdown;
     if needed = 0 && viewer.role = Human
     then point_to builder t viewer t.to_exits
     else (

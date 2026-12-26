@@ -115,9 +115,9 @@ let random_view () =
   and danger = int 4
   and seconds_left = int 65_536
   and catches = int 256
-  and out_in = int 256
+  and countdown = int 256
   and under = tiles.(int 14) in
-  View.Builder.set_status builder stage ~needed ~danger ~seconds_left ~catches ~out_in;
+  View.Builder.set_status builder stage ~needed ~danger ~seconds_left ~catches ~countdown;
   View.Builder.add builder ~x:0 ~y:0 under;
   View.Builder.take_as_under builder;
   let hint =
@@ -133,7 +133,7 @@ let random_view () =
   let read = ref [] in
   View.iter view ~f:(fun ~x ~y tile -> read := (x, y, tile) :: !read);
   if List.rev !read <> cells || View.floor view <> floor || View.motion view <> motion
-     || View.status view <> { stage; needed; danger; hint; seconds_left; under; catches; out_in }
+     || View.status view <> { stage; needed; danger; hint; seconds_left; under; catches; countdown }
   then failwith "view changed";
   view
 ;;

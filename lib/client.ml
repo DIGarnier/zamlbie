@@ -315,7 +315,7 @@ open struct
   let rec next_key events =
     match Eio.Stream.take events with
     | `Key (`Arrow move, _) -> Command (Move move)
-    | `Key (`ASCII ' ', _) -> Command Drop
+    | `Key (`ASCII ' ', _) -> Command Act
     | `Key (`Enter, _) -> Command Play_again
     | `Key (`Escape, []) | `Key (`ASCII 'C', [ `Ctrl ]) -> Command Quit
     | `Resize -> Resize
@@ -407,7 +407,7 @@ let offline_game ~env config =
     with_terminal ~env (fun terminal events ->
       let screen = Screen.create ~env ~status:"Practice, ESC to quit" terminal in
       let next_move = ref None
-      and drops = ref false
+      and acts = ref false
       and again = Latest.create () in
       let rec handle_keys () =
         match next_key events with
@@ -415,8 +415,8 @@ let offline_game ~env config =
         | Command (Move move) ->
           next_move := Some move;
           handle_keys ()
-        | Command Drop ->
-          drops := true;
+        | Command Act ->
+          acts := true;
           handle_keys ()
         | Command Play_again ->
           Latest.put again ();
@@ -438,14 +438,14 @@ let offline_game ~env config =
           in
           Eio.Time.Mono.sleep clock config.tick_delta;
           let move = !next_move
-          and dropped = !drops in
+          and acted = !acts in
           next_move := None;
-          drops := false;
+          acts := false;
           let elapsed = float (ticks + 1) *. config.tick_delta in
           play
             ?last_seen_from:position
             ~ticks:(ticks + 1)
-            (Game.step game ~moves:(fun _ -> move) ~drops:(fun _ -> dropped) ~elapsed))
+            (Game.step game ~moves:(fun _ -> move) ~acts:(fun _ -> acted) ~elapsed))
       in
       let rec practise ~round ~points =
         let result = play ~ticks:0 (Game.start ~rng rules [ id ]) in

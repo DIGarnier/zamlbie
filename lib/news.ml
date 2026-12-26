@@ -66,14 +66,18 @@ let advice scene =
     | Barricade _ -> true
     | _ -> false
   in
-  let { View.stage; under; out_in; _ } = Scene.status scene in
+  let { View.stage; under; countdown; _ } = Scene.status scene in
   match (stage, (Scene.player scene).role) with
   | (Waiting | Watching), _ -> None
   | Playing, Zombie ->
-    if is_near is_barricade sides then Some "Breaking it" else None
+    if is_near is_barricade sides
+    then Some "Breaking it"
+    else if countdown > 0
+    then Some (Printf.sprintf "Lunge in %d s" countdown)
+    else Some "SPACE lunges"
   | Playing, Human ->
     if under = Daylight
-    then Some (Printf.sprintf "Safe here, out in %d s" out_in)
+    then Some (Printf.sprintf "Safe here, out in %d s" countdown)
     else if is_near (( = ) Scene.Shelf) ((0, 0) :: sides)
     then Some "SPACE drops shelf"
     else if is_near is_broken sides
@@ -106,7 +110,7 @@ let status_line scene =
       [ who "HUMAN"; towards (if needed = 0 then "Get out" else "Repair " ^ count needed) ]
     | Playing, Zombie ->
       [ who "ZOMBIE";
-        (if needed = 0 then "The exits are open!" else count needed ^ " left")
+        (if needed = 0 then "Exits open" else count needed ^ " left")
       ]
       @ Option.fold where ~none:[] ~some:(fun where -> [ "Noise: " ^ where ])
   in

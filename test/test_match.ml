@@ -107,7 +107,7 @@ let take_part ~stays ~rest game_match seat =
        | _ -> failwith "stages out of order");
       if stage view = Playing && role view = Human && not stays
       then (
-        if Random.int 10 = 0 then Match.Seat.drop_shelf seat;
+        if Random.int 10 = 0 then Match.Seat.act seat;
         Option.iter (Match.Seat.move seat) (choose_move view))
       else if stage view = Playing && role view = Human
       then (

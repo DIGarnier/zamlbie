@@ -288,6 +288,23 @@ let test_sight level ~(from : Level.pos) ~radius seen =
     [ (0, 1); (0, -1); (1, 0); (-1, 0) ]
 ;;
 
+let test_windows () =
+  let see tile =
+    let level =
+      Level.init ~width:12 ~height:8 ~floors:1 (fun { x; y; _ } ->
+        if y > 0 then Wall else if x = 2 then tile else Empty)
+    in
+    let viewer = { Game.id = 1; role = Human; pos = { x = 0; y = 0; z = 0 } } in
+    let rules = rules { default with width = 12; height = 8; human_view_radius = 10 } in
+    let view = Game.view (Game.make_unsafe rules level [ viewer ]) (Game.canvas ()) 1 in
+    let furthest = ref 0 in
+    View.iter (Option.get view) ~f:(fun ~x ~y:_ tile ->
+      if tile = Floor then furthest := max !furthest x);
+    !furthest
+  in
+  check "through nothing, a window and a wall" (List.map see [ Empty; Glass; Wall ] = [ 5; 4; 1 ])
+;;
+
 let test_views () =
   for _ = 1 to 500 do
     let config = random_config () in
@@ -781,9 +798,9 @@ let test_escape () =
   check "daylight" (tile game 6 ~x:1 ~y:1 = Some Daylight);
   check "not far" (tile game 6 ~x:2 ~y:1 = Some Floor && tile game 6 ~x:0 ~y:3 = Some Floor);
   check "no fear in it" ((status game 6).danger = 0);
-  let out_in game = (status game 6).out_in in
-  check "how long it takes" (out_in game = 5 && out_in (wait 1 game) = 4);
-  check "only humans get out" ((status game 4).out_in = 0);
+  let countdown game = (status game 6).countdown in
+  check "how long it takes" (countdown game = 5 && countdown (wait 1 game) = 4);
+  check "only humans get out" ((status game 4).countdown = 0);
   check "not for zombies" ((step game [ (4, `Left) ]).players = game.players);
   check "upstairs, by no staircase" ((status game 7).hint = None);
   let game = step game [ (6, `Up) ] in
@@ -793,9 +810,9 @@ let test_escape () =
   (* 5 seconds in the light are enough, in all. *)
   let come_in = step (all_repair ~players:[ a; b; c; d; zombie; near_exit ]) [] in
   let twice = step (wait 2 come_in) [ (6, `Down) ] in
-  check "back in the dark" ((status twice 6).under = Floor && (status twice 6).out_in = 0);
+  check "back in the dark" ((status twice 6).under = Floor && (status twice 6).countdown = 0);
   let again = step (wait 9 twice) [ (6, `Up) ] in
-  check "not yet" ((status again 6).under = Daylight && (status again 6).out_in = 1);
+  check "not yet" ((status again 6).under = Daylight && (status again 6).countdown = 1);
   let out = step again [] in
   check "out of the light" (find out 6 = None && out.escaped = [ 6 ]);
   (* In daylight, which goes from 0,2 to 2,0. *)
@@ -916,11 +933,11 @@ let test_barricades () =
   in
   let make ?(tick_delta = 1.) = Game.make_unsafe (rules tick_delta) level in
   let canvas = Game.canvas () in
-  let step ?(drops = []) game moves =
+  let step ?(acts = []) game moves =
     Game.step
       game
       ~moves:(fun id -> List.assoc_opt id moves)
-      ~drops:(fun id -> List.mem id drops)
+      ~acts:(fun id -> List.mem id acts)
       ~elapsed:1.
   in
   let x game id = (Option.get (find game id)).pos.x in
@@ -939,17 +956,17 @@ let test_barricades () =
   let past = step (make [ human 7 0; zombie 3 0 ]) [ (2, `Right) ] in
   check "anyone walks past it" (x past 2 = 4 && x (step past [ (2, `Right) ]) 2 = 5);
   (* It falls before anyone moves. *)
-  let dropped = step chase ~drops:[ 1 ] [ (1, `Right); (2, `Right) ] in
+  let dropped = step chase ~acts:[ 1 ] [ (1, `Right); (2, `Right) ] in
   check "falls" (x dropped 1 = 5 && x dropped 2 = 3 && shelf dropped = planks 3);
   let once = step dropped [ (2, `Right) ] in
   check "in the way" (x once 2 = 3 && shelf once = planks 2);
   let nearly = step once [ (2, `Right) ] in
   check "nearly" (shelf nearly = planks 1);
-  let twice = step nearly ~drops:[ 1 ] [ (2, `Right) ] in
+  let twice = step nearly ~acts:[ 1 ] [ (2, `Right) ] in
   check "broken" (x twice 2 = 3 && shelf twice = Floor);
   let through = step twice [ (2, `Right) ] in
   check "not in the way any more" (x through 2 = 4);
-  let late = step twice ~drops:[ 1 ] [] in
+  let late = step twice ~acts:[ 1 ] [] in
   check "falls only once" (shelf late = Floor);
   let climbs = step dropped [ (1, `Left) ] in
   check "humans climb it, and are safe there" (x climbs 1 = 4 && role climbs 1 = Human);
@@ -958,22 +975,95 @@ let test_barricades () =
   let jumps = step on_top [ (2, `Right) ] in
   check "until it is broken" (role jumps 1 = Zombie);
   check "one catch" ((Game.result jumps 2).catches = 1);
-  let far = step (make [ human 6 0; zombie 2 0 ]) ~drops:[ 1; 2 ] [] in
+  let far = step (make [ human 6 0; zombie 2 0 ]) ~acts:[ 1; 2 ] [] in
   check "only from near" (shelf far = Shelf);
-  let near = step (make [ human 5 0; zombie 3 0 ]) ~drops:[ 2 ] [] in
+  let near = step (make [ human 5 0; zombie 3 0 ]) ~acts:[ 2 ] [] in
   check "only by humans" (shelf near = Shelf);
-  let on_it = step (make [ human 5 0; zombie 4 0 ]) ~drops:[ 1 ] [ (1, `Right) ] in
+  let on_it = step (make [ human 5 0; zombie 4 0 ]) ~acts:[ 1 ] [ (1, `Right) ] in
   check "not on a zombie" (role on_it 1 = Human && Iarray.for_all (fun (s : Game.shelf) -> s.state = Standing) on_it.shelves);
-  let alone = step (make [ human 5 0; zombie 0 0 ]) ~drops:[ 1 ] [] in
+  let alone = step (make [ human 5 0; zombie 0 0 ]) ~acts:[ 1 ] [] in
   let waited = step (step alone []) [] in
   check "it holds when nobody breaks it" (shelf waited = planks 3);
-  let fast = step (make ~tick_delta:0.5 [ human 5 0; zombie 3 0 ]) ~drops:[ 1 ] [] in
+  let fast = step (make ~tick_delta:0.5 [ human 5 0; zombie 3 0 ]) ~acts:[ 1 ] [] in
   let rec see n game = if n = 0 then [] else shelf game :: see (n - 1) (step game []) in
   check "four seconds"
     (see 8 fast
      = [ planks 3; planks 3; planks 2; planks 2; planks 2; planks 1; planks 1; Floor ]);
   let crowd = make [ human 5 0; zombie 3 0; { (zombie 3 0) with id = 3 }; { (zombie 3 0) with id = 4 } ] in
-  check "faster together" (shelf (step (step crowd ~drops:[ 1 ] []) []) = Floor)
+  check "faster together" (shelf (step (step crowd ~acts:[ 1 ] []) []) = Floor)
+;;
+
+let test_lunges () =
+  let rules = rules { default with width = 14; height = 8; number_of_floor = 2; tick_delta = 1. } in
+  (* A corridor with a place to step aside, a shelf, and a staircase near the end. *)
+  let level =
+    Level.init ~width:14 ~height:8 ~floors:2 (fun { x; y; z } ->
+      match (x, y, z) with
+      | 9, 0, 0 -> Shelf
+      | 12, 0, 0 -> Stairs_up
+      | 13, 0, 0 -> Wall
+      | _, 0, _ | 3, 1, 0 -> Empty
+      | _ -> Wall)
+  in
+  let make = Game.make_unsafe rules level in
+  let canvas = Game.canvas () in
+  let step ?(acts = [ 2 ]) game moves =
+    Game.step
+      game
+      ~moves:(fun id -> List.assoc_opt id moves)
+      ~acts:(fun id -> List.mem id acts)
+      ~elapsed:1.
+  in
+  let at game id =
+    let { Level.x; y; z } = (Option.get (find game id)).pos in
+    (x, y, z)
+  in
+  let zombie = player 2 Zombie
+  and human = player 1 Human in
+  let countdown game = (View.status (Option.get (Game.view game canvas 2))).countdown in
+  let run = [ (1, `Right); (2, `Right) ] in
+  let is_caught game = role game 1 = Zombie in
+  let alone = make [ human 11 0; zombie 0 0 ] in
+  check "ready" (countdown alone = 0);
+  let once = step alone [ (2, `Right) ] in
+  check "two cells" (at once 2 = (2, 0, 0) && countdown once = 4);
+  let rec go_on n game = if n = 0 then game else go_on (n - 1) (step game [ (2, `Right) ]) in
+  check "then one" (at (go_on 4 once) 2 = (6, 0, 0) && countdown (go_on 4 once) = 0);
+  check "until they are rested" (at (go_on 5 once) 2 = (8, 0, 0));
+  check "without asking, a step" (at (step ~acts:[] alone [ (2, `Right) ]) 2 = (1, 0, 0));
+  check "nowhere to go yet" (at (step alone []) 2 = (0, 0, 0) && countdown (step alone []) = 0);
+  let faces = step ~acts:[] alone [ (2, `Right) ] in
+  check "straight on" (at (step faces []) 2 = (3, 0, 0));
+  check "humans don't" (at (step ~acts:[ 1 ] (make [ human 3 0; zombie 0 0 ]) run) 1 = (4, 0, 0));
+  (* Who is caught, one cell ahead or two. *)
+  let near = make [ human 3 0; zombie 2 0 ] in
+  check "who runs is caught" (is_caught (step near run));
+  check "not without it" (not (is_caught (step ~acts:[] near run)));
+  let still = step near [ (2, `Right) ] in
+  check "on the way" (is_caught still && at still 2 = (4, 0, 0));
+  check "one catch" ((Game.result still 2).catches = 1);
+  let aside = step near [ (1, `Down); (2, `Right) ] in
+  check "who steps aside is not" ((not (is_caught aside)) && at aside 1 = (3, 1, 0));
+  check "nor who jumps past" (is_caught (step near [ (1, `Left); (2, `Right) ]));
+  let further = make [ human 4 0; zombie 2 0 ] in
+  check "further" (not (is_caught (step further run)));
+  check "who comes closer" (is_caught (step further [ (1, `Left); (2, `Right) ]));
+  check "at the end" (is_caught (step further [ (2, `Right) ]));
+  let caught_twice = step near run in
+  check "newcomers rest too"
+    ((View.status (Option.get (Game.view caught_twice canvas 1))).countdown = 4);
+  (* What stops them, without a need to rest if it was no more than a step. *)
+  let wall = step (make [ human 11 0; zombie 3 0 ]) [ (2, `Down) ] in
+  check "a wall" (at wall 2 = (3, 1, 0) && countdown wall = 0);
+  let shelf = make [ human 10 0; zombie 7 0 ] in
+  check "past a shelf" (at (step shelf [ (2, `Right) ]) 2 = (9, 0, 0));
+  let fallen = step ~acts:[ 1; 2 ] shelf [ (2, `Right) ] in
+  check "not a barricade" (at fallen 2 = (8, 0, 0) && countdown fallen = 0);
+  check "nor across it" (at (step fallen [ (2, `Right) ]) 2 = (8, 0, 0));
+  let by_stairs = step (make [ human 0 0; zombie 10 0 ]) [ (2, `Right) ] in
+  check "up the stairs" (at by_stairs 2 = (12, 0, 1) && countdown by_stairs = 4);
+  let one_away = step (make [ human 0 0; zombie 11 0 ]) [ (2, `Right) ] in
+  check "not beyond them" (at one_away 2 = (12, 0, 1) && countdown one_away = 0)
 ;;
 
 let test_daylight () =
@@ -1103,7 +1193,8 @@ let test_objectives () =
   and climbed = ref 0
   and broken = ref 0
   and tracked = ref 0
-  and rested = ref 0 in
+  and rested = ref 0
+  and lunged = ref 0 in
   let canvas = Game.canvas () in
   for _ = 1 to 150 do
     let config =
@@ -1131,6 +1222,8 @@ let test_objectives () =
     let in_light = Array.make 9 0 in
     (* When each last took a staircase. *)
     let arrived = Array.make 9 (-1) in
+    (* When each can lunge. *)
+    let ready = Array.make 9 0 in
     (* When a human last left each cell. *)
     let left = Hashtbl.create 64 in
     let ticks = ref 0 in
@@ -1165,7 +1258,7 @@ let test_objectives () =
             incr drops;
             Hashtbl.add fallen place 4))
         shelves;
-      game := Game.step before ~moves ~drops:(List.nth wants) ~elapsed:(float !ticks);
+      game := Game.step before ~moves ~acts:(List.nth wants) ~elapsed:(float !ticks);
       let new_zombies =
         List.filter
           (fun (p : Game.player) ->
@@ -1179,6 +1272,48 @@ let test_objectives () =
             || (before.pos <> z.pos
                 && abs (h.pos.x - before.pos.x) + abs (h.pos.y - before.pos.y) <= 1))
       in
+      (* How deep in the light: 1 next to an exit, 2 a step further. *)
+      let depth (q : Level.pos) =
+        let sides (q : Level.pos) =
+          [ { q with x = q.x + 1 }; { q with x = q.x - 1 }; { q with y = q.y + 1 };
+            { q with y = q.y - 1 } ]
+        in
+        let is_exit q = Level.tile level q = Exit in
+        let is_walkable q = Level.walkable (Level.tile level q) in
+        if List.exists is_exit (sides q)
+        then 1
+        else if List.exists
+                  (fun side -> is_walkable side && List.exists is_exit (sides side))
+                  (sides q)
+        then 2
+        else 3
+      in
+      List.iter
+        (fun (after : Game.player) ->
+          let from = Option.get (find before after.id) in
+          let dx = after.pos.x - from.pos.x
+          and dy = after.pos.y - from.pos.y in
+          if abs dx + abs dy > 1
+          then (
+            check "a lunge" (from.role = Zombie && List.nth wants after.id);
+            check "in a line" ((dx = 0 && abs dy = 2) || (dy = 0 && abs dx = 2));
+            let through =
+              { from.pos with x = from.pos.x + (dx / 2); y = from.pos.y + (dy / 2) }
+            in
+            check "over nothing" (Level.walkable (Level.tile level through) && not (is_blocked through));
+            check "rested" (ready.(after.id) <= !ticks);
+            List.iter
+              (fun (h : Game.player) ->
+                if h.role = Human then check "nobody is left on the way" (h.pos <> through || depth h.pos <= 2 && were_open))
+              !game.players;
+            incr lunged;
+            ready.(after.id) <- !ticks + 5)
+          else if from.role <> after.role
+          then ready.(after.id) <- !ticks + 5;
+          let countdown = (View.status (Option.get (Game.view !game canvas after.id))).countdown in
+          if after.role = Zombie
+          then check "countdown" (countdown = max 0 (ready.(after.id) - !ticks - 1)))
+        !game.players;
       List.iter
         (fun h ->
           let count = List.length (List.filter (touches h) !game.players) in
@@ -1198,22 +1333,6 @@ let test_objectives () =
           check "newcomers catch nobody" (was_zombie || news = 0);
           catches.(z.id) <- all)
         !game.players;
-      (* How deep in the light: 1 next to an exit, 2 a step further. *)
-      let depth (q : Level.pos) =
-        let sides (q : Level.pos) =
-          [ { q with x = q.x + 1 }; { q with x = q.x - 1 }; { q with y = q.y + 1 };
-            { q with y = q.y - 1 } ]
-        in
-        let is_exit q = Level.tile level q = Exit in
-        let is_walkable q = Level.walkable (Level.tile level q) in
-        if List.exists is_exit (sides q)
-        then 1
-        else if List.exists
-                  (fun side -> is_walkable side && List.exists is_exit (sides side))
-                  (sides q)
-        then 2
-        else 3
-      in
       List.iter
         (fun (p : Game.player) ->
           match (find before p.id, p.role) with
@@ -1400,7 +1519,7 @@ let test_objectives () =
        !broken
        !tracked
        !rested)
-    (List.for_all (fun count -> !count > 50) [ opened; escaped; refused; drops; climbed ]
+    (List.for_all (fun count -> !count > 50) [ opened; escaped; refused; drops; climbed; lunged ]
      && !broken > 0
      && !rested > 5
      && !tracked > 1000
@@ -1510,7 +1629,7 @@ let test_lifecycle () =
         | _, Running _ ->
           let moves _ = Some (List.nth [ `Up; `Down; `Left; `Right ] (int 4)) in
           let elapsed = float (int 8) in
-          continue (Lifecycle.tick t ~moves ~drops:(fun _ -> int 2 = 0) ~elapsed))
+          continue (Lifecycle.tick t ~moves ~acts:(fun _ -> int 2 = 0) ~elapsed))
     in
     go (Lifecycle.create (rules config)) ~last:[] 100
   done;
@@ -1556,7 +1675,7 @@ let test_protocol () =
   List.iter
     (fun command ->
       check "command" (decode_command (encode_command command) = Some command))
-    [ Move `Up; Move `Down; Move `Left; Move `Right; Drop; Play_again; Quit ];
+    [ Move `Up; Move `Down; Move `Left; Move `Right; Act; Play_again; Quit ];
   List.iter (fun text -> check "not a command" (decode_command text = None)) [ ""; "x"; "uu" ];
   (* Random bytes never raise. *)
   for _ = 1 to 20_000 do
@@ -1766,11 +1885,13 @@ let () =
   test_levels ();
   test_ways ();
   test_views ();
+  test_windows ();
   test_largest_view ();
   test_game ();
   test_escape ();
   test_stairs ();
   test_barricades ();
+  test_lunges ();
   test_daylight ();
   test_objectives ();
   test_arrows ();

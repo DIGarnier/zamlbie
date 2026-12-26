@@ -60,8 +60,8 @@ open struct
          | Some (Move move) ->
            Match.Seat.move seat move;
            handle_commands ()
-         | Some Drop ->
-           Match.Seat.drop_shelf seat;
+         | Some Act ->
+           Match.Seat.act seat;
            handle_commands ()
          | Some Play_again ->
            Match.play_again game_match seat;

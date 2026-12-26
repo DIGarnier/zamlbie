@@ -137,7 +137,7 @@ let decode (type p) (phase : p phase) message : (p event, string) result =
 (** Commands are the same in every phase. *)
 type command =
   | Move of Game.move
-  | Drop  (** Makes the shelf fall that is next to them. *)
+  | Act  (** Makes the shelf fall next to a human, and a zombie lunge. *)
   | Play_again
   | Quit
 
@@ -146,7 +146,7 @@ let encode_command = function
   | Move `Down -> "d"
   | Move `Left -> "l"
   | Move `Right -> "r"
-  | Drop -> "b"
+  | Act -> "b"
   | Play_again -> "p"
   | Quit -> "q"
 ;;
@@ -156,7 +156,7 @@ let decode_command = function
   | "d" -> Some (Move `Down)
   | "l" -> Some (Move `Left)
   | "r" -> Some (Move `Right)
-  | "b" -> Some Drop
+  | "b" -> Some Act
   | "p" -> Some Play_again
   | "q" -> Some Quit
   | _ -> None

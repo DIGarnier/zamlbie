@@ -86,19 +86,24 @@ include (struct
   (* Longer moves are not worth following: the player missed too much. *)
   let is_short ~dx ~dy = abs dx + abs dy <= 3
 
-  (* The server doesn't say who is who. As everybody moves by one cell at most, this finds
-     who could have come from where, so that as many as possible do. [old] are the cells
-     where there was someone, and each is given to one character at most. *)
+  (* The server doesn't say who is who. As humans move by one cell at most, and zombies by
+     two when they lunge, this finds who could have come from where, so that as many as
+     possible do. [old] are the cells where there was someone, and each is given to one
+     character at most. *)
   let trace ~(old : (int * int, Game.role) Hashtbl.t) characters =
     let taken_by = Hashtbl.create 16 in
     let origins { x; y; role; _ } =
-      [ (x, y); (x, y - 1); (x - 1, y); (x + 1, y); (x, y + 1) ]
-      |> List.filter (fun from ->
-        match Hashtbl.find_opt old from with
-        | None -> false
-        (* Nobody is ever cured. *)
-        | Some Game.Zombie -> role = Zombie
-        | Some Human -> true)
+      let was who from = Hashtbl.find_opt old from = Some who in
+      (* Nobody is ever cured. *)
+      let could_be_there from = was role from || was Game.Human from in
+      List.filter
+        could_be_there
+        [ (x, y); (x, y - 1); (x - 1, y); (x + 1, y); (x, y + 1) ]
+      @
+      match role with
+      | Game.Human -> []
+      | Zombie ->
+        List.filter (was Zombie) [ (x, y - 2); (x - 2, y); (x + 2, y); (x, y + 2) ]
     in
     (* Takes a cell for the character, if needed by finding another for who has it. *)
     let rec settle tried character =
