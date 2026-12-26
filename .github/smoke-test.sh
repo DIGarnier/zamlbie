@@ -17,6 +17,8 @@ for _ in {1..30}; do
   sleep 1
 done
 [ "$(ask http://127.0.0.1:$port/lobbies)" = '<"Lobbies":[]>' ]
+# It must see that it has a tenth of a core, and not all those of the machine.
+docker logs $name 2>&1 | grep --quiet --fixed-strings '(up to 1 worker(s))'
 
 config='{"human_view_radius":10,"zombie_view_radius":8,"width":20,"height":20,
   "max_player_count":2,"time_limit":60,"tick_delta":0.5,"theme_name":"Default",

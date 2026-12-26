@@ -1,0 +1,6 @@
+{
+  "protocol": 2,
+  "servers": [
+    { "name": "main", "url": "https://zamlbie.onrender.com" }
+  ]
+}

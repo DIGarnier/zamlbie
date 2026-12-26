@@ -167,16 +167,20 @@ dune exec server
 
 ### Running the client
 ```bash
+# See the games that wait for players on the public server
+dune exec client -- list
+
 # Join an existing game
 dune exec client -- join <game_id>
 
 # Create a new game with custom parameters
 dune exec client -- create --width 30 --height 30 --human-view-radius 6
 
-# For testing purposes, you can run multiple clients in separate terminals
+# On a server of your own. For testing purposes, you can run multiple clients in separate
+# terminals
 dune exec server
-./_build/default/bin/main_client.exe create --tick-delta 0.01 --max-player-count 2
-./_build/default/bin/main_client.exe join <game_id>
+./_build/default/bin/main_client.exe create --local --tick-delta 0.01 --max-player-count 2
+./_build/default/bin/main_client.exe join --local <game_id>
 
 # For testing in test mode
 dune exec client -- test
@@ -201,7 +205,8 @@ You can customize various aspects of the game when creating a new session:
 | `--walls-per-floor`      | Number of walls on each floor        | 10      |
 | `--staircases-per-floor` | Number of staircases between floors  | 2       |
 | `--number-of-floor`      | Total number of floors in the game   | 3       |
-| `--server-url` / `-u`    | Server URL for client connection     | http://127.0.0.1:7777 |
+| `--server-url` / `-u`    | Server to play on                    | The public one, see [below](#moving-the-server) |
+| `--local` / `-l`         | Play on a server of this machine     |         |
 
 ## Docker Deployment
 
@@ -227,30 +232,28 @@ docker run -p 8080:8080 \
 
 ### Continuous integration and deployment
 
-[GitHub Actions](.github/workflows/ci.yml) does this for every push:
+[GitHub Actions](.github/workflows/ci.yml) runs all the tests for every push. It also builds
+the image of the server, and [tries it](.github/smoke-test.sh) with as little CPU and memory
+as Render's free plan has.
 
-1. Runs all the tests.
-2. Builds the image of the server, and [tries it](.github/smoke-test.sh) with as little CPU
-   and memory as Render's free plan has.
-3. On `main` only, publishes that image as `ghcr.io/digarnier/zamlbie-server` and tells
-   Render to run it. Render builds nothing.
+[Render](https://render.com) then builds and runs what reaches `main` and passes. Its
+service has *Auto-Deploy* set to *After CI Checks Pass*. Its settings are in
+[render.yaml](render.yaml), which Render only reads for services that a
+[Blueprint](https://render.com/docs/infrastructure-as-code) manages.
 
 A deployment ends the games in progress, about a minute after the new version is up.
 Changes to the documentation alone don't cause one.
 
-To set it up, once:
+### Moving the server
 
-1. After the first run on `main`, make the package `zamlbie-server` public in its settings
-   on GitHub, for Render to be able to download it.
-2. On [Render](https://render.com), create a web service from the existing image
-   `ghcr.io/digarnier/zamlbie-server:latest`. A service that built from this repository can
-   be changed instead, and keeps its address: *Settings > Build > Source > Edit*.
-   [render.yaml](render.yaml) has the other settings.
-3. On GitHub, add the secret `RENDER_DEPLOY_HOOK` in *Settings > Secrets and variables >
-   Actions*: it is the URL found in *Settings > Deploy Hook* of the service on Render.
+Clients find the public server by reading [servers.json](servers.json) from `main`: to move
+it, change the address there. GitHub takes about 5 minutes to show the new one to everybody.
 
-To go back to an earlier version, use *Rollback* on Render, or run the image of any commit
-of `main`: `ghcr.io/digarnier/zamlbie-server:<commit>`.
+- Only the first server of the list is used for now.
+- `protocol` must be the same as `Protocol.version`, which changes when older clients can't
+  play with the server anymore. They then ask the player to update.
+- A client that can't read the list uses the last one it got, then the address it was built
+  with (`Config.default_server_url`).
 
 ### Environment Variables
 
@@ -261,8 +264,9 @@ The server supports the following environment variables:
 | `PORT` | Server port (used by Render.com and other platforms) | - |
 | `ZAMLBIE_SERVER_PORT` | Server port (fallback if PORT not set) | 7777 |
 | `ZAMLBIE_SERVER_INTERFACE` | Network interface to bind to | 0.0.0.0 |
-| `ZAMLBIE_SERVER_URL` | Client: Server URL to connect to | http://127.0.0.1:7777 |
-| `ZAMLBIE_DOMAINS` | The most domains to run games on | One per core |
+| `ZAMLBIE_SERVER_URL` | Client: Server URL to connect to | The public server |
+| `ZAMLBIE_SERVER_LIST` | Client: where to read the list of servers | `servers.json` on GitHub |
+| `ZAMLBIE_DOMAINS` | The most domains to run games on | One per core, or as many as the CPU limit of the container is worth, rounded up |
 
 Priority for port configuration: `PORT` > `ZAMLBIE_SERVER_PORT` > default (7777)
 

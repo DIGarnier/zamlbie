@@ -611,8 +611,46 @@ let test_scheduler () =
   check "all was explored" (!restarts > 100 && !given_up > 100)
 ;;
 
+(* The list that clients read from the repository. *)
+let test_servers () =
+  let file = Filename.concat (Filename.dirname Sys.executable_name) "../servers.json" in
+  let published = In_channel.(with_open_bin file input_all) in
+  let list = Servers_j.server_list_of_string published in
+  check "published server" (Discovery.choose list = Ok Config.default_server_url);
+  List.iter
+    (fun ({ url; _ } : Servers_t.server) ->
+      check "a server is given in full" (String.starts_with ~prefix:"https://" url);
+      check "a server is given as used" (Config.given_server_url (Some url) = Some url))
+    list.servers;
+  let refused what list = check what (Result.is_error (Discovery.choose list)) in
+  refused "old client" { list with protocol = Protocol.version + 1 };
+  refused "old server" { list with protocol = Protocol.version - 1 };
+  refused "no server" { list with servers = [] };
+  (* Things can be added to the list without troubling the clients that are out there. *)
+  let more = {|{"news":"hi","protocol":2,"servers":[{"name":"a","url":"b","region":"eu"}]}|} in
+  check
+    "unknown fields"
+    ((Servers_j.server_list_of_string more).servers = [ { Servers_t.name = "a"; url = "b" } ])
+;;
+
+let test_usable_cores () =
+  let v1 = "/sys/fs/cgroup/cpu/cpu.cfs_" in
+  let usable files = Config.usable_cores ~read:(fun file -> List.assoc_opt file files) ~cores:8 in
+  let v2 text = usable [ ("/sys/fs/cgroup/cpu.max", text) ] in
+  let v1 quota = usable [ (v1 ^ "quota_us", quota); (v1 ^ "period_us", "100000\n") ] in
+  check "no limit known" (usable [] = 8);
+  check "no limit" (v2 "max 100000\n" = 8 && v1 "-1\n" = 8);
+  List.iter
+    (fun (quota, cores) ->
+      check ("limit of " ^ quota) (v2 (quota ^ " 100000\n") = cores && v1 (quota ^ "\n") = cores))
+    [ ("1", 1); ("10000", 1); ("100000", 1); ("100001", 2); ("250000", 3); ("9900000", 8) ];
+  check "nonsense" (List.for_all (fun text -> v2 text = 8) [ ""; "1"; "a b"; "0 0"; "5 0"; "1 2 3" ])
+;;
+
 let () =
   test_scheduler ();
+  test_usable_cores ();
+  test_servers ();
   test_rules ();
   test_get ();
   test_levels ();

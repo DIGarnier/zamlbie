@@ -7,6 +7,10 @@
 
     Every message is a byte telling what it is, followed by its content. *)
 
+(** Changes when a client and a server of before and after can't play together. So must the
+    one in servers.json, which tells old clients. *)
+let version = 2
+
 type joining = private Joining_phase
 type playing = private Playing_phase
 

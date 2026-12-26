@@ -136,13 +136,27 @@ open struct
   ;;
 
   let server_url_term =
-    Arg.(
-      value
-      & opt (some string) None
-      & info
-          [ "u"; "server-url" ]
-          ~docv:"URL"
-          ~doc:"Server URL (default: ZAMLBIE_SERVER_URL env var or http://127.0.0.1:7777)")
+    let url =
+      Arg.(
+        value
+        & opt (some string) None
+        & info
+            [ "u"; "server-url" ]
+            ~docv:"URL"
+            ~doc:"Server URL (default: ZAMLBIE_SERVER_URL env var, or the public server)")
+    in
+    let local =
+      Arg.(
+        value
+        & flag
+        & info
+            [ "l"; "local" ]
+            ~doc:("Play on a server of this machine, at " ^ Config.local_server_url))
+    in
+    Term.(
+      const (fun url local -> if local then Some Config.local_server_url else url)
+      $ url
+      $ local)
   ;;
 
   let join_term =
