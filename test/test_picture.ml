@@ -464,7 +464,7 @@ let test_memory () =
         game := Game.step !game ~moves ~acts:(fun _ -> int 5 = 0) ~elapsed:0.;
         walk (count - 1)
     in
-    walk 100
+    walk 160
   done;
   check
     (Printf.sprintf "walks were varied: %d %d %d %d" !compared !behind !climbed !opened)
