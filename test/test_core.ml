@@ -270,6 +270,16 @@ let test_sight level ~(from : Level.pos) ~radius seen =
   check "not through walls" (within ground most);
   if Hashtbl.fold (fun c () sees_none -> sees_none && tile c <> Glass) all true
   then check "exactly" (List.sort compare ground = List.sort compare least);
+  (* None floats in the dark. *)
+  List.iter
+    (fun ((x, y) as c) ->
+      let is_ground (dx, dy) =
+        let c = (x + dx, y + dy) in
+        is_seen c && not (stands c)
+      in
+      let around = [ (-1, -1); (0, -1); (1, -1); (-1, 0); (1, 0); (-1, 1); (0, 1); (1, 1) ] in
+      check "walls are around the ground" ((not (stands c)) || List.exists is_ground around))
+    seen;
   (* Along a straight line of ground, and at its end. *)
   List.iter
     (fun (dx, dy) ->
@@ -1117,6 +1127,46 @@ let test_daylight () =
 
 (* Nobody gets there faster than who does nothing but follow the arrow. When the best is to
    take a staircase back, which is rare, they have to wait for it. *)
+(* A staircase is only worth it if it is shorter: it could be the one they have just taken. *)
+let test_ties () =
+  let canvas = Game.canvas () in
+  let ties = ref 0 in
+  for _ = 1 to 40 do
+    let rules = rules default in
+    let level = Building.generate ~rng rules in
+    let places = List.filter (fun pos -> Level.tile level pos = Empty) (positions level) in
+    let game =
+      Game.make_unsafe rules level (List.mapi (fun id pos -> { Game.id; role = Human; pos }) places)
+    in
+    let look id (pos : Level.pos) =
+      let steps (g : Game.generator) ({ x; y; z } : Level.pos) =
+        Level.steps level g.ways ~x ~y ~z
+      in
+      let nearest =
+        Iarray.fold_left
+          (fun best g -> if steps g pos < steps best pos then g else best)
+          (Iarray.get game.generators 0)
+          game.generators
+      in
+      let by_stairs, on_foot =
+        List.map (Level.next_to pos) [ `Up; `Down; `Left; `Right ]
+        |> List.filter (fun c ->
+          Level.walkable (Level.tile level c) && steps nearest c = steps nearest pos - 1)
+        |> List.partition (fun c -> List.mem (Level.tile level c) [ Stairs_up; Stairs_down ])
+      in
+      if by_stairs <> [] && on_foot <> []
+      then (
+        incr ties;
+        let view = Option.get (Game.view game canvas id) in
+        let _, dx, dy = Option.get (View.status view).hint in
+        let ahead = { pos with x = pos.x + dx; y = pos.y + dy } in
+        check "on foot if it is as short" (not (List.mem ahead by_stairs)))
+    in
+    List.iteri look places
+  done;
+  check (Printf.sprintf "%d ties" !ties) (!ties > 5)
+;;
+
 let test_arrows () =
   let canvas = Game.canvas () in
   let shortest = ref 0
@@ -1895,6 +1945,7 @@ let () =
   test_daylight ();
   test_objectives ();
   test_arrows ();
+  test_ties ();
   test_symmetry ();
   test_steps ();
   test_variety ();

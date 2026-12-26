@@ -3,8 +3,9 @@
     shadow of an earlier row.
 
     A wall hides what is behind its whole square. A cell is seen if a straight line reaches
-    its middle, and a wall if any of it is reached, so walls have no holes. Two players at
-    the same distance either both see each other or neither does, whatever the walls. *)
+    its middle. A wall is seen if any of it is reached, so that walls have no holes, and if
+    some ground next to it is seen too. Two players at the same distance either both see each
+    other or neither does, whatever the walls. *)
 
 open struct
   type kind =
@@ -166,6 +167,29 @@ include (struct
       scan_behind !before ~left:!start ~right)
   ;;
 
+  let[@zero_alloc] is_by_ground t level ~z ~dx ~dy =
+    let found = ref false in
+    for y = Int.max (-reach) (dy - 1) to Int.min reach (dy + 1) do
+      for x = Int.max (-reach) (dx - 1) to Int.min reach (dx + 1) do
+        if t.marks.(((y + reach) * stride) + x + reach) = t.seen
+           && kind_at t level ~z ~dx:x ~dy:y = Clear
+        then found := true
+      done
+    done;
+    !found
+  ;;
+
+  (* What stands far from all the ground seen would seem to float in the dark. *)
+  let[@zero_alloc] forget_lone_walls t level ~z =
+    for i = 0 to t.count - 1 do
+      let cell = t.cells.(i) in
+      let dx = (cell mod stride) - reach
+      and dy = (cell / stride) - reach in
+      if kind_at t level ~z ~dx ~dy <> Clear && not (is_by_ground t level ~z ~dx ~dy)
+      then t.marks.(cell) <- 0
+    done
+  ;;
+
   let[@zero_alloc] scan t level ~(from : Level.pos) ~radius =
     t.seen <- t.seen + 2;
     t.count <- 0;
@@ -174,7 +198,8 @@ include (struct
     show t ~dx:0 ~dy:0;
     for quadrant = 0 to 3 do
       scan_rows t level ~z:from.z ~quadrant ~sight:radius ~row:1 ~left:(-one) ~right:one
-    done
+    done;
+    forget_lone_walls t level ~z:from.z
   ;;
 
   let[@zero_alloc] claim t ~x ~y =

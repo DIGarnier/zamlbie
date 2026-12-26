@@ -480,6 +480,10 @@ let test_news () =
   let at_side (tile : View.tile) = [ ((0, 1), tile) ] in
   check "repairing" (advice Human (at_side (generator 2)) = Some "Repairing");
   check "repaired" (advice Human (at_side (generator View.lamps)) = None);
+  check
+    "no need to any more"
+    (News.advice (Scene.of_view (view ~needed:0 (cells ~around:(at_side (generator 2)) Human)))
+     = None);
   check "not on the corner" (advice Human [ ((1, 1), generator 2) ] = None);
   check "zombies don't repair" (has "lunges" (advice Zombie (at_side (generator 2))));
   check "shelf" (has "SPACE" (advice Human (at_side Shelf)));

@@ -66,7 +66,7 @@ let advice scene =
     | Barricade _ -> true
     | _ -> false
   in
-  let { View.stage; under; countdown; _ } = Scene.status scene in
+  let { View.stage; needed; under; countdown; _ } = Scene.status scene in
   match (stage, (Scene.player scene).role) with
   | (Waiting | Watching), _ -> None
   | Playing, Zombie ->
@@ -80,7 +80,7 @@ let advice scene =
     then Some (Printf.sprintf "Safe here, out in %d s" countdown)
     else if is_near (( = ) Scene.Shelf) ((0, 0) :: sides)
     then Some "SPACE drops shelf"
-    else if is_near is_broken sides
+    else if needed > 0 && is_near is_broken sides
     then Some "Repairing"
     else None
 ;;
