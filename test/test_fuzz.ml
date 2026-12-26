@@ -41,6 +41,8 @@ let is_update message =
   && (message.[2] <> '\x80' || Char.code message.[3] < 120)
 ;;
 
+let picture = Picture.create ()
+
 let attack (type p) (phase : p Protocol.phase) message =
   match decode phase message with
   | Error _ -> ()
@@ -59,7 +61,7 @@ let attack (type p) (phase : p Protocol.phase) message =
        then (
          let scene = Scene.of_view ~before:!before view in
          before := scene;
-         ignore (Picture.draw scene ~progress:0.4 ~width:80 ~height:46 : Picture.t))
+         Picture.draw picture scene ~progress:0.4 ~columns:80 ~height:46)
      | Joined _ | Rejected _ | Game_over _ -> ())
 ;;
 

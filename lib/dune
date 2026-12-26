@@ -68,6 +68,14 @@
   client_arg
   config
   discovery
+  color
+  unboxed
+  light
+  canvas
+  cells
+  lighting
+  glow
+  display
   front
   game
   game_j

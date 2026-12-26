@@ -40,19 +40,23 @@ type sight =
 let reach = View.max_offset
 
 open struct
-  (* Cells, by floor, then by position from where the player was first seen. *)
-  module Memory = Map.Make (struct
-      type t = int * int * int
+  (* A cell, by floor, then by position from where the player was first seen. It is a single
+     number, so that nothing is allocated to look for one. *)
+  module Spot : sig
+    type t : immediate
 
-      let compare (z, y, x) (z', y', x') =
-        match Int.compare z z' with
-        | 0 ->
-          (match Int.compare y y' with
-           | 0 -> Int.compare x x'
-           | order -> order)
-        | order -> order
-      ;;
-    end)
+    val make : floor:int -> x:int -> y:int -> t [@@zero_alloc]
+    val compare : t -> t -> int
+  end = struct
+    type t = int
+
+    (* Nobody walks as far as 8 million cells. *)
+    let furthest = 1 lsl 24
+    let[@inline] make ~floor ~x ~y = (((floor * furthest) + y) * furthest) + x
+    let compare = Int.compare
+  end
+
+  module Memory = Map.Make (Spot)
 end
 
 include (struct
@@ -170,7 +174,7 @@ include (struct
         | Tracks _ -> Floor
         | ground -> ground
       in
-      memory := Memory.add (floor, at_y + y, at_x + x) ground !memory);
+      memory := Memory.add (Spot.make ~floor ~x:(at_x + x) ~y:(at_y + y)) ground !memory);
     !memory
   ;;
 
@@ -279,7 +283,8 @@ include (struct
   ;;
 
   let find t memory ~x ~y =
-    match Memory.find_opt (t.floor, t.at_y + y, t.at_x + x) memory with
+    let spot = Spot.make ~floor:t.floor ~x:(t.at_x + x) ~y:(t.at_y + y) in
+    match Memory.find_opt spot memory with
     (* They all open at once. *)
     | Some Exit_closed when t.status.needed = 0 -> Some Exit_open
     | ground -> ground

@@ -11,7 +11,7 @@ Zamlbie is a networked multiplayer TUI (Text-based User Interface) zombie infect
 - **Multi-level Environment**: Navigate through multiple floors with various obstacles and strategies
 - **Customizable Settings**: Configure game parameters like map size, view distances, and time limits
 - **Scalable Architecture**: Designed to host hundreds of players simultaneously
-- **2.5D in the terminal**: An underground lab, spotless at first, that falls apart as time runs out, drawn with half blocks. Needs a terminal with 24-bit colours; 80×24 shows everything with the default settings
+- **2.5D in the terminal**: An underground lab, spotless at first, that falls apart as time runs out, drawn with quarter blocks. Needs a terminal with 24-bit colours; 80×24 shows everything with the default settings
 
 ## Technical Stack
 - **Language**: [OxCaml](https://oxcaml.org) 5.4 (Jane Street's OCaml branch; multicore, effects-based concurrency)
@@ -29,11 +29,30 @@ The client draws what the server sends, and what it remembers:
   in the order they came. Characters and their tracks are never remembered.
 - `News` compares two scenes to tell what just happened: who the player is when the game
   starts, that they were caught, that the exits are open.
-- `Picture` turns a scene into pixels, two per terminal cell. A wall is drawn low when the
+- `Picture` turns a scene into pixels. What is made of many cells is drawn as one thing:
+  walls bend around rooms, panes share a frame, and racks touch. A wall is drawn low when the
   player sees what is behind it, so nothing that was sent is ever hidden. People are partly
   transparent in front of things that matter, such as generators and stairs. Remembered
-  places are dim and colder: they may have changed since.
+  places are dim and colder: they may have changed since. `Lighting` and `Decor` tell how
+  bright and how stained each place is, and `Glow` reddens the edges of the screen.
   `test/test_picture.ml` checks that, whatever the tiles.
+- `Display` is what the terminal shows. A character has four pixels but two colours, so
+  the closest are mixed. Its `Writer` only sends the characters that changed, and the
+  colours that the terminal doesn't already use. `test/test_display.ml` feeds that to a small
+  terminal, which must show the same.
+
+It draws up to 30 times per second, so that is made to be cheap. A frame of 150 by 46
+characters takes about 2 ms, and what it allocates is gone right after:
+
+| Type | How it is kept |
+| ---- | -------------- |
+| `Color.t`, `Display.Character.t` | a whole number (kind `immediate`): to compare two characters with their colours is to compare two integers |
+| `Light.t` | three floats in registers (`float# & float# & float#`), never on the heap |
+| `Canvas.t`, `Lighting.t`, `Decor.t` | arrays of 32-bit floats, side by side |
+| `Cells.t`, `Picture.t`, `Display.t` | used again for each frame, and only grow when the terminal does |
+
+Modules hide all this: their signatures only show kinds, that a function allocates nothing
+(`[@@zero_alloc]`), and that it keeps nothing of what it is given (`@ local`).
 
 The client is never told where on the map it is. An update says how far the player went
 since the last one they got: nowhere if they walked into a wall, and further than a cell if

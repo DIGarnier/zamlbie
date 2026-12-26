@@ -1,4 +1,3 @@
-open Notty
 open Eio.Std
 
 open struct
@@ -146,43 +145,57 @@ open struct
     [ others; (if is_ready then "Waiting for the others" else "ENTER to play again") ]
   ;;
 
-  let render_text terminal lines =
+  (* What is drawn over and over, without taking more memory. *)
+  type drawing =
+    { picture : Picture.t;
+      display : Display.t
+    }
+
+  let start_drawing () = { picture = Picture.create (); display = Display.create () }
+
+  let clear { display; _ } terminal =
     let columns, rows = Notty_eio.Term.size terminal in
-    let line text = I.hsnap columns (I.string A.empty text) in
-    let text = I.vcat (List.map line lines) in
-    let above = Int.max 0 ((rows - I.height text) / 2) in
-    Notty_eio.Term.image terminal I.(void 0 above <-> text)
+    Display.clear display ~columns ~rows
   ;;
 
-  (* Over the picture, near the top. *)
-  let banner ~columns text =
-    let ink = A.(fg (rgb_888 ~r:24 ~g:18 ~b:0) ++ st bold)
-    and paper = A.(bg (rgb_888 ~r:250 ~g:206 ~b:70)) in
-    let text = I.string A.(ink ++ paper) ("  " ^ text ^ "  ") in
-    I.(void 0 1 <-> hsnap columns text)
+  let render_text ({ display; _ } as drawing) terminal lines =
+    clear drawing terminal;
+    let above = Int.max 0 ((Display.rows display - List.length lines) / 2) in
+    List.iteri (fun i line -> Display.centered display ~y:(above + i) Plain line) lines;
+    Notty_eio.Term.show terminal display
   ;;
 
-  (* Nothing is sent if it would look the same as the picture that is [shown]. *)
-  let render ~shown ~status ~news ~progress ~age ~time terminal scene =
-    let columns, rows = Notty_eio.Term.size terminal in
+  let news_style =
+    Display.Bold
+      { ink = Color.rgb ~r:24 ~g:18 ~b:0; paper = Color.rgb ~r:250 ~g:206 ~b:70 }
+  ;;
+
+  let render drawing terminal ~status ~news ~progress ~age ~time scene =
+    let { picture; display } = drawing in
+    clear drawing terminal;
+    (* The last row is for the status. *)
+    let row = Display.rows display - 1 in
+    Picture.draw
+      picture
+      ~progress
+      ~age
+      ~time
+      scene
+      ~columns:(Display.columns display)
+      ~height:(2 * row);
+    Picture.show picture display;
     let status = News.status_line scene ^ " | " ^ status in
-    (* The last line is for the status. *)
-    let height = 2 * (rows - 1) in
-    let picture = Picture.draw ~progress ~age ~time scene ~width:columns ~height in
-    if not (Option.fold shown ~none:false ~some:(Picture.is_same picture))
-    then (
-      let status =
-        if progress < 1. || Picture.shows picture scene
-        then status
-        else "Make the terminal larger to see everything. " ^ status
-      in
-      let image = I.(Picture.to_image picture <-> string A.empty status) in
-      Notty_eio.Term.image
-        terminal
-        (match news with
-         | None -> image
-         | Some text -> I.(banner ~columns text </> image)));
-    picture
+    let status =
+      if progress < 1. || Picture.is_whole picture scene
+      then status
+      else "Make the terminal larger to see everything. " ^ status
+    in
+    Display.text display ~x:0 ~y:row Plain status;
+    Option.iter
+      (fun news -> Display.centered display ~y:1 news_style ("  " ^ news ^ "  "))
+      news;
+    (* Nothing is sent if it looks the same as before. *)
+    Notty_eio.Term.show terminal display
   ;;
 
   (* Shows the views it is given. Moves are short enough to be over before most ticks: what
@@ -208,6 +221,7 @@ open struct
     type t =
       { clock : Eio.Time.Mono.ty r;
         terminal : Notty_eio.Term.t;
+        drawing : drawing;
         status : string;
         mutable last : (shown * Mtime.t) option;
         (* Only the newest is worth drawing. With when it was received. *)
@@ -217,6 +231,7 @@ open struct
     let create ~env ~status terminal =
       { clock = Eio.Stdenv.mono_clock env;
         terminal;
+        drawing = start_drawing ();
         status;
         last = None;
         latest = Latest.create ()
@@ -267,7 +282,7 @@ open struct
     ;;
 
     (* Until there is something else to show. *)
-    let rec animate ?shown t scene ~(news : news option) ~elapsed =
+    let rec animate t scene ~(news : news option) ~elapsed =
       let progress =
         if is_still scene then 1. else Float.min 1. (elapsed () /. move_duration)
       in
@@ -277,13 +292,11 @@ open struct
         let now = Eio.Time.Mono.now t.clock in
         Mtime.Span.to_float_ns (Mtime.span Mtime.min_stamp now) /. 1e9
       in
-      let shown =
-        render ~shown ~status:t.status ~news:text ~progress ~age ~time t.terminal scene
-      in
+      render t.drawing t.terminal ~status:t.status ~news:text ~progress ~age ~time scene;
       let glows =
         Option.is_some (Scene.scent scene)
         || (Scene.status scene).danger > 0
-        || (age < Picture.glow_fades
+        || (age < Glow.fades
             && (Option.is_some (Scene.scent_before scene) || Scene.danger_before scene > 0))
       in
       let duration =
@@ -292,12 +305,13 @@ open struct
       Eio.Fiber.first
         (fun () -> Eio.Time.Mono.sleep t.clock duration)
         (fun () -> Latest.wait t.latest);
-      if Latest.is_empty t.latest then animate ~shown t scene ~news ~elapsed
+      if Latest.is_empty t.latest then animate t scene ~news ~elapsed
     ;;
 
     let show_wait t (standing : Standing.t) ~elapsed =
       let waited = Float.to_int (elapsed ()) in
       render_text
+        t.drawing
         t.terminal
         (explain_result standing.result
          @ [ ""; explain_score standing; "" ]

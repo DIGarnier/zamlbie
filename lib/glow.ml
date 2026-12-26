@@ -1,0 +1,122 @@
+(** What players feel without seeing it, on the edges of the screen. *)
+
+(** How many seconds it takes to come or go. *)
+let fades = 0.45
+
+open struct
+  let cloud = Noise.cloud
+  let rise k ~low ~high = Unboxed.to_float (Noise.rise k ~low ~high)
+  let blood () = Light.rgb 200 16 24
+
+  (* Covers the picture with red, as much as [amount] tells from 0 to 1. It is given where a
+     place is, from -1 to 1 on both axes, and is the same for the two pixels that are side by
+     side in a character: it is too blurred to tell. *)
+  let redden canvas (amount @ local) =
+    let columns = Canvas.width canvas / 2
+    and height = Canvas.height canvas in
+    for y = 0 to height - 1 do
+      let from_middle_y = (float ((2 * y) + 1) /. float height) -. 1. in
+      for column = 0 to columns - 1 do
+        let from_middle_x = (float ((2 * column) + 1) /. float columns) -. 1. in
+        let amount = amount ~x:from_middle_x ~y:from_middle_y in
+        if amount > 0.004
+        then (
+          let opacity = Float.min 0.95 amount in
+          Canvas.paint canvas ~x:(2 * column) ~y ~opacity (blood ());
+          Canvas.paint canvas ~x:((2 * column) + 1) ~y ~opacity (blood ()))
+      done
+    done
+  ;;
+
+  (* What a zombie smells drifts in like smoke from a sixth of the edges of the screen, the
+     one it comes from. [time] is in seconds. *)
+  let draw_scent canvas ~time ~strength arc =
+    let middle =
+      match (arc : View.arc) with
+      | Right -> 0.
+      | Down_right -> 60.
+      | Down_left -> 120.
+      | Left -> 180.
+      | Up_left -> 240.
+      | Up_right -> 300.
+    in
+    let width = float (Canvas.width canvas / 2)
+    and height = float (Canvas.height canvas) in
+    if strength > 0.
+    then
+      redden canvas (fun ~x ~y ->
+        let from_middle = Float.hypot x y in
+        if from_middle <= 0.6
+        then 0.
+        else (
+          let turn =
+            (Float.atan2 (y *. height) (x *. width) *. 180. /. Float.pi) -. middle
+          in
+          let turn = turn -. (360. *. Float.round (turn /. 360.)) in
+          if Float.abs turn >= 45.
+          then 0.
+          else (
+            (* It goes to the middle, and curls on its way. *)
+            let along = turn /. 20.
+            and inwards = (from_middle *. 3.2) +. (0.7 *. time) in
+            let curl = cloud along inwards (0.5 *. time) -. 0.5 in
+            let thick =
+              cloud (along +. (0.9 *. curl) +. 40.) (inwards +. (0.6 *. curl)) (0.35 *. time)
+            in
+            let sideways = 1. -. rise (Float.abs (turn +. (18. *. curl))) ~low:0. ~high:40.
+            and near_edge =
+              rise (from_middle +. (0.35 *. (thick -. 0.5))) ~low:0.62 ~high:1.15
+            in
+            strength *. sideways *. near_edge *. (0.7 +. (0.6 *. thick)))))
+  ;;
+
+  (* How strong a heart beats, from 0 to 1: twice in a row, then it rests. The closer the
+     zombies, the shorter the rest. *)
+  let beat ~time danger =
+    let period = if danger >= 3 then 0.6 else if danger = 2 then 0.85 else 1.1 in
+    let now = Float.rem time period in
+    let pulse ~at =
+      let since = now -. at in
+      if since < 0. then rise since ~low:(-0.09) ~high:0. else Float.exp (-.since /. 0.13)
+    in
+    Float.max (Float.max (pulse ~at:0.) (pulse ~at:period)) (0.7 *. pulse ~at:0.23)
+  ;;
+end
+
+(** The scent of someone, that a zombie follows. [age] is for how many seconds the scene has
+    been shown. *)
+let draw_scents canvas scene ~age ~time =
+  let come = rise age ~low:0. ~high:fades in
+  let draw = draw_scent canvas ~time in
+  match (Scene.scent_before scene, Scene.scent scene) with
+  | Some before, Some now when before = now -> draw ~strength:1. now
+  | before, now ->
+    Option.iter (draw ~strength:(1. -. come)) before;
+    Option.iter (draw ~strength:come) now
+;;
+
+(** The edges of the screen are red when zombies are near, and close in at each beat. *)
+let draw_heartbeat canvas scene ~age ~time =
+  let come = rise age ~low:0. ~high:fades in
+  let before = Scene.danger_before scene
+  and now = (Scene.status scene).danger in
+  let between f = f before +. ((f now -. f before) *. come) in
+  let strength =
+    between (fun danger ->
+      float danger /. float View.max_danger *. (0.4 +. (0.45 *. beat ~time danger)))
+  and squeeze =
+    between (fun danger -> if danger = 0 then 0. else 0.07 *. beat ~time danger)
+  in
+  if strength > 0.
+  then
+    redden canvas (fun ~x ~y ->
+      let from_middle = Float.hypot x y in
+      if from_middle <= 0.5
+      then 0.
+      else (
+        let thick = cloud ((2.6 *. x) +. 9.) ((2.6 *. y) +. 9.) (0.6 *. time) in
+        let near_edge =
+          rise (from_middle +. squeeze +. (0.3 *. (thick -. 0.5))) ~low:0.8 ~high:1.4
+        in
+        strength *. near_edge *. (0.75 +. (0.5 *. thick))))
+;;

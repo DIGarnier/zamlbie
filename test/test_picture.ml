@@ -10,7 +10,7 @@ let generator lamps = View.Generator { lamps }
 
 let tiles =
   [ View.Floor; Wall; Glass; Stairs_up; Stairs_down; Human; Zombie; Exit_closed; Exit_open;
-    Daylight;    generator 0; generator View.lamps; Shelf;
+    Daylight; generator 0; generator View.lamps; Shelf;
     Barricade { planks = 1 }; Barricade { planks = View.planks };
     Tracks { freshness = 1 }; Tracks { freshness = View.freshest }
   ]
@@ -67,22 +67,92 @@ let scene_later ?needed ~time_gone cells =
   Scene.of_view ~before (view ?needed ~moved:(0, 0) ~seconds_left cells)
 ;;
 
-let draw scene = Picture.draw scene ~width ~height
+(* What a player would see, to compare it with others. *)
+module Shot : sig
+  type t
+
+  val draw
+    :  ?progress:float
+    -> ?age:float
+    -> ?time:float
+    -> Scene.t
+    -> width:int
+    -> height:int
+    -> t
+
+  val width : t -> int
+  val height : t -> int
+
+  (* Square pixels: there are two of them in a character, one over the other. *)
+  val pixel : t -> x:int -> y:int -> Theme.color
+
+  (* A quarter of a character, as the terminal shows it. *)
+  val quarter : t -> x:int -> y:int -> Color.t
+  val is_same : t -> t -> bool
+  val is_whole : t -> bool
+end = struct
+  type t =
+    { width : int;
+      height : int;
+      pixels : Theme.color array;
+      quarters : Color.t array;
+      is_whole : bool
+    }
+
+  (* The same ones each time, as the client does: nothing must be left from before. *)
+  let picture = Picture.create ()
+  let display = Display.create ()
+
+  let draw ?progress ?age ?time scene ~width ~height =
+    Picture.draw picture ?progress ?age ?time scene ~columns:width ~height;
+    let height = Picture.height picture in
+    Display.clear display ~columns:width ~rows:(height / 2);
+    Picture.show picture display;
+    let pixel i =
+      let color dx = Picture.get picture ~x:((2 * (i mod width)) + dx) ~y:(i / width) in
+      let left = color 0
+      and right = color 1 in
+      let mean channel = (channel left + channel right + 1) / 2 in
+      { Theme.r = mean Color.red; g = mean Color.green; b = mean Color.blue }
+    and quarter i =
+      let x = i mod (2 * width)
+      and y = i / (2 * width) in
+      let character = Display.get display ~x:(x / 2) ~y:(y / 2) in
+      Display.Character.quarter character ((2 * (y mod 2)) + (x mod 2))
+    in
+    { width;
+      height;
+      pixels = Array.init (width * height) pixel;
+      quarters = Array.init (4 * width * (height / 2)) quarter;
+      is_whole = Picture.is_whole picture scene
+    }
+  ;;
+
+  let width t = t.width
+  let height t = t.height
+  let pixel t ~x ~y = t.pixels.((y * t.width) + x)
+  let quarter t ~x ~y = t.quarters.((y * 2 * t.width) + x)
+  let is_same a b = a = b
+  let is_whole t = t.is_whole
+end
+
+let draw scene = Shot.draw scene ~width ~height
 
 (* Enough for a few cells around the player. *)
-let draw_small scene = Picture.draw scene ~width:70 ~height:50
+let draw_small scene = Shot.draw scene ~width:70 ~height:50
 
-(* How many pixels anyone would say are different. *)
+(* How many pixels anyone would say are different. There are 24 of them in a cell. *)
 let differences a b =
   let count = ref 0 in
-  for y = 0 to Picture.height a - 1 do
-    for x = 0 to Picture.width a - 1 do
-      let a = Picture.pixel a ~x ~y
-      and b = Picture.pixel b ~x ~y in
-      if abs (a.r - b.r) + abs (a.g - b.g) + abs (a.b - b.b) >= 24 then incr count
+  for y = 0 to Shot.height a - 1 do
+    for x = 0 to (2 * Shot.width a) - 1 do
+      let a = Shot.quarter a ~x ~y
+      and b = Shot.quarter b ~x ~y in
+      let apart channel = abs (channel a - channel b) in
+      if apart Color.red + apart Color.green + apart Color.blue >= 24 then incr count
     done
   done;
-  !count
+  (!count + 1) / 2
 ;;
 
 (* Any mix of tiles, even those no level has. *)
@@ -124,7 +194,7 @@ let test_nothing_is_hidden () =
       let scene =
         Scene.of_view ~before (view ~floor ~needed ~seconds_left ~moved:(0, 0) cells)
       in
-      Picture.draw ~time scene ~width:70 ~height:50
+      Shot.draw ~time scene ~width:70 ~height:50
     in
     let picture = draw_small cells in
     let position, tile = List.nth cells (int (List.length cells)) in
@@ -208,13 +278,13 @@ let test_lamps () =
 let test_heartbeat () =
   let cells = List.init 441 (fun i -> (((i mod 21) - 10, (i / 21) - 10), View.Floor)) in
   let try_size (width, height) =
-    let draw ?age ?(time = 0.) scene = Picture.draw ?age ~time scene ~width ~height in
+    let draw ?age ?(time = 0.) scene = Shot.draw ?age ~time scene ~width ~height in
     let scene ?(cells = cells) ?moved ?before danger =
       Scene.of_view ?before (view ?moved ~danger cells)
     in
     let calm = draw (scene 0) in
     let red picture ~x ~y =
-      let color = Picture.pixel picture ~x ~y in
+      let color = Shot.pixel picture ~x ~y in
       color.r - Int.max color.g color.b
     in
     let every f =
@@ -269,11 +339,11 @@ let test_heartbeat () =
     let comes = scene ~moved:still ~before 3 in
     let goes = scene ~moved:still ~before:comes 0 in
     let at scene age = total (draw ~age scene) in
-    let full = at comes Picture.glow_fades
-    and half = Picture.glow_fades /. 2. in
+    let full = at comes Glow.fades
+    and half = Glow.fades /. 2. in
     check "comes" (at comes 0. = 0 && at comes half > 0 && at comes half < full);
     check "goes" (at goes 0. = full && at goes half > 0 && at goes half < full);
-    check "is gone" (at goes Picture.glow_fades = 0);
+    check "is gone" (at goes Glow.fades = 0);
     check "not in the next game" (at (scene ~before:comes 0) 0. = 0)
   in
   List.iter try_size [ (80, 46); (120, 80) ]
@@ -288,7 +358,7 @@ let test_scent () =
     ]
   in
   let try_size (width, height) =
-    let draw ?age ?(time = 0.) scene = Picture.draw ?age ~time scene ~width ~height in
+    let draw ?age ?(time = 0.) scene = Shot.draw ?age ~time scene ~width ~height in
     let smelling ?moved ?before (dx, dy) =
       Scene.of_view ?before (view ?moved ~scent:(Straight, dx, dy) zombie)
     in
@@ -296,7 +366,7 @@ let test_scent () =
     let without = draw nothing in
     (* How much redder each pixel is, and in all. *)
     let glow picture ~x ~y =
-      (Picture.pixel picture ~x ~y).r - (Picture.pixel without ~x ~y).r
+      (Shot.pixel picture ~x ~y).r - (Shot.pixel without ~x ~y).r
     in
     let sum f =
       let sum = ref 0. in
@@ -365,13 +435,13 @@ let test_scent () =
     let comes = smelling ~moved:still ~before:nothing (1, 0) in
     let stays = smelling ~moved:still ~before:comes (1, 0) in
     let goes = Scene.of_view ~before:stays (view ~moved:still zombie) in
-    let half = Picture.glow_fades /. 2. in
+    let half = Glow.fades /. 2. in
     let at scene age = total (draw ~age scene) in
-    let full = at comes Picture.glow_fades in
+    let full = at comes Glow.fades in
     check "comes" (at comes 0. = 0. && at comes half > 0. && at comes half < full);
     check "stays" (at stays 0. = full && at stays half = full);
     check "goes" (at goes 0. = full && at goes half > 0. && at goes half < full);
-    check "is gone" (at goes Picture.glow_fades = 0. && at goes 100. = 0.);
+    check "is gone" (at goes Glow.fades = 0. && at goes 100. = 0.);
     let turns = smelling ~moved:still ~before:stays (-1, 0) in
     check "goes elsewhere" (at turns 0. = full && at turns half > 0.);
     let other_game = Scene.of_view ~before:stays (view zombie) in
@@ -392,7 +462,7 @@ let test_lab () =
     let sum = ref 0 in
     for y = 0 to height - 1 do
       for x = 0 to width - 1 do
-        sum := !sum + channel (Picture.pixel picture ~x ~y)
+        sum := !sum + channel (Shot.pixel picture ~x ~y)
       done
     done;
     float !sum /. float (width * height)
@@ -413,7 +483,7 @@ let test_lab () =
   let alarm = scene_later ~needed:0 ~time_gone:50 cells
   and calm = scene_later ~time_gone:50 cells in
   let redness scene time =
-    let picture = Picture.draw ~time scene ~width ~height in
+    let picture = Shot.draw ~time scene ~width ~height in
     average picture red /. average picture green
   in
   check
@@ -426,18 +496,18 @@ let test_lab () =
   check "not while waiting"
     (not (Scene.is_alarm_on (Scene.of_view (view ~stage:Waiting ~needed:0 cells))));
   (* Only lights that fail change when nobody moves. *)
-  let draw_at time = Picture.draw ~time late ~width ~height in
+  let draw_at time = Shot.draw ~time late ~width ~height in
   let first = draw_at 0. in
-  check "the same is the same" (Picture.is_same first (draw_at 0.));
+  check "the same is the same" (Shot.is_same first (draw_at 0.));
   check
     "some lights flicker"
     (List.exists
        (fun seed ->
          let scene = Scene.of_view (view ~seed cells) in
-         let first = Picture.draw ~time:0. scene ~width ~height in
+         let first = Shot.draw ~time:0. scene ~width ~height in
          List.exists
            (fun time ->
-             not (Picture.is_same first (Picture.draw ~time scene ~width ~height)))
+             not (Shot.is_same first (Shot.draw ~time scene ~width ~height)))
            times)
        [ 1; 2; 3; 4; 5 ]);
   (* The seed decides where they are, for the whole game. *)
@@ -446,7 +516,7 @@ let test_lab () =
     Scene.of_view ~before (view ~moved:(0, 0) ~seconds_left:50 cells)
   in
   let looks seed = draw (of_seed seed) in
-  check "the same for the same seed" (Picture.is_same (looks 7) (looks 7));
+  check "the same for the same seed" (Shot.is_same (looks 7) (looks 7));
   List.iter
     (fun (a, b) ->
       let n = differences (looks a) (looks b) in
@@ -463,8 +533,8 @@ let test_lab () =
     and all = ref 0 in
     for y = 24 to height - 20 do
       for x = (width / 2) + 45 to width - 10 do
-        let a = Picture.pixel a ~x ~y
-        and b = Picture.pixel b ~x:(x - (6 * dx)) ~y:(y - (4 * dy)) in
+        let a = Shot.pixel a ~x ~y
+        and b = Shot.pixel b ~x:(x - (6 * dx)) ~y:(y - (4 * dy)) in
         incr all;
         if abs (a.r - b.r) + abs (a.g - b.g) > 8 then incr different
       done
@@ -485,7 +555,7 @@ let test_lab () =
         let walk before moved =
           Scene.of_view ~before (view ~moved ~needed ~seconds_left:20 cells)
         in
-        Picture.draw ~time:1.9 (List.fold_left walk first steps) ~width:100 ~height:60
+        Shot.draw ~time:1.9 (List.fold_left walk first steps) ~width:100 ~height:60
       in
       for _ = 1 to 5 do
         let x = int 12
@@ -497,10 +567,10 @@ let test_lab () =
         let a = looks ~place:((12 * y) + x) steps
         and b = looks ~place:((12 * y') + x') [ (0, 0) ] in
         let most = ref 0 in
-        for y = 0 to Picture.height a - 1 do
-          for x = 0 to Picture.width a - 1 do
-            let a = Picture.pixel a ~x ~y
-            and b = Picture.pixel b ~x ~y in
+        for y = 0 to Shot.height a - 1 do
+          for x = 0 to Shot.width a - 1 do
+            let a = Shot.pixel a ~x ~y
+            and b = Shot.pixel b ~x ~y in
             most := List.fold_left Int.max !most [ abs (a.r - b.r); abs (a.g - b.g); abs (a.b - b.b) ]
           done
         done;
@@ -513,10 +583,10 @@ let test_lab () =
     (fun (dx, dy) ->
       let walk before _ = Scene.of_view ~before (view ~moved:(dx, dy) ~seconds_left:20 cells) in
       let after = List.fold_left walk (scene cells) (List.init 12 Fun.id) in
-      let picture = Picture.draw after ~width:900 ~height:600 in
+      let picture = Shot.draw after ~width:900 ~height:600 in
       let x = 450 - (6 * 11 * dx)
       and y = 300 - (4 * 11 * dy) in
-      let color = Picture.pixel picture ~x ~y in
+      let color = Shot.pixel picture ~x ~y in
       check "far memories" (color.r + color.g + color.b > 60))
     [ (5, 0); (-5, 0); (0, 5); (0, -5) ];
   (* Far from the lamp of the player. *)
@@ -528,40 +598,90 @@ let test_lab () =
       let far (c : Theme.color) (c' : Theme.color) = abs (c.r - c'.r) + abs (c.g - c'.g) in
       check
         "lights and stains stay in place"
-        (far (Picture.pixel a ~x ~y) (Picture.pixel b ~x:(x - 6) ~y) <= 8)
+        (far (Shot.pixel a ~x ~y) (Shot.pixel b ~x:(x - 6) ~y) <= 8)
     done
   done
 ;;
 
 let test_unseen_is_dark () =
   let picture = draw (scene []) in
-  let dark = Picture.pixel picture ~x:0 ~y:0 in
+  let dark = Shot.pixel picture ~x:0 ~y:0 in
   let count_lit picture =
     let count = ref 0 in
     for y = 0 to height - 1 do
       for x = 0 to width - 1 do
-        if Picture.pixel picture ~x ~y <> dark then incr count
+        if Shot.pixel picture ~x ~y <> dark then incr count
       done
     done;
     !count
   in
   check "nothing seen, nothing drawn" (count_lit picture = 0);
-  check "one cell seen, one drawn" (count_lit (draw (scene [ ((2, 3), Floor) ])) = 24)
+  (* Its sides fade into the dark. *)
+  let lit = count_lit (draw (scene [ ((2, 3), Floor) ])) in
+  check (Printf.sprintf "one cell seen, one drawn: %d" lit) (lit >= 12 && lit <= 24)
 ;;
 
 let test_any_size () =
   let whole = scene [ ((-10, -10), Wall); ((0, 0), Human); ((10, 10), Zombie) ] in
   for width = 1 to 30 do
     for height = -2 to 30 do
-      let picture = Picture.draw whole ~width ~height in
-      check "too small" (not (Picture.shows picture whole));
-      let image = Picture.to_image picture in
-      let rows = Int.max 0 height / 2 in
-      check "image height" (Notty.I.height image = rows);
-      check "image width" (Notty.I.width image = if rows = 0 then 0 else width)
+      let picture = Shot.draw whole ~width ~height in
+      check "too small" (not (Shot.is_whole picture));
+      check "size" (Shot.width picture = width && Shot.height picture = Int.max 0 height)
     done
   done;
-  check "large enough" (Picture.shows (draw whole) whole)
+  check "large enough" (Shot.is_whole (draw whole))
+;;
+
+(* A smaller terminal shows the middle of what a larger one does, up to its sides. *)
+let test_crop () =
+  for _ = 1 to 60 do
+    let cells = random_cells () in
+    let before = scene (random_cells ()) in
+    let moved = (int 3 - 1, int 3 - 1) in
+    let after = Scene.of_view ~before (view ~moved cells) in
+    let progress = float (int 5) /. 4. in
+    let small_width = 2 * (1 + int 40)
+    and small_height = 4 * int 15 in
+    let large = Shot.draw ~progress after ~width ~height
+    and small = Shot.draw ~progress after ~width:small_width ~height:small_height in
+    for y = 0 to small_height - 1 do
+      for x = 0 to small_width - 1 do
+        let x' = x + ((width - small_width) / 2)
+        and y' = y + ((height - small_height) / 2) in
+        check "the same in the middle" (Shot.pixel small ~x ~y = Shot.pixel large ~x:x' ~y:y')
+      done
+    done
+  done
+;;
+
+(* It changes little by little from one place to the next, and is never too weak. *)
+let test_light_is_smooth () =
+  let lighting = Lighting.create () in
+  let largest = ref 0. in
+  for _ = 1 to 40 do
+    let scene =
+      let before = Scene.of_view (view ~seed:(int 65_536) ~place:(int 120) ~seconds_left:100 []) in
+      Scene.of_view ~before (view ~moved:(0, 0) ~seconds_left:(int 100) [])
+    in
+    Lighting.update lighting scene ~time:(float (int 100) /. 7.) ~player:#(0., 0.);
+    let across = Scene.reach * Cells.width
+    and down = Scene.reach * Cells.height in
+    let light x y = Lighting.brightness lighting ~x ~y in
+    for y = -down to down do
+      for x = -across to across do
+        let here = light x y in
+        check "never dark" (here >= 0.4 && here <= 1.2);
+        (* A step down is as long as two across. *)
+        largest
+        := List.fold_left
+             Float.max
+             !largest
+             [ Float.abs (light (x + 2) y -. here); Float.abs (light x (y + 1) -. here) ]
+      done
+    done
+  done;
+  check (Printf.sprintf "light changes by %.3f at most" !largest) (!largest < 0.17)
 ;;
 
 (* A usual terminal shows all that a player sees with the default settings. *)
@@ -572,8 +692,8 @@ let test_usual_terminal () =
     let game = Game.start ~rng rules (List.init 10 Fun.id) in
     for id = 0 to 9 do
       let scene = Scene.of_view (Option.get (Game.view game canvas id)) in
-      let picture = Picture.draw scene ~width:80 ~height:46 in
-      check "80x24 is enough" (Picture.shows picture scene)
+      let picture = Shot.draw scene ~width:80 ~height:46 in
+      check "80x24 is enough" (Shot.is_whole picture)
     done
   done
 ;;
@@ -666,23 +786,30 @@ let test_gliding () =
   in
   let before = scene cells in
   let after = Scene.of_view ~before (view ~moved:(1, 0) cells) in
-  let draw progress = Picture.draw ~progress after ~width ~height in
+  let draw progress = Shot.draw ~progress after ~width ~height in
   let start = draw 0.
   and half = draw 0.5
   and arrived = draw 1. in
-  let shirt picture = Picture.pixel picture ~x:(width / 2) ~y:(height / 2) in
-  check "the player stays" (shirt start = shirt half && shirt half = shirt arrived);
+  let shirt picture = Shot.pixel picture ~x:(width / 2) ~y:(height / 2) in
+  (* The light changes a little on the way. *)
+  let is_alike (a : Theme.color) (b : Theme.color) =
+    abs (a.r - b.r) <= 8 && abs (a.g - b.g) <= 8 && abs (a.b - b.b) <= 8
+  in
+  check
+    "the player stays"
+    (is_alike (shirt start) (shirt half) && is_alike (shirt half) (shirt arrived));
   check "it moves" (differences start half > 100 && differences half arrived > 100);
-  (* All that differs is a column that was seen before, now in the dark. *)
+  (* All that differs is a column that was seen before, now in the dark, and the side of the
+     next one, that fades into it. *)
   let still =
     let before = scene [ ((0, 0), Human) ] in
-    Picture.draw (Scene.of_view ~before (view ~moved:(1, 0) cells)) ~width ~height
+    Shot.draw (Scene.of_view ~before (view ~moved:(1, 0) cells)) ~width ~height
   in
   let left = differences arrived still in
-  check "it arrives" (left > 100 && left <= 9 * 24);
+  check (Printf.sprintf "it arrives: %d" left) (left > 100 && left <= 9 * 24 * 4 / 3);
   for y = 0 to height - 1 do
-    for x = (width / 2) - (4 * 6) to width - 1 do
-      check "nothing else" (Picture.pixel arrived ~x ~y = Picture.pixel still ~x ~y)
+    for x = (width / 2) - (3 * 6) to width - 1 do
+      check "nothing else" (Shot.pixel arrived ~x ~y = Shot.pixel still ~x ~y)
     done
   done
 ;;
@@ -697,11 +824,11 @@ let test_fading () =
   let before = scene (me :: wall :: gone :: behind) in
   let after = Scene.of_view ~before (view ~moved:(0, 0) [ me; wall; found ]) in
   let pixels ~progress scene (cell_x, cell_y) =
-    let picture = Picture.draw ~progress scene ~width ~height in
+    let picture = Shot.draw ~progress scene ~width ~height in
     let left = ((width - 6) / 2) + (6 * cell_x)
     and top = (height / 2) + (4 * cell_y) in
     List.init 24 (fun i ->
-      Picture.pixel picture ~x:(left + (i mod 6)) ~y:(top + (i / 6)))
+      Shot.pixel picture ~x:(left + (i mod 6)) ~y:(top + (i / 6)))
   in
   let at progress (cell, _) = pixels ~progress after cell in
   let steps cell = List.map (fun progress -> at progress cell) [ 0.; 0.5; 1. ] in
@@ -719,8 +846,17 @@ let test_fading () =
    | _ -> assert false);
   check "from what it was" (at 0. gone = was gone);
   check "to a memory" (at 1. gone <> at 1. nowhere);
-  (* A wall has the same shape when what is around it is no longer seen. *)
-  check "walls don't change" (List.for_all (( = ) (was wall)) (steps wall))
+  (* A wall has the same shape when what is around it is no longer seen: it only gets darker
+     on those sides, here the left and the back. *)
+  List.iter
+    (fun pixels ->
+      List.iteri
+        (fun i ((now : Theme.color), (before : Theme.color)) ->
+          let is_there = i >= 6 && i mod 6 >= 3 in
+          let is_fine = now.g <= before.g && ((not is_there) || now.g >= before.g - 8) in
+          check "walls don't change" is_fine)
+        (List.combine pixels (was wall)))
+    (steps wall)
 ;;
 
 (* A walk through real games: what the scene remembers must be what was last seen in each
@@ -815,7 +951,8 @@ let test_memory () =
   let after = Scene.of_view ~before (view ~moved:(0, 0) [ ((0, 0), Human) ]) in
   let again = Scene.of_view ~before (view [ ((0, 0), Human) ]) in
   let count = differences (draw after) (draw again) in
-  check "remembered" (count >= 40);
+  (* These are two cells on their own, and their sides fade. *)
+  check (Printf.sprintf "remembered: %d" count) (count >= 24);
   check "darker" (differences (draw after) (draw before) >= 40);
   check "a new game" (Scene.remembered again ~x:3 ~y:0 = None)
 ;;
@@ -893,7 +1030,8 @@ let test_news () =
     News.status_line (Scene.of_view (View.Builder.finish builder))
   in
   let is what expected line =
-    check (Printf.sprintf "%s: %s" what line) (line = expected && Notty.I.(width (string Notty.A.empty line)) < 80)
+    let letters = Seq.length (Seq.filter (fun c -> Char.code c land 0xc0 <> 0x80) (String.to_seq line)) in
+    check (Printf.sprintf "%s: %s" what line) (line = expected && letters < 80)
   in
   is
     "human"
@@ -913,20 +1051,39 @@ let test_news () =
     (line ~needed:0 ~countdown:4 ~under:Daylight ~hint:(Straight, 0, 1) Human [])
 ;;
 
+(* At the same time, as some take long. *)
+let in_parallel groups =
+  let start group =
+    match Unix.fork () with
+    | 0 ->
+      group ();
+      exit 0
+    | pid -> pid
+  in
+  let is_ok pid = snd (Unix.waitpid [] pid) = Unix.WEXITED 0 in
+  check "all groups of tests" (List.for_all is_ok (List.map start groups))
+;;
+
 let () =
-  test_memory ();
-  test_news ();
-  test_moves ();
-  test_gliding ();
-  test_fading ();
-  test_nothing_is_hidden ();
-  test_see_through ();
-  test_lamps ();
-  test_heartbeat ();
-  test_scent ();
-  test_lab ();
-  test_unseen_is_dark ();
-  test_any_size ();
-  test_usual_terminal ();
+  in_parallel
+    [ test_nothing_is_hidden;
+      (fun () ->
+        test_memory ();
+        test_news ();
+        test_moves ();
+        test_gliding ();
+        test_fading ();
+        test_see_through ());
+      (fun () ->
+        test_lamps ();
+        test_heartbeat ();
+        test_scent ();
+        test_lab ();
+        test_unseen_is_dark ();
+        test_any_size ();
+        test_crop ();
+        test_light_is_smooth ();
+        test_usual_terminal ())
+    ];
   print_endline "picture: all checks passed"
 ;;
