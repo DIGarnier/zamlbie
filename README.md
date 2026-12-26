@@ -330,7 +330,8 @@ game must not let them.
 9. Zombies see the **tracks** of humans, for 3 seconds: red feet on the floor, brighter as
    they are fresh. Humans don't see them
 10. Humans feel their **heart** beat when a zombie is near on their floor, even behind a wall:
-    the edges of the screen turn red. It doesn't tell where the zombie is
+    the edges of the screen turn red at each beat, faster as it is closer. It doesn't tell
+    where the zombie is
 11. **Lost** zombies smell the nearest human: after 15 seconds without noise or anyone close,
     and as often as long as that lasts, red smoke drifts in from the edge of the screen for 2
     seconds. It comes from one of six arcs, so it only tells roughly where to look, and the last line says

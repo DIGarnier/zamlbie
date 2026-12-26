@@ -1,8 +1,8 @@
 (** Draws a scene in 2.5D: seen from above and a little from the front, so that walls
     have a height. A terminal cell shows two pixels, one above the other. *)
 
-(** How many seconds a scent takes to come or go. *)
-let scent_fades = 0.45
+(** How many seconds what glows on the edges of the screen takes to come or go. *)
+let glow_fades = 0.45
 
 open struct
   (* The ground of a cell, in pixels. *)
@@ -236,24 +236,6 @@ include (struct
     #(brightness, shine)
   ;;
 
-  (* The edges of the screen turn red at each beat, more so when zombies are near. *)
-  let draw_heartbeat t ~progress danger =
-    if danger > 0
-    then (
-      let strength = float danger /. float View.max_danger *. (0.6 -. (0.4 *. progress)) in
-      let depth = float (Int.min t.width t.height) *. 0.17 in
-      Array.iteri
-        (fun i color ->
-          let x = i mod t.width
-          and y = i / t.width in
-          let from_edge =
-            Int.min (Int.min x (t.width - 1 - x)) (Int.min y (t.height - 1 - y))
-          in
-          let amount = strength *. (1. -. (float from_edge /. depth)) in
-          if amount > 0. then t.pixels.(i) <- mix color blood ~amount)
-        t.pixels)
-  ;;
-
   let smooth k = k *. k *. (3. -. (2. *. k))
 
   (* From 0 to 1, as [k] goes from [low] to [high]. *)
@@ -323,13 +305,58 @@ include (struct
 
   (* It takes some time to come and go. *)
   let draw_scents t scene ~age ~time =
-    let come = rise age ~low:0. ~high:scent_fades in
+    let come = rise age ~low:0. ~high:glow_fades in
     let draw = draw_scent t ~time in
     match (Scene.scent_before scene, Scene.scent scene) with
     | Some before, Some now when before = now -> draw ~strength:1. now
     | before, now ->
       Option.iter (draw ~strength:(1. -. come)) before;
       Option.iter (draw ~strength:come) now
+  ;;
+
+  (* How strong a heart beats, from 0 to 1: twice in a row, then it rests. The closer the
+     zombies, the shorter the rest. *)
+  let beat ~time danger =
+    let period = if danger >= 3 then 0.6 else if danger = 2 then 0.85 else 1.1 in
+    let now = Float.rem time period in
+    let pulse ~at =
+      let since = now -. at in
+      if since < 0. then rise since ~low:(-0.09) ~high:0. else Float.exp (-.since /. 0.13)
+    in
+    Float.max (Float.max (pulse ~at:0.) (pulse ~at:period)) (0.7 *. pulse ~at:0.23)
+  ;;
+
+  (* The edges of the screen are red when zombies are near, and close in at each beat. *)
+  let draw_heartbeat t scene ~age ~time =
+    let come = rise age ~low:0. ~high:glow_fades in
+    let before = Scene.danger_before scene
+    and now = (Scene.status scene).danger in
+    let between f = f before +. ((f now -. f before) *. come) in
+    let strength =
+      between (fun danger ->
+        float danger /. float View.max_danger *. (0.4 +. (0.45 *. beat ~time danger)))
+    and squeeze =
+      between (fun danger -> if danger = 0 then 0. else 0.07 *. beat ~time danger)
+    in
+    if strength > 0.
+    then
+      Array.iteri
+        (fun i color ->
+          let x = (float ((2 * (i mod t.width)) + 1) /. float t.width) -. 1.
+          and y = (float ((2 * (i / t.width)) + 1) /. float t.height) -. 1. in
+          let from_middle = Float.hypot x y in
+          if from_middle > 0.5
+          then (
+            let thick = cloud ((2.6 *. x) +. 9.) ((2.6 *. y) +. 9.) (0.6 *. time) in
+            let near_edge =
+              rise
+                (from_middle +. squeeze +. (0.3 *. (thick -. 0.5)))
+                ~low:0.8
+                ~high:1.4
+            in
+            let amount = strength *. near_edge *. (0.75 +. (0.5 *. thick)) in
+            if amount > 0.004 then t.pixels.(i) <- mix color blood ~amount))
+        t.pixels
   ;;
 
   (* How to draw the things of a cell: first the ground, which hides nothing, then what
@@ -523,7 +550,7 @@ include (struct
       t.pixels
   ;;
 
-  let draw ?(progress = 1.) ?(age = scent_fades) ?(time = 0.) scene ~width ~height =
+  let draw ?(progress = 1.) ?(age = glow_fades) ?(time = 0.) scene ~width ~height =
     let #(player_x, player_y) = on_the_way ~progress (Scene.player scene) in
     let player = #(player_x, player_y) in
     let t = create ~width:(Int.max 0 width) ~height:(Int.max 0 height) ~player in
@@ -600,7 +627,7 @@ include (struct
       done;
       List.iter draw_character characters.(y + Scene.reach)
     done;
-    draw_heartbeat t ~progress (Scene.status scene).danger;
+    draw_heartbeat t scene ~age ~time;
     draw_scents t scene ~age ~time;
     t
   ;;
@@ -636,7 +663,7 @@ sig
   (** The player is in the middle. What doesn't fit is left out. [progress] goes from 0,
       when everyone is still where they come from and sees what they did there, to 1.
 
-      Scents move for as long as they are there: [age] is for how many seconds the scene has
+      Scents and heartbeats move for as long as they are there: [age] is for how many seconds the scene has
       been shown, and [time] is in seconds as well, from anywhere. *)
   val draw
     :  ?progress:float

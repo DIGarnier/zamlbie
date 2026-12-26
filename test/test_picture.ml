@@ -177,25 +177,68 @@ let test_lamps () =
 ;;
 
 (* The heart is felt at the edges, and never hides what is around the player. *)
+(* The edges are redder as danger is closer, and at each beat, softly. *)
 let test_heartbeat () =
   let cells = List.init 441 (fun i -> (((i mod 21) - 10, (i / 21) - 10), View.Floor)) in
-  let draw ?(progress = 0.) danger =
-    Picture.draw (Scene.of_view (view ~danger cells)) ~progress ~width:80 ~height:46
+  let try_size (width, height) =
+    let draw ?age ?(time = 0.) scene = Picture.draw ?age ~time scene ~width ~height in
+    let scene ?moved ?before danger = Scene.of_view ?before (view ?moved ~danger cells) in
+    let calm = draw (scene 0) in
+    let red picture ~x ~y =
+      let color = Picture.pixel picture ~x ~y in
+      color.r - Int.max color.g color.b
+    in
+    let every f =
+      for y = 0 to height - 1 do
+        for x = 0 to width - 1 do
+          f ~x ~y
+        done
+      done
+    in
+    let total picture =
+      let total = ref 0 in
+      every (fun ~x ~y -> total := !total + red picture ~x ~y - red calm ~x ~y);
+      !total
+    in
+    let times = List.init 60 (fun i -> float i /. 30.) in
+    for danger = 1 to View.max_danger do
+      let beats = List.map (fun time -> draw ~time (scene danger)) times in
+      let weaker = List.map (fun time -> total (draw ~time (scene (danger - 1)))) times in
+      let reds = List.map total beats in
+      let sum = List.fold_left ( + ) 0 in
+      check "stronger" (sum reds > sum weaker * 5 / 4 && sum reds > 0);
+      let least = List.fold_left Int.min max_int reds
+      and most = List.fold_left Int.max 0 reds in
+      check "it beats" (most > least * 3 / 2);
+      check "it never stops" (least > 0);
+      List.iter
+        (fun picture ->
+          List.iter
+            (fun (x, y) -> check "in every corner" (red picture ~x ~y > red calm ~x ~y + 5))
+            [ (0, 0); (width - 1, 0); (0, height - 1); (width - 1, height - 1) ];
+          every (fun ~x ~y ->
+            let from_middle at size = (float ((2 * at) + 1) /. float size) -. 1. in
+            if Float.hypot (from_middle x width) (from_middle y height) < 0.55
+            then
+              check
+                "the middle is clear"
+                (Picture.pixel picture ~x ~y = Picture.pixel calm ~x ~y)))
+        beats
+    done;
+    (* It comes, changes and goes little by little. *)
+    let still = (0, 0) in
+    let before = scene 0 in
+    let comes = scene ~moved:still ~before 3 in
+    let goes = scene ~moved:still ~before:comes 0 in
+    let at scene age = total (draw ~age scene) in
+    let full = at comes Picture.glow_fades
+    and half = Picture.glow_fades /. 2. in
+    check "comes" (at comes 0. = 0 && at comes half > 0 && at comes half < full);
+    check "goes" (at goes 0. = full && at goes half > 0 && at goes half < full);
+    check "is gone" (at goes Picture.glow_fades = 0);
+    check "not in the next game" (at (scene ~before:comes 0) 0. = 0)
   in
-  let red picture ~x ~y =
-    let color = Picture.pixel picture ~x ~y in
-    color.r - Int.max color.g color.b
-  in
-  for danger = 1 to View.max_danger do
-    let weaker = draw (danger - 1)
-    and picture = draw danger in
-    List.iter
-      (fun (x, y) -> check "stronger" (red picture ~x ~y > red weaker ~x ~y + 10))
-      [ (0, 0); (79, 45); (0, 23); (40, 0) ];
-    check "a beat fades" (red (draw ~progress:1. danger) ~x:0 ~y:0 < red picture ~x:0 ~y:0);
-    let middle picture = Picture.pixel picture ~x:40 ~y:23 in
-    check "the middle is clear" (middle picture = middle (draw 0))
-  done
+  List.iter try_size [ (80, 46); (120, 80) ]
 ;;
 
 (* A scent glows softly, only near the edge on its side, moves, and comes and goes. *)
@@ -284,13 +327,13 @@ let test_scent () =
     let comes = smelling ~moved:still ~before:nothing (1, 0) in
     let stays = smelling ~moved:still ~before:comes (1, 0) in
     let goes = Scene.of_view ~before:stays (view ~moved:still zombie) in
-    let half = Picture.scent_fades /. 2. in
+    let half = Picture.glow_fades /. 2. in
     let at scene age = total (draw ~age scene) in
-    let full = at comes Picture.scent_fades in
+    let full = at comes Picture.glow_fades in
     check "comes" (at comes 0. = 0. && at comes half > 0. && at comes half < full);
     check "stays" (at stays 0. = full && at stays half = full);
     check "goes" (at goes 0. = full && at goes half > 0. && at goes half < full);
-    check "is gone" (at goes Picture.scent_fades = 0. && at goes 100. = 0.);
+    check "is gone" (at goes Picture.glow_fades = 0. && at goes 100. = 0.);
     let turns = smelling ~moved:still ~before:stays (-1, 0) in
     check "goes elsewhere" (at turns 0. = full && at turns half > 0.);
     let other_game = Scene.of_view ~before:stays (view zombie) in

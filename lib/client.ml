@@ -253,10 +253,9 @@ open struct
     ;;
 
     let is_still scene =
-      (Scene.status scene).danger = 0
-      && List.for_all
-           (fun ({ x; y; from_x; from_y; _ } : Scene.character) -> x = from_x && y = from_y)
-           (Scene.characters scene)
+      List.for_all
+        (fun ({ x; y; from_x; from_y; _ } : Scene.character) -> x = from_x && y = from_y)
+        (Scene.characters scene)
     ;;
 
     let rec animate t scene ~(news : news option) ~elapsed =
@@ -270,11 +269,13 @@ open struct
         Mtime.Span.to_float_ns (Mtime.span Mtime.min_stamp now) /. 1e9
       in
       render ~status:t.status ~news:text ~progress ~age ~time t.terminal scene;
-      let smells =
+      let glows =
         Option.is_some (Scene.scent scene)
-        || (Option.is_some (Scene.scent_before scene) && age < Picture.scent_fades)
+        || (Scene.status scene).danger > 0
+        || (age < Picture.glow_fades
+            && (Option.is_some (Scene.scent_before scene) || Scene.danger_before scene > 0))
       in
-      if progress < 1. || smells
+      if progress < 1. || glows
       then (
         Eio.Time.Mono.sleep t.clock frame_duration;
         if Latest.is_empty t.latest then animate t scene ~news ~elapsed)

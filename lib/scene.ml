@@ -69,6 +69,7 @@ include (struct
       grounds : ground option iarray;
       characters : character list;
       scent_before : View.arc option;
+      danger_before : int;
       before : before option
     }
 
@@ -221,14 +222,18 @@ include (struct
     in
     let memory = remember memory ~floor ~at_x ~at_y grounds in
     let is_moved = View.motion view <> Elsewhere in
-    let scent_before = if is_moved then Option.bind before scent else None in
+    let #(scent_before, danger_before) =
+      match before with
+      | Some before when is_moved -> #(scent before, before.status.danger)
+      | Some _ | None -> #(None, 0)
+    in
     let before =
       match (before, View.motion view) with
       | Some before, Moved { dx; dy } when before.floor = floor && is_short ~dx ~dy ->
         Some { old_grounds = before.grounds; old_memory = before.memory; dx; dy }
       | (Some _ | None), (Moved _ | Elsewhere) -> None
     in
-    { floor; at_x; at_y; is_moved; memory; status; grounds; characters; scent_before; before }
+    { floor; at_x; at_y; is_moved; memory; status; grounds; characters; scent_before; danger_before; before }
   ;;
 
   let is_next ~before t = t.is_moved && before.status.stage = t.status.stage
@@ -273,6 +278,7 @@ include (struct
 
   let characters t = t.characters
   let scent_before t = t.scent_before
+  let danger_before t = t.danger_before
 
   let player t =
     match List.find_opt (fun { x; y; _ } -> x = 0 && y = 0) t.characters with
@@ -314,6 +320,9 @@ sig
 
   (** The same in the scene before. *)
   val scent_before : t -> View.arc option
+
+  (** How close danger was in the scene before. *)
+  val danger_before : t -> int
 
   (** Everyone the player sees, including the player. *)
   val characters : t -> character list
