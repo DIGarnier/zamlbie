@@ -102,6 +102,19 @@ open struct
     a.z = b.z && abs (a.x - b.x) + abs (a.y - b.y) = 1
   ;;
 
+  let[@zero_alloc] is_heard { place; is_busy; loud_for; _ } (by : Level.pos) =
+    loud_for > 0
+    || (is_busy
+        && place.z = by.z
+        && Int.max (abs (place.x - by.x)) (abs (place.y - by.y)) <= Rules.hearing)
+  ;;
+
+  let[@zero_alloc] squared_distance (a : Level.pos) (b : Level.pos) =
+    let dx = a.x - b.x
+    and dy = a.y - b.y in
+    (dx * dx) + (dy * dy)
+  ;;
+
   (* More get in each other's way. *)
   let max_repairers = 2
   let max_breakers = 3
@@ -128,8 +141,13 @@ include (struct
       stairs_taken : climb list;
       lunges : rest list;
       facing : (int * move) list;
+      clues : (int * int) list;
+      stairs_up : Level.pos list;
+      stairs_down : Level.pos list;
       ticks : int;
       max_age_of_tracks : int;
+      scent_after : int;
+      scent_lasts : int;
       max_ticks_in_light : int;
       repair_work : int;
       barricade_work : int;
@@ -166,7 +184,12 @@ include (struct
       stairs_taken = [];
       lunges = [];
       facing = [];
+      clues = [];
+      stairs_up = Iarray.to_list (Level.find_all level Stairs_up);
+      stairs_down = Iarray.to_list (Level.find_all level Stairs_down);
       ticks = 0;
+      scent_after = Rules.scent_after rules;
+      scent_lasts = Rules.scent_lasts rules;
       max_age_of_tracks = Rules.max_age_of_tracks rules;
       max_ticks_in_light = Rules.max_ticks_in_light rules;
       repair_work = Rules.repair_work rules;
@@ -305,6 +328,28 @@ include (struct
       (* The cell in the middle of a lunge. *)
       through : Level.pos option
     }
+
+  (* Whether a zombie would see a human there, but for walls. *)
+  let is_close t (zombie : Level.pos) (human : Level.pos) =
+    let sight = (Rules.config t.rules).zombie_view_radius + 1 in
+    zombie.z = human.z && 4 * squared_distance zombie human <= sight * sight
+  ;;
+
+  let clues t generators =
+    let humans = List.filter (fun player -> player.role = Human) t.players in
+    let has_clue { id; pos; _ } =
+      (not (List.mem_assoc id t.clues))
+      || List.exists (fun human -> is_close t pos human.pos) humans
+      || Iarray.exists (fun generator -> is_heard generator pos) generators
+    in
+    List.filter_map
+      (fun player ->
+        match player.role with
+        | Human -> None
+        | Zombie when has_clue player -> Some (player.id, t.ticks)
+        | Zombie -> Some (player.id, List.assoc player.id t.clues))
+      t.players
+  ;;
 
   let step ?(acts = fun _ -> false) t ~moves ~elapsed =
     let t = drop_shelves t ~acts in
@@ -466,6 +511,7 @@ include (struct
     let repaired = count generators - count t.generators in
     { t with
       generators;
+      clues = clues t generators;
       shelves = Iarray.map (break t) t.shelves;
       still_needed = Int.max 0 (t.still_needed - repaired)
     }
@@ -492,8 +538,14 @@ sig
           (** Only the last ones, which can't be taken back yet. *)
       lunges : rest list;  (** Only of those who can't lunge yet. *)
       facing : (int * move) list;  (** Where zombies last went, or tried to. *)
+      clues : (int * int) list;
+          (** When each zombie last had a human close to them, or heard one, or became one. *)
+      stairs_up : Level.pos list;
+      stairs_down : Level.pos list;
       ticks : int;  (** Since the start. *)
       max_age_of_tracks : int;  (** In ticks. *)
+      scent_after : int;
+      scent_lasts : int;
       max_ticks_in_light : int;
       repair_work : int;  (** What it takes to repair a generator. *)
       barricade_work : int;  (** What it takes to break a shelf that fell. *)
@@ -746,11 +798,61 @@ open struct
       danger from players (Int.max worst level)
   ;;
 
-  let[@zero_alloc] is_heard { place; is_busy; loud_for; _ } (by : Level.pos) =
-    loud_for > 0
-    || (is_busy
-        && place.z = by.z
-        && Int.max (abs (place.x - by.x)) (abs (place.y - by.y)) <= Rules.hearing)
+  let[@zero_alloc] rec last_clue id = function
+    | [] -> 0
+    | (other, tick) :: _ when Int.equal other id -> tick
+    | _ :: others -> last_clue id others
+  ;;
+
+  (* For a while each time they have been lost for that long. *)
+  let[@zero_alloc] smells t viewer =
+    match viewer.role with
+    | Human -> false
+    | Zombie ->
+      let lost_for = t.ticks - last_clue viewer.id t.clues in
+      lost_for >= t.scent_after && lost_for mod t.scent_after < t.scent_lasts
+  ;;
+
+  (* On the closest floor first. *)
+  let[@zero_alloc] is_closer ~(from : Level.pos) (a : Level.pos) (b : Level.pos) =
+    let floors = Int.compare (abs (a.z - from.z)) (abs (b.z - from.z)) in
+    floors < 0 || (floors = 0 && squared_distance from a < squared_distance from b)
+  ;;
+
+  let[@zero_alloc] rec closest ~from (best : Level.pos or_null) places : Level.pos or_null =
+    match (places, best) with
+    | [], _ -> best
+    | place :: places, This best when not (is_closer ~from place best) ->
+      closest ~from (This best) places
+    | place :: places, _ -> closest ~from (This place) places
+  ;;
+
+  let[@zero_alloc] rec closest_human ~from (best : Level.pos or_null) players
+    : Level.pos or_null
+    =
+    match (players, best) with
+    | [], _ -> best
+    | { role = Zombie; _ } :: players, _ -> closest_human ~from best players
+    | { pos; _ } :: players, This best when not (is_closer ~from pos best) ->
+      closest_human ~from (This best) players
+    | { pos; _ } :: players, _ -> closest_human ~from (This pos) players
+  ;;
+
+  let[@zero_alloc] draw_scent builder t viewer =
+    let from = viewer.pos in
+    let show way (place : Level.pos or_null) =
+      match place with
+      | Null -> ()
+      | This { x; y; _ } -> View.Builder.set_scent builder way ~dx:(x - from.x) ~dy:(y - from.y)
+    in
+    match closest_human ~from Null t.players with
+    | Null -> ()
+    | This { z; _ } as human ->
+      if z = from.z
+      then show Straight human
+      else if z > from.z
+      then show By_stairs_up (closest ~from Null t.stairs_up)
+      else show By_stairs_down (closest ~from Null t.stairs_down)
   ;;
 
   (* Which generator a player would go to, or -1. [least] is how far it is. *)
@@ -936,6 +1038,7 @@ open struct
     let catches = count_catches viewer.id 0 t.catchers in
     let countdown = countdown t viewer in
     View.Builder.set_status builder stage ~needed ~danger ~seconds_left ~catches ~countdown;
+    if smells t viewer then draw_scent builder t viewer;
     if needed = 0 && viewer.role = Human
     then point_to builder t viewer t.to_exits
     else (

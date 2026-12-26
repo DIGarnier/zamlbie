@@ -68,6 +68,7 @@ include (struct
       (* Row by row, [None] where the player sees nothing. *)
       grounds : ground option iarray;
       characters : character list;
+      scent_before : View.arc option;
       before : before option
     }
 
@@ -167,6 +168,8 @@ include (struct
     !memory
   ;;
 
+  let scent t = Option.map snd t.status.scent
+
   let of_view ?before view =
     let grounds = Array.make (side * side) None
     and people = Array.make (side * side) None in
@@ -218,13 +221,14 @@ include (struct
     in
     let memory = remember memory ~floor ~at_x ~at_y grounds in
     let is_moved = View.motion view <> Elsewhere in
+    let scent_before = if is_moved then Option.bind before scent else None in
     let before =
       match (before, View.motion view) with
       | Some before, Moved { dx; dy } when before.floor = floor && is_short ~dx ~dy ->
         Some { old_grounds = before.grounds; old_memory = before.memory; dx; dy }
       | (Some _ | None), (Moved _ | Elsewhere) -> None
     in
-    { floor; at_x; at_y; is_moved; memory; status; grounds; characters; before }
+    { floor; at_x; at_y; is_moved; memory; status; grounds; characters; scent_before; before }
   ;;
 
   let is_next ~before t = t.is_moved && before.status.stage = t.status.stage
@@ -268,6 +272,7 @@ include (struct
   ;;
 
   let characters t = t.characters
+  let scent_before t = t.scent_before
 
   let player t =
     match List.find_opt (fun { x; y; _ } -> x = 0 && y = 0) t.characters with
@@ -303,6 +308,12 @@ sig
 
   (** Whether the player sees the place, compared to the scene before. *)
   val sight : t -> x:int -> y:int -> sight
+
+  (** Where the player smells someone. *)
+  val scent : t -> View.arc option
+
+  (** The same in the scene before. *)
+  val scent_before : t -> View.arc option
 
   (** Everyone the player sees, including the player. *)
   val characters : t -> character list

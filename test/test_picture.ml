@@ -29,6 +29,7 @@ let view
   ?(catches = 0)
   ?(countdown = 0)
   ?(under = View.Floor)
+  ?scent
   cells
   =
   let builder = View.Builder.create ~max_cells:(1 + (2 * List.length cells)) in
@@ -37,6 +38,7 @@ let view
   View.Builder.add builder ~x:0 ~y:0 under;
   View.Builder.take_as_under builder;
   Option.iter (fun (dx, dy) -> View.Builder.set_moved builder ~dx ~dy) moved;
+  Option.iter (fun (way, dx, dy) -> View.Builder.set_scent builder way ~dx ~dy) scent;
   (* As the server does: what people stand on, then people. *)
   let is_someone (_, tile) = tile = View.Human || tile = Zombie in
   let people, grounds = List.partition is_someone cells in
@@ -194,6 +196,107 @@ let test_heartbeat () =
     let middle picture = Picture.pixel picture ~x:40 ~y:23 in
     check "the middle is clear" (middle picture = middle (draw 0))
   done
+;;
+
+(* A scent glows softly, only near the edge on its side, moves, and comes and goes. *)
+let test_scent () =
+  let zombie = [ ((0, 0), View.Zombie) ] in
+  let sides =
+    [ (View.Left, (-1, 0)); (Right, (1, 0)); (Up_left, (-1, -2)); (Up_right, (1, -2));
+      (Down_left, (-1, 2)); (Down_right, (1, 2))
+    ]
+  in
+  let try_size (width, height) =
+    let draw ?age ?(time = 0.) scene = Picture.draw ?age ~time scene ~width ~height in
+    let smelling ?moved ?before (dx, dy) =
+      Scene.of_view ?before (view ?moved ~scent:(Straight, dx, dy) zombie)
+    in
+    let nothing = Scene.of_view (view zombie) in
+    let without = draw nothing in
+    (* How much redder each pixel is, and in all. *)
+    let glow picture ~x ~y =
+      (Picture.pixel picture ~x ~y).r - (Picture.pixel without ~x ~y).r
+    in
+    let sum f =
+      let sum = ref 0. in
+      for y = 0 to height - 1 do
+        for x = 0 to width - 1 do
+          sum := !sum +. f ~x ~y
+        done
+      done;
+      !sum
+    in
+    let total picture = sum (fun ~x ~y -> float (glow picture ~x ~y)) in
+    let from_middle at size = float ((2 * at) + 1 - size) in
+    let try_side (arc, towards) time =
+      check "the arc" (View.arc_towards ~dx:(fst towards) ~dy:(snd towards) = arc);
+      let scene = smelling towards in
+      let picture = draw ~time scene in
+      let along ~x ~y =
+        Float.atan2 (from_middle y height) (from_middle x width) *. 180. /. Float.pi
+      in
+      let weighted f = sum (fun ~x ~y -> float (glow picture ~x ~y) *. f ~x ~y) in
+      let middle_x = weighted (fun ~x ~y:_ -> from_middle x width)
+      and middle_y = weighted (fun ~x:_ ~y -> from_middle y height) in
+      let turn = Float.atan2 middle_y middle_x *. 180. /. Float.pi in
+      let expected =
+        match arc with
+        | Right -> 0.
+        | Down_right -> 60.
+        | Down_left -> 120.
+        | Left -> 180.
+        | Up_left -> 240.
+        | Up_right -> 300.
+      in
+      let apart a = Float.abs (a -. (360. *. Float.round (a /. 360.))) in
+      check (Printf.sprintf "on its side: %.0f %.0f" turn expected) (apart (turn -. expected) < 20.);
+      let largest = ref 0 in
+      for y = 0 to height - 1 do
+        for x = 0 to width - 1 do
+          let here = glow picture ~x ~y in
+          largest := Int.max !largest here;
+          if here > 0
+          then (
+            check "not around" (apart (along ~x ~y -. expected) <= 45.);
+            check
+              "not in the middle"
+              (Float.hypot
+                 (from_middle x width /. float width)
+                 (from_middle y height /. float height)
+               > 0.6));
+          (* On a large screen, where there are pixels for it. *)
+          if width >= 200 && x > 0 && y > 0
+          then
+            check
+              "soft"
+              (abs (here - glow picture ~x:(x - 1) ~y) < 45
+               && abs (here - glow picture ~x ~y:(y - 1)) < 45)
+        done
+      done;
+      check (Printf.sprintf "bright enough: %d" !largest) (!largest > 90);
+      check "it moves" (differences picture (draw ~time:(time +. 0.5) scene) > 20);
+      check
+        "little by little"
+        (differences picture (draw ~time:(time +. 0.03) scene) * 50 < width * height)
+    in
+    List.iter (fun side -> List.iter (try_side side) [ 0.; 1.3; 1e6 ]) sides;
+    let still = (0, 0) in
+    let comes = smelling ~moved:still ~before:nothing (1, 0) in
+    let stays = smelling ~moved:still ~before:comes (1, 0) in
+    let goes = Scene.of_view ~before:stays (view ~moved:still zombie) in
+    let half = Picture.scent_fades /. 2. in
+    let at scene age = total (draw ~age scene) in
+    let full = at comes Picture.scent_fades in
+    check "comes" (at comes 0. = 0. && at comes half > 0. && at comes half < full);
+    check "stays" (at stays 0. = full && at stays half = full);
+    check "goes" (at goes 0. = full && at goes half > 0. && at goes half < full);
+    check "is gone" (at goes Picture.scent_fades = 0. && at goes 100. = 0.);
+    let turns = smelling ~moved:still ~before:stays (-1, 0) in
+    check "goes elsewhere" (at turns 0. = full && at turns half > 0.);
+    let other_game = Scene.of_view ~before:stays (view zombie) in
+    check "not in the next game" (at other_game 0. = 0.)
+  in
+  List.iter try_size [ (80, 46); (200, 100); (60, 90) ]
 ;;
 
 let test_unseen_is_dark () =
@@ -531,6 +634,13 @@ let test_news () =
   check "on it" (has "SPACE" (advice ~under:Shelf Human []));
   check "not for zombies" (has "lunges" (advice ~under:Shelf Zombie []));
   let barricade = at_side (Barricade { planks = 1 }) in
+  let smell way =
+    let cells = cells ~around:[] View.Zombie in
+    News.advice (Scene.of_view (view ~scent:(way, 3, 0) cells))
+  in
+  check "smell" (smell Straight = Some "You smell a human");
+  check "smell upstairs" (smell By_stairs_up = Some "You smell a human upstairs");
+  check "smell downstairs" (smell By_stairs_down = Some "You smell a human downstairs");
   check "breaking" (has "Breaking" (advice Zombie barricade) && advice Human barricade = None);
   check "light" (has "Safe" (advice ~under:Daylight Human []));
   (* The line and what matters in it fit in 80 columns. *)
@@ -576,6 +686,7 @@ let () =
   test_see_through ();
   test_lamps ();
   test_heartbeat ();
+  test_scent ();
   test_unseen_is_dark ();
   test_any_size ();
   test_usual_terminal ();

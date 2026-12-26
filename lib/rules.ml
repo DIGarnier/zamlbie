@@ -117,6 +117,13 @@ let rest_after_lunge t = ticks t ~seconds:5.
 (** How far zombies hear someone repair a generator on their floor, in cells. *)
 let hearing = 7
 
+(** After how long with nobody as close as they can see, and no noise, a zombie is lost and
+    smells the nearest human. It comes back as often. *)
+let scent_after t = ticks t ~seconds:15.
+
+(** For how long they smell it. *)
+let scent_lasts t = ticks t ~seconds:2.
+
 (** The work to repair a generator, in ticks for one human. *)
 let repair_work t = ticks t ~seconds:8.
 

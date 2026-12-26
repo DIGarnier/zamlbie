@@ -1148,6 +1148,80 @@ let test_daylight () =
 (* Nobody gets there faster than who does nothing but follow the arrow. When the best is to
    take a staircase back, which is rare, they have to wait for it. *)
 (* A staircase is only worth it if it is shorter: it could be the one they have just taken. *)
+(* Lost zombies smell the nearest human, for a while and not exactly. *)
+let test_scent () =
+  let rules = rules { default with width = 20; height = 20; number_of_floor = 3; tick_delta = 1. } in
+  let level =
+    Level.init ~width:20 ~height:20 ~floors:3 (fun { x; y; z } ->
+      match (x, y, z) with
+      | 2, 10, (0 | 1) -> Stairs_up
+      | 2, 10, _ | 17, 10, 1 -> Stairs_down
+      | 8, 10, 0 -> Wall
+      | _ -> Empty)
+  in
+  let at id (role : Game.role) x y z = { Game.id; role; pos = { x; y; z } } in
+  let canvas = Game.canvas () in
+  let scent game id = (View.status (Option.get (Game.view game canvas id))).scent in
+  let zombie = at 1 Zombie 10 10 0 in
+  (* What each tick brings to who doesn't move. *)
+  let wait ?(until = 40) players =
+    let rec go game tick =
+      if tick > until
+      then []
+      else (
+        let game = step game [] in
+        let now = scent game 1 in
+        now :: go game (tick + 1))
+    in
+    go (Game.make_unsafe rules level players) 1
+  in
+  let smelled scents = List.sort_uniq compare (List.filter_map Fun.id scents) in
+  let far = wait [ zombie; at 2 Human 19 11 0 ] in
+  let when_ =
+    List.concat (List.mapi (fun i s -> if Option.is_some s then [ i + 1 ] else []) far)
+  in
+  (* The first tick is when they had not started. *)
+  check "for 2 s every 15 s" (when_ = [ 16; 17; 31; 32 ]);
+  let arcs =
+    [ (19, 11, View.Right); (10, 1, Up_right); (15, 1, Up_right); (5, 1, Up_left);
+      (1, 9, Left); (1, 18, Down_left); (12, 19, Down_right); (19, 3, Right); (19, 2, Up_right); (19, 19, Down_right)
+    ]
+  in
+  List.iter
+    (fun (x, y, arc) ->
+      let smelled = smelled (wait [ zombie; at 2 Human x y 0 ]) in
+      check (Printf.sprintf "arc to %d %d" x y) (smelled = [ (Straight, arc) ]))
+    arcs;
+  check "close, even behind a wall" (smelled (wait [ zombie; at 2 Human 7 10 0 ]) = []);
+  check "as far as they see" (smelled (wait [ zombie; at 2 Human 14 10 0 ]) = []);
+  check "not further" (smelled (wait [ zombie; at 2 Human 15 10 0 ]) = [ (Straight, Right) ]);
+  check
+    "the nearest"
+    (smelled (wait [ zombie; at 2 Human 1 10 0; at 3 Human 10 16 0; at 4 Human 18 10 0 ])
+     = [ (Straight, Down_right) ]);
+  check
+    "this floor first"
+    (smelled (wait [ zombie; at 2 Human 10 10 1; at 3 Human 10 1 0 ]) = [ (Straight, Up_right) ]);
+  check "upstairs" (smelled (wait [ zombie; at 2 Human 19 10 1 ]) = [ (By_stairs_up, Left) ]);
+  check "two floors up" (smelled (wait [ zombie; at 2 Human 19 1 2 ]) = [ (By_stairs_up, Left) ]);
+  check
+    "downstairs, by the closest"
+    (smelled (wait [ at 1 Zombie 13 10 1; at 2 Human 1 1 0 ]) = [ (By_stairs_down, Right) ]);
+  check "not for humans" (smelled (wait [ at 1 Human 10 10 0; at 2 Zombie 19 10 0 ]) = []);
+  (* Meeting someone starts it all again. *)
+  let game = ref (Game.make_unsafe rules level [ at 1 Zombie 10 10 0; at 2 Human 15 10 0 ]) in
+  let go moves = game := step !game moves in
+  for _ = 1 to 10 do go [] done;
+  go [ (2, `Left) ];
+  go [ (2, `Right) ];
+  for _ = 1 to 13 do
+    go [];
+    check "not lost yet" (scent !game 1 = None)
+  done;
+  go [];
+  check "lost again" (scent !game 1 = Some (Straight, Right))
+;;
+
 let test_ties () =
   let canvas = Game.canvas () in
   let ties = ref 0 in
@@ -1966,6 +2040,7 @@ let () =
   test_objectives ();
   test_arrows ();
   test_ties ();
+  test_scent ();
   test_symmetry ();
   test_steps ();
   test_variety ();

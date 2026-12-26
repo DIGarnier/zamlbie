@@ -1,6 +1,9 @@
 (** Draws a scene in 2.5D: seen from above and a little from the front, so that walls
     have a height. A terminal cell shows two pixels, one above the other. *)
 
+(** How many seconds a scent takes to come or go. *)
+let scent_fades = 0.45
+
 open struct
   (* The ground of a cell, in pixels. *)
   let cell_width = 6
@@ -251,6 +254,84 @@ include (struct
         t.pixels)
   ;;
 
+  let smooth k = k *. k *. (3. -. (2. *. k))
+
+  (* From 0 to 1, as [k] goes from [low] to [high]. *)
+  let rise k ~low ~high = smooth (Float.max 0. (Float.min 1. ((k -. low) /. (high -. low))))
+
+  (* Something between 0 and 1 for any place, that changes little by little around it. *)
+  let noise x y z =
+    let at_corner x y z =
+      let h = (x * 374_761_393) + (y * 668_265_263) + (z * 1_440_662_683) in
+      let h = (h lxor ((h land 0xffff_ffff) lsr 13)) * 1_274_126_177 in
+      float ((h lxor (h lsr 16)) land 0xffff) /. 65_535.
+    in
+    let x0 = Float.floor x
+    and y0 = Float.floor y
+    and z0 = Float.floor z in
+    let kx = smooth (x -. x0)
+    and ky = smooth (y -. y0)
+    and kz = smooth (z -. z0) in
+    let x = Float.to_int x0
+    and y = Float.to_int y0
+    and z = Float.to_int z0 in
+    let between a b k = a +. ((b -. a) *. k) in
+    let along y z = between (at_corner x y z) (at_corner (x + 1) y z) kx in
+    let across z = between (along y z) (along (y + 1) z) ky in
+    between (across z) (across (z + 1)) kz
+  ;;
+
+  (* The same with some smaller details. *)
+  let cloud x y z =
+    (0.75 *. noise x y z) +. (0.25 *. noise (2.1 *. x) (2.1 *. y) (1.7 *. z))
+  ;;
+
+  (* What a zombie smells drifts in like smoke from a sixth of the edges of the screen, the
+     one it comes from. [time] is in seconds. *)
+  let draw_scent t ~time ~strength arc =
+    let middle =
+      match (arc : View.arc) with
+      | Right -> 0.
+      | Down_right -> 60.
+      | Down_left -> 120.
+      | Left -> 180.
+      | Up_left -> 240.
+      | Up_right -> 300.
+    in
+    Array.iteri
+      (fun i color ->
+        (* From the middle, twice the distance. *)
+        let x = float ((2 * (i mod t.width)) + 1 - t.width)
+        and y = float ((2 * (i / t.width)) + 1 - t.height) in
+        let from_middle = Float.hypot (x /. float t.width) (y /. float t.height) in
+        let turn = (Float.atan2 y x *. 180. /. Float.pi) -. middle in
+        let turn = turn -. (360. *. Float.round (turn /. 360.)) in
+        if strength > 0. && from_middle > 0.6 && Float.abs turn < 45.
+        then (
+          (* It goes to the middle, and curls on its way. *)
+          let along = turn /. 20.
+          and inwards = (from_middle *. 3.2) +. (0.7 *. time) in
+          let curl = cloud along inwards (0.5 *. time) -. 0.5 in
+          let thick = cloud (along +. (0.9 *. curl) +. 40.) (inwards +. (0.6 *. curl)) (0.35 *. time) in
+          let sideways = 1. -. rise (Float.abs (turn +. (18. *. curl))) ~low:0. ~high:40.
+          and near_edge = rise (from_middle +. (0.35 *. (thick -. 0.5))) ~low:0.62 ~high:1.15 in
+          let amount = strength *. sideways *. near_edge *. (0.7 +. (0.6 *. thick)) in
+          if amount > 0.004
+          then t.pixels.(i) <- mix color blood ~amount:(Float.min 0.95 amount)))
+      t.pixels
+  ;;
+
+  (* It takes some time to come and go. *)
+  let draw_scents t scene ~age ~time =
+    let come = rise age ~low:0. ~high:scent_fades in
+    let draw = draw_scent t ~time in
+    match (Scene.scent_before scene, Scene.scent scene) with
+    | Some before, Some now when before = now -> draw ~strength:1. now
+    | before, now ->
+      Option.iter (draw ~strength:(1. -. come)) before;
+      Option.iter (draw ~strength:come) now
+  ;;
+
   (* How to draw the things of a cell: first the ground, which hides nothing, then what
      stands on it. The shape of walls depends on what is [known] to be around, seen or not:
      it must not change with the light. [opacity] is for a whole cell. *)
@@ -442,7 +523,7 @@ include (struct
       t.pixels
   ;;
 
-  let draw ?(progress = 1.) scene ~width ~height =
+  let draw ?(progress = 1.) ?(age = scent_fades) ?(time = 0.) scene ~width ~height =
     let #(player_x, player_y) = on_the_way ~progress (Scene.player scene) in
     let player = #(player_x, player_y) in
     let t = create ~width:(Int.max 0 width) ~height:(Int.max 0 height) ~player in
@@ -520,6 +601,7 @@ include (struct
       List.iter draw_character characters.(y + Scene.reach)
     done;
     draw_heartbeat t ~progress (Scene.status scene).danger;
+    draw_scents t scene ~age ~time;
     t
   ;;
 
@@ -552,8 +634,18 @@ sig
   type t
 
   (** The player is in the middle. What doesn't fit is left out. [progress] goes from 0,
-      when everyone is still where they come from and sees what they did there, to 1. *)
-  val draw : ?progress:float -> Scene.t -> width:int -> height:int -> t
+      when everyone is still where they come from and sees what they did there, to 1.
+
+      Scents move for as long as they are there: [age] is for how many seconds the scene has
+      been shown, and [time] is in seconds as well, from anywhere. *)
+  val draw
+    :  ?progress:float
+    -> ?age:float
+    -> ?time:float
+    -> Scene.t
+    -> width:int
+    -> height:int
+    -> t
 
   (** Whether all that the scene has fits in the picture, except for the furthest walls. *)
   val shows : t -> Scene.t -> bool

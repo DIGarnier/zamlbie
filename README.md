@@ -131,11 +131,12 @@ Every message is a byte telling what it is, followed by its content
 | `U` floor motion status cells | what the player sees: the floor, how far they went in x and y since their last update (two signed 16 bit numbers, both -32768 in the first update of a game), the status, then 3 bytes per visible cell, its x and y relative to the player (signed) and its tile, then the same for each visible player, who hides nothing (`lib/view.ml`) |
 | `G` standing | game over: what became of the player (`E`scaped, `I`nfected, `L`eft behind, or first `Z`ombie), whether they are ready for the next game (`R` or `-`), then 10 numbers of 16 bits: how many escaped, were infected and were left behind, how many humans the player caught, the games played, their points, the most points anyone has, how many players are there, how many are ready, and in how many seconds the next game starts (65535 if it waits). Sent again when any of it changes. A `U` means that the next game has started |
 
-The status is what players know besides what they see, in 9 bytes: whether they wait, play or
+The status is what players know besides what they see, in 10 bytes: whether they wait, play or
 watch, the generators to repair, how close danger is, which way to go, the seconds left
-(16 bits), the tile they stand on, how many humans they caught, and in how many seconds the
-daylight gets them out. As the client must never be told where things are, danger is only a
-number from 0 to 3, and a way to go is one of 8 directions, sometimes by a staircase.
+(16 bits), the tile they stand on, how many humans they caught, in how many seconds the
+daylight gets them out, and what they smell. As the client must never be told where things are,
+danger is only a number from 0 to 3, a way to go is one of 8 directions, sometimes by a
+staircase, and a scent is one of 6.
 
 The client sends `u`, `d`, `l` or `r` to move, `b` to drop a shelf or lunge, `p` to play again and `q`
 to quit.
@@ -330,6 +331,10 @@ game must not let them.
    they are fresh. Humans don't see them
 10. Humans feel their **heart** beat when a zombie is near on their floor, even behind a wall:
     the edges of the screen turn red. It doesn't tell where the zombie is
+11. **Lost** zombies smell the nearest human: after 15 seconds without noise or anyone close,
+    and as often as long as that lasts, red smoke drifts in from the edge of the screen for 2
+    seconds. It comes from one of six arcs, so it only tells roughly where to look, and the last line says
+    if it is upstairs or downstairs. The arc is then towards the staircase
 
 The last line of the screen tells humans which way the next generator or exit is, and
 zombies which way noise comes from. They have to find the exits themselves. The arrow is the

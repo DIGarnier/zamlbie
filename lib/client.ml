@@ -162,11 +162,11 @@ open struct
     I.(void 0 1 <-> hsnap columns text)
   ;;
 
-  let render ~status ~news ~progress terminal scene =
+  let render ~status ~news ~progress ~age ~time terminal scene =
     let columns, rows = Notty_eio.Term.size terminal in
     let status = News.status_line scene ^ " | " ^ status in
     (* The last line is for the status. *)
-    let picture = Picture.draw ~progress scene ~width:columns ~height:(2 * (rows - 1)) in
+    let picture = Picture.draw ~progress ~age ~time scene ~width:columns ~height:(2 * (rows - 1)) in
     let status =
       if progress < 1. || Picture.shows picture scene
       then status
@@ -264,8 +264,17 @@ open struct
         if is_still scene then 1. else Float.min 1. (elapsed () /. move_duration)
       in
       let text = Option.map (fun { text; _ } -> text) news in
-      render ~status:t.status ~news:text ~progress t.terminal scene;
-      if progress < 1.
+      let age = elapsed ()
+      and time =
+        let now = Eio.Time.Mono.now t.clock in
+        Mtime.Span.to_float_ns (Mtime.span Mtime.min_stamp now) /. 1e9
+      in
+      render ~status:t.status ~news:text ~progress ~age ~time t.terminal scene;
+      let smells =
+        Option.is_some (Scene.scent scene)
+        || (Option.is_some (Scene.scent_before scene) && age < Picture.scent_fades)
+      in
+      if progress < 1. || smells
       then (
         Eio.Time.Mono.sleep t.clock frame_duration;
         if Latest.is_empty t.latest then animate t scene ~news ~elapsed)

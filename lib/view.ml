@@ -42,6 +42,28 @@ type way =
   | By_stairs_up
   | By_stairs_down
 
+(** A sixth of what is around the player, towards one of the edges of the screen. *)
+type arc =
+  | Left
+  | Right
+  | Up_left
+  | Up_right
+  | Down_left
+  | Down_right
+
+(** Which one a place is in, from how many cells away it is. *)
+let[@zero_alloc] arc_towards ~dx ~dy =
+  (* A third of a turn for the sides, on a screen where cells are 6 by 4 pixels. *)
+  if 15 * abs dy <= 13 * abs dx
+  then if dx < 0 then Left else Right
+  else (
+    match (dy < 0, dx < 0) with
+    | true, true -> Up_left
+    | true, false -> Up_right
+    | false, true -> Down_left
+    | false, false -> Down_right)
+;;
+
 (** What the player knows besides what they see. *)
 type status =
   { stage : stage;
@@ -51,6 +73,9 @@ type status =
     (** Where to go, as the direction of a step: both numbers are from -1 to 1. For a human
         it is to repair a generator, then to an exit. For a zombie it is where noise comes
         from. It is the start of the shortest way, and not through walls. *)
+    scent : (way * arc) option;
+    (** Where a lost zombie smells the nearest human, through walls. If it is on another floor
+        it is where the staircase is. *)
     seconds_left : int;  (** Before the time is up. *)
     under : tile;  (** What the player stands on, where the view shows the player. *)
     catches : int;  (** How many humans they have infected in this game. *)
@@ -79,7 +104,7 @@ let max_offset = 10
 include (struct
   (* The floor, the motion as two signed 16 bit numbers, and the status: a byte for each of
      the stage, what is needed, the danger and the hint, then the time as 16 bits, and a byte
-     for each of what is under the player, their catches and their countdown. Then 3
+     for each of what is under the player, their catches, their countdown and the scent. Then 3
      bytes per visible cell: its position relative to the player, as two signed bytes, and
      its tile. Then the same for everyone who stands on one, starting with the player. *)
   type t = string
@@ -92,7 +117,8 @@ include (struct
   let at_under = 11
   let at_catches = 12
   let at_countdown = 13
-  let header = 14
+  let at_scent = 14
+  let header = 15
   let cell_size = 3
   let first_lamp = 10
   let shelf = first_lamp + lamps + 1
@@ -177,6 +203,37 @@ include (struct
     | Some _ | None -> None
   ;;
 
+  let[@zero_alloc] int_of_arc = function
+    | Left -> 0
+    | Right -> 1
+    | Up_left -> 2
+    | Up_right -> 3
+    | Down_left -> 4
+    | Down_right -> 5
+  ;;
+
+  (* 0 is no scent. Those that follow are the 6 arcs for each way. *)
+  let[@zero_alloc] int_of_scent way arc =
+    let way =
+      match way with
+      | Straight -> 0
+      | By_stairs_up -> 1
+      | By_stairs_down -> 2
+    in
+    1 + (6 * way) + int_of_arc arc
+  ;;
+
+  (* [None] if it is not valid. *)
+  let scent_of_int =
+    let arcs = [ Left; Right; Up_left; Up_right; Down_left; Down_right ] in
+    let all =
+      List.concat_map
+        (fun way -> List.map (fun arc -> Some (way, arc)) arcs)
+        [ Straight; By_stairs_up; By_stairs_down ]
+    in
+    List.nth_opt (None :: all)
+  ;;
+
   let to_string t = t
 
   (* Stands for [Elsewhere], in both numbers. *)
@@ -197,6 +254,7 @@ include (struct
        && Option.is_some (stage_of_int (Char.code s.[at_stage]))
        && Char.code s.[at_danger] <= max_danger
        && Option.is_some (hint_of_int (Char.code s.[at_hint]))
+       && Option.is_some (scent_of_int (Char.code s.[at_scent]))
        && Option.is_some (tile_of_int (Char.code s.[at_under]))
        && Seq.for_all is_valid (Seq.init cells Fun.id)
     then Some s
@@ -211,6 +269,7 @@ include (struct
       needed = byte at_needed;
       danger = byte at_danger;
       hint = Option.get (hint_of_int (byte at_hint));
+      scent = Option.get (scent_of_int (byte at_scent));
       seconds_left = String.get_uint16_be t at_seconds;
       under = Option.get (tile_of_int (byte at_under));
       catches = byte at_catches;
@@ -266,6 +325,10 @@ include (struct
       if abs dx > 1 || abs dy > 1 || (dx = 0 && dy = 0)
       then invalid_arg "View.Builder.set_hint";
       set_byte t at_hint (int_of_hint way ~dx ~dy) ~max:255
+    ;;
+
+    let[@zero_alloc] set_scent t way ~dx ~dy =
+      set_byte t at_scent (int_of_scent way (arc_towards ~dx ~dy)) ~max:255
     ;;
 
     let[@zero_alloc] set_moved t ~dx ~dy =
@@ -341,7 +404,7 @@ sig
     val create : max_cells:int -> t
 
     (** Unless set, the motion is [Elsewhere], the status is to be waiting on the floor,
-        and there is no hint. *)
+        and there is no hint and no scent. *)
     val start : t -> floor:int -> unit [@@zero_alloc]
 
     val set_moved : t -> dx:int -> dy:int -> unit [@@zero_alloc]
@@ -358,6 +421,10 @@ sig
     [@@zero_alloc]
 
     val set_hint : t -> way -> dx:int -> dy:int -> unit [@@zero_alloc]
+
+    (** From how many cells away it comes. *)
+    val set_scent : t -> way -> dx:int -> dy:int -> unit [@@zero_alloc]
+
     val add : t -> x:int -> y:int -> tile -> unit [@@zero_alloc]
 
     (** The same as adding a [Generator], without having to make one. *)

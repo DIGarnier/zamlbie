@@ -66,15 +66,17 @@ let advice scene =
     | Barricade _ -> true
     | _ -> false
   in
-  let { View.stage; needed; under; countdown; _ } = Scene.status scene in
+  let { View.stage; needed; under; countdown; scent; _ } = Scene.status scene in
   match (stage, (Scene.player scene).role) with
   | (Waiting | Watching), _ -> None
   | Playing, Zombie ->
-    if is_near is_barricade sides
-    then Some "Breaking it"
-    else if countdown > 0
-    then Some (Printf.sprintf "Lunge in %d s" countdown)
-    else Some "SPACE lunges"
+    (match scent with
+     | _ when is_near is_barricade sides -> Some "Breaking it"
+     | Some (Straight, _) -> Some "You smell a human"
+     | Some (By_stairs_up, _) -> Some "You smell a human upstairs"
+     | Some (By_stairs_down, _) -> Some "You smell a human downstairs"
+     | None when countdown > 0 -> Some (Printf.sprintf "Lunge in %d s" countdown)
+     | None -> Some "SPACE lunges")
   | Playing, Human ->
     if under = Daylight
     then Some (Printf.sprintf "Safe here, out in %d s" countdown)
