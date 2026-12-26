@@ -50,8 +50,8 @@ open struct
   end = struct
     type t = int
 
-    (* Nobody walks as far as 8 million cells. *)
-    let furthest = 1 lsl 24
+    (* No map is as large, see [Rules]. In a browser numbers only have 32 bits. *)
+    let furthest = 1 lsl 12
     let[@inline] make ~floor ~x ~y = (((floor * furthest) + y) * furthest) + x
     let compare = Int.compare
   end

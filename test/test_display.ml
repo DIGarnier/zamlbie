@@ -186,7 +186,7 @@ let random_character ~colors =
 
 let update writer display ~f =
   let count = ref 0 in
-  Display.Writer.update writer display ~send:(fun part ->
+  Writer.update writer display ~send:(fun part ->
     incr count;
     check "never an empty part" (not (Cstruct.is_empty part));
     f (Cstruct.to_string part));
@@ -197,7 +197,7 @@ let test_writer () =
   let display = Display.create ()
   and several_parts = ref 0 in
   for _ = 1 to 150 do
-    let writer = Display.Writer.create () in
+    let writer = Writer.create () in
     let columns = int 100
     and rows = int 40 in
     let terminal = ref (Terminal.create ~columns ~rows) in
@@ -209,7 +209,7 @@ let test_writer () =
       (match int 12 with
        | 0 ->
          (* Another program wrote over it. *)
-         Display.Writer.forget writer;
+         Writer.forget writer;
          terminal := Terminal.create ~columns ~rows
        | 1 ->
          let columns = int 100

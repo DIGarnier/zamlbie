@@ -667,7 +667,7 @@ let test_light_is_smooth () =
     Lighting.update lighting scene ~time:(float (int 100) /. 7.) ~player:#(0., 0.);
     let across = Scene.reach * Cells.width
     and down = Scene.reach * Cells.height in
-    let light x y = Lighting.brightness lighting ~x ~y in
+    let light x y = Unboxed.to_float (Lighting.brightness lighting ~x ~y) in
     for y = -down to down do
       for x = -across to across do
         let here = light x y in

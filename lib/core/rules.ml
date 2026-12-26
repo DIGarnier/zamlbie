@@ -129,3 +129,20 @@ let repair_work t = ticks t ~seconds:8.
 
 (** The work to break a barricade, in ticks for one zombie. *)
 let barricade_work t = ticks t ~seconds:4.
+
+(** When the player asks for nothing else. *)
+let default_config : Game_t.config =
+  { human_view_radius = 10;
+    zombie_view_radius = 8;
+    width = 20;
+    height = 20;
+    max_player_count = 2;
+    time_limit = 180;
+    tick_delta = 0.5;
+    theme_name = `Default;
+    map = `Mixed;
+    staircases_per_floor = 2;
+    number_of_floor = 3;
+    window_probability = 0.3
+  }
+;;

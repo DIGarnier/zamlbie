@@ -40,7 +40,7 @@ include (struct
   ;;
 
   let[@inline] noise x y z =
-    Unboxed.to_float (repeated_noise ~columns:(1 lsl 40) ~rows:(1 lsl 40) x y z)
+    Unboxed.to_float (repeated_noise ~columns:(1 lsl 29) ~rows:(1 lsl 29) x y z)
   ;;
 
   let cloud x y z =

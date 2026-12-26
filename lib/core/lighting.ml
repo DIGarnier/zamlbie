@@ -180,7 +180,7 @@ include (struct
   let brightness t ~x ~y =
     let #(column, kx) = position x ~size:Cells.width
     and #(row, ky) = position y ~size:Cells.height in
-    Unboxed.to_float (channel t 0 ~column ~row ~kx ~ky)
+    channel t 0 ~column ~row ~kx ~ky
   ;;
 
   let[@zero_alloc] shine t ~x ~y color =
@@ -221,7 +221,7 @@ sig
 
   (** Given a pixel, from the corner of the cell the player is on. It is at least 0.4:
       nothing that is seen is lost in the dark. *)
-  val brightness : t -> x:int -> y:int -> float
+  val brightness : t -> x:int -> y:int -> float# [@@zero_alloc]
 
   (** What something of this colour looks like there. *)
   val shine : t -> x:int -> y:int -> Light.t -> Light.t

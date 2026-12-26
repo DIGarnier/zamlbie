@@ -1,46 +1,4 @@
 (rule
- (targets game_t.ml game_t.mli)
- (deps game.atd)
- (mode fallback)
- (action
-  (run atdgen -t %{deps})))
-
-(rule
- (targets game_j.ml game_j.mli)
- (deps game.atd)
- (mode fallback)
- (action
-  (run atdgen -j %{deps})))
-
-(rule
- (targets message_t.ml message_t.mli)
- (deps message.atd)
- (mode fallback)
- (action
-  (run atdgen -t %{deps})))
-
-(rule
- (targets message_j.ml message_j.mli)
- (deps message.atd)
- (mode fallback)
- (action
-  (run atdgen -j %{deps})))
-
-(rule
- (targets theme_t.ml theme_t.mli)
- (deps theme.atd)
- (mode fallback)
- (action
-  (run atdgen -t %{deps})))
-
-(rule
- (targets theme_j.ml theme_j.mli)
- (deps theme.atd)
- (mode fallback)
- (action
-  (run atdgen -j %{deps})))
-
-(rule
  (targets servers_t.ml servers_t.mli)
  (deps servers.atd)
  (mode fallback)
@@ -56,57 +14,32 @@
 
 (library
  (name zamlbie)
+ (flags
+  (:standard -open Zamlbie_core))
  (modules
   server
   servers_j
   servers_t
   network
-  news
   notty_eio
   client
-  building
   client_arg
   config
   discovery
-  color
-  unboxed
-  light
-  canvas
-  cells
-  lighting
-  glow
-  display
   front
-  game
-  game_j
-  game_t
   log
   mailbox
   match
-  message
-  message_j
-  message_t
-  theme
-  theme_j
-  theme_t
   http1
   latest
-  level
   lifecycle
-  picture
-  protocol
-  rules
-  decor
-  noise
-  scene
   scheduler
   session
   socket
-  standing
-  view
-  visibility
-  worker)
+  worker
+  writer)
  (libraries
+  zamlbie_core
   ws
   httpc
   cmdliner
