@@ -207,20 +207,15 @@ You can customize various aspects of the game when creating a new session:
 
 ### Building and Running with Docker
 
-Run the published server image:
-```bash
-docker run -p 7777:7777 digarnier/zamlbie-server
-```
-
-Or build it yourself:
 ```bash
 docker build -t zamlbie-server .
+docker run -p 7777:7777 zamlbie-server
+docker build --target test .   # runs all the tests
 ```
 
-Run the server:
-```bash
-docker run -p 7777:7777 zamlbie-server
-```
+The [Dockerfile](Dockerfile) starts from [`digarnier/oxcaml-dev`](oxcaml-dev/README.md),
+which has OxCaml and the libraries already compiled, so that this takes a minute after the
+first download (1.7 GB).
 
 Run with custom port and interface:
 ```bash
@@ -230,17 +225,32 @@ docker run -p 8080:8080 \
   zamlbie-server
 ```
 
-### Deploying to Render.com
+### Continuous integration and deployment
 
-1. Fork this repository
-2. Create a new Web Service on [Render.com](https://render.com)
-3. Connect your forked repository
-4. Render will automatically detect the `Dockerfile` and `render.yaml`
-5. Set environment variables (optional):
-   - `ZAMLBIE_SERVER_INTERFACE`: Interface to bind to (default: `0.0.0.0`)
-   - Render automatically sets `PORT` which the server will use
+[GitHub Actions](.github/workflows/ci.yml) does this for every push:
 
-The server will be accessible at your Render URL (e.g., `https://zamlbie-server.onrender.com`)
+1. Runs all the tests.
+2. Builds the image of the server, and [tries it](.github/smoke-test.sh) with as little CPU
+   and memory as Render's free plan has.
+3. On `main` only, publishes that image as `ghcr.io/digarnier/zamlbie-server` and tells
+   Render to run it. Render builds nothing.
+
+A deployment ends the games in progress, about a minute after the new version is up.
+Changes to the documentation alone don't cause one.
+
+To set it up, once:
+
+1. After the first run on `main`, make the package `zamlbie-server` public in its settings
+   on GitHub, for Render to be able to download it.
+2. On [Render](https://render.com), create a web service from the existing image
+   `ghcr.io/digarnier/zamlbie-server:latest`. A service that built from this repository can
+   be changed instead, and keeps its address: *Settings > Build > Source > Edit*.
+   [render.yaml](render.yaml) has the other settings.
+3. On GitHub, add the secret `RENDER_DEPLOY_HOOK` in *Settings > Secrets and variables >
+   Actions*: it is the URL found in *Settings > Deploy Hook* of the service on Render.
+
+To go back to an earlier version, use *Rollback* on Render, or run the image of any commit
+of `main`: `ghcr.io/digarnier/zamlbie-server:<commit>`.
 
 ### Environment Variables
 

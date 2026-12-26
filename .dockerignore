@@ -30,9 +30,6 @@ img/
 *.md
 LICENSE
 
-# Test files
-test/
-
 # Another image
 oxcaml-dev/
 
@@ -40,8 +37,10 @@ oxcaml-dev/
 setup.data
 setup.log
 
-# Docker
+# Docker, and what only GitHub and Render read
 Dockerfile
+.github/
+render.yaml
 .dockerignore
 
 # Misc
