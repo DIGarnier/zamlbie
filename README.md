@@ -297,7 +297,7 @@ dune exec client -- join 123
 ```
 
 ## Game Rules
-![A generator being repaired, a zombie coming, a closed exit, and daylight by an open one](img/objectives.png)
+![The same room with its exits closed, then open: generator, shelves, stairs, a zombie coming](img/objectives.png)
 
 Everyone wins or loses for themselves: humans must get out, and the zombie that starts the
 game must not let them.

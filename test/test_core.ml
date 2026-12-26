@@ -586,7 +586,8 @@ let check_hint level (from : Level.pos) goals hint =
   let steps = steps_to level goals in
   match (hint : (View.way * int * int) option) with
   | None ->
-    check "no hint" (not (Hashtbl.mem steps (from, None)) || Hashtbl.find steps (from, None) = 0);
+    let known = Hashtbl.find_opt steps (from, None) in
+    check "no hint" (known = None || known = Some 0);
     false
   | Some (way, dx, dy) ->
     check "a hint for something" (Hashtbl.mem steps (from, None));
@@ -727,7 +728,8 @@ let test_escape () =
   check "daylight" (tile game 6 ~x:1 ~y:1 = Some Daylight);
   check "not far" (tile game 6 ~x:2 ~y:1 = Some Floor && tile game 6 ~x:0 ~y:3 = Some Floor);
   check "no fear in it" ((status game 6).danger = 0);
-  check "how long it takes" (List.map (fun n -> (status (wait n game) 6).out_in) [ 0; 1 ] = [ 5; 4 ]);
+  let out_in game = (status game 6).out_in in
+  check "how long it takes" (out_in game = 5 && out_in (wait 1 game) = 4);
   check "only humans get out" ((status game 4).out_in = 0);
   check "not for zombies" ((step game [ (4, `Left) ]).players = game.players);
   check "upstairs, by no staircase" ((status game 7).hint = None);
@@ -837,7 +839,8 @@ let test_stairs () =
     let step game moves =
       Game.step game ~moves:(fun id -> List.assoc_opt id moves) ~elapsed:0.
     in
-    let game = Game.make_unsafe rules level [ start 1 3; { (start 2 3) with pos = { x = 3; y = 4; z = 1 } } ] in
+    let upstairs = { (start 2 3) with pos = { x = 3; y = 4; z = 1 } } in
+    let game = Game.make_unsafe rules level [ start 1 3; upstairs ] in
     step (step game [ (1, `Down) ]) [ (1, `Down); (2, `Up) ]
   in
   check
