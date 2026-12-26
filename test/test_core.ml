@@ -205,35 +205,87 @@ let test_get () =
   done
 ;;
 
-(* The rays, written the obvious way. *)
-let naive_visible (level : Level.t) ~(from : Level.pos) ~radius =
-  let width = level.width
-  and height = level.height in
-  let rec cast angle step energy seen =
-    let along f = int_of_float (Float.round (0.5 *. float step *. f angle)) in
-    let x = from.x + along cos
-    and y = from.y + along sin in
-    if energy < 0
-       || abs (x - from.x) > 10
-       || abs (y - from.y) > 10
-       || x < -1
-       || y < -1
-       || x > width
-       || y > height
-    then seen
-    else (
-      let energy =
-        match Level.tile level { from with x; y } with
-        | Wall -> -1
-        | Glass when energy <= 1 -> -1
-        | Glass -> energy - 2
-        | Empty | Shelf | Stairs_up | Stairs_down | Generator | Exit | Outside -> energy - 1
-      in
-      cast angle (step + 1) energy ((x, y) :: seen))
+(* The ground seen, written the obvious way: no wall is across the line between the middles
+   of the two cells. Being in the way is to cross the square of a wall, or to pass between
+   two that touch. *)
+let naive_ground (level : Level.t) ~(from : Level.pos) ~radius ~is_opaque =
+  let opaque ~dx ~dy =
+    is_opaque (Level.get level ~x:(from.x + dx) ~y:(from.y + dy) ~z:from.z)
   in
-  List.init 32 (fun i -> cast (2. *. Float.pi *. float i /. 32.) 0 radius [])
-  |> List.concat
-  |> List.sort_uniq compare
+  let epsilon = 1e-9 in
+  let is_hidden ~dx ~dy =
+    let on_the_left = ref false
+    and on_the_right = ref false
+    and crossed = ref false in
+    for x = min 0 dx to max 0 dx do
+      for y = min 0 dy to max 0 dy do
+        if opaque ~dx:x ~dy:y
+        then (
+          (* On which side of the line are the corners, in half cells. *)
+          let sides =
+            List.map
+              (fun (i, j) -> (dx * ((2 * y) + j)) - (dy * ((2 * x) + i)))
+              [ (-1, -1); (-1, 1); (1, -1); (1, 1) ]
+          in
+          let least = List.fold_left min max_int sides
+          and most = List.fold_left max min_int sides in
+          if least < 0 && most > 0 then crossed := true;
+          if least = 0 then on_the_right := true;
+          if most = 0 then on_the_left := true)
+      done
+    done;
+    !crossed || (!on_the_left && !on_the_right)
+  in
+  List.concat_map
+    (fun dx ->
+      List.filter_map
+        (fun dy ->
+          let distance = Float.hypot (float dx) (float dy) in
+          if distance <= (float (radius + 1) /. 2.) +. epsilon
+             && (not (opaque ~dx ~dy))
+             && not (is_hidden ~dx ~dy)
+          then Some (from.x + dx, from.y + dy)
+          else None)
+        (List.init 21 (fun i -> i - 10)))
+    (List.init 21 (fun i -> i - 10))
+;;
+
+let is_wall : Level.tile -> bool = function
+  | Wall | Outside -> true
+  | _ -> false
+;;
+
+let test_sight level ~(from : Level.pos) ~radius seen =
+  let tile (x, y) = Level.get level ~x ~y ~z:from.z in
+  let stands c = is_wall (tile c) || tile c = Glass in
+  let ground = List.filter (fun c -> not (stands c)) seen in
+  let all = Hashtbl.create 100 in
+  List.iter (fun c -> Hashtbl.replace all c ()) seen;
+  let is_seen = Hashtbl.mem all in
+  let within a b = List.for_all (fun c -> List.mem c b) a in
+  let least =
+    naive_ground level ~from ~radius ~is_opaque:(fun tile -> is_wall tile || tile = Glass)
+  and most = naive_ground level ~from ~radius ~is_opaque:is_wall in
+  check "sees the ground" (within (List.filter (fun c -> tile c <> Glass) least) ground);
+  check "not through walls" (within ground most);
+  if Hashtbl.fold (fun c () sees_none -> sees_none && tile c <> Glass) all true
+  then check "exactly" (List.sort compare ground = List.sort compare least);
+  (* Along a straight line of ground, and at its end. *)
+  List.iter
+    (fun (dx, dy) ->
+      let rec follow n =
+        let x = from.x + (n * dx)
+        and y = from.y + (n * dy) in
+        if n < 10 && is_seen (x, y) && not (stands (x, y))
+        then (
+          let around = [ (x + dx, y + dy); (x + dy, y + dx); (x - dy, y - dx) ] in
+          check
+            "walls have no holes"
+            (List.for_all (fun c -> is_seen c || not (stands c)) around);
+          follow (n + 1))
+      in
+      follow 0)
+    [ (0, 1); (0, -1); (1, 0); (-1, 0) ]
 ;;
 
 let test_views () =
@@ -266,7 +318,8 @@ let test_views () =
           cells := ((x + pos.x, y + pos.y), tile) :: !cells);
         let compare_cells (a, _) (b, _) = compare a b in
         let positions = List.map fst (List.sort compare_cells !cells) in
-        check "each visible cell once" (positions = naive_visible level ~from:pos ~radius);
+        check "each visible cell once" (positions = List.sort_uniq compare positions);
+        test_sight level ~from:pos ~radius positions;
         check "floor" (View.floor view = pos.z);
         check
           "what is under them"

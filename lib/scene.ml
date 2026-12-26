@@ -30,6 +30,12 @@ type character =
     from_y : int
   }
 
+type sight =
+  | Seen
+  | Appears
+  | Disappears
+  | Unseen
+
 (** How far from the player there can be something. *)
 let reach = View.max_offset
 
@@ -61,7 +67,16 @@ include (struct
       status : View.status;
       (* Row by row, [None] where the player sees nothing. *)
       tiles : View.tile option iarray;
-      characters : character list
+      characters : character list;
+      before : before option
+    }
+
+  (* The scene that this one follows, on the same floor, and the move since. *)
+  and before =
+    { old_tiles : View.tile option iarray;
+      old_memory : ground Memory.t;
+      dx : int;
+      dy : int
     }
 
   let side = (2 * reach) + 1
@@ -182,7 +197,13 @@ include (struct
     let memory = remember memory ~floor ~at_x ~at_y ~under:status.under view in
     let tiles = Iarray.of_array tiles in
     let is_moved = View.motion view <> Elsewhere in
-    { floor; at_x; at_y; is_moved; memory; status; tiles; characters }
+    let before =
+      match (before, View.motion view) with
+      | Some before, Moved { dx; dy } when before.floor = floor && is_short ~dx ~dy ->
+        Some { old_tiles = before.tiles; old_memory = before.memory; dx; dy }
+      | (Some _ | None), (Moved _ | Elsewhere) -> None
+    in
+    { floor; at_x; at_y; is_moved; memory; status; tiles; characters; before }
   ;;
 
   let is_next ~before t = t.is_moved && before.status.stage = t.status.stage
@@ -197,11 +218,34 @@ include (struct
     | tile -> Option.map ground_of_tile tile
   ;;
 
-  let remembered t ~x ~y =
-    match Memory.find_opt (t.floor, t.at_y + y, t.at_x + x) t.memory with
+  let find t memory ~x ~y =
+    match Memory.find_opt (t.floor, t.at_y + y, t.at_x + x) memory with
     (* They all open at once. *)
     | Some Exit_closed when t.status.needed = 0 -> Some Exit_open
     | ground -> ground
+  ;;
+
+  let remembered t ~x ~y = find t t.memory ~x ~y
+
+  let sight t ~x ~y =
+    let is_seen tiles ~x ~y =
+      is_inside ~x ~y && Option.is_some (Iarray.get tiles (index ~x ~y))
+    in
+    let is_seen_now = is_seen t.tiles ~x ~y in
+    let was_seen =
+      match t.before with
+      | Some { old_tiles; dx; dy; _ } -> is_seen old_tiles ~x:(x + dx) ~y:(y + dy)
+      | None -> is_seen_now
+    in
+    match (was_seen, is_seen_now) with
+    | true, true -> Seen
+    | false, true -> Appears
+    | true, false -> Disappears
+    | false, false -> Unseen
+  ;;
+
+  let remembered_before t ~x ~y =
+    Option.bind t.before (fun { old_memory; _ } -> find t old_memory ~x ~y)
   ;;
 
   let characters t = t.characters
@@ -234,6 +278,12 @@ sig
 
   (** What was there when the player last saw it, now or before, however far it is. *)
   val remembered : t -> x:int -> y:int -> ground option
+
+  (** The same, when the scene before this one was drawn. *)
+  val remembered_before : t -> x:int -> y:int -> ground option
+
+  (** Whether the player sees the place, compared to the scene before. *)
+  val sight : t -> x:int -> y:int -> sight
 
   (** Everyone the player sees, including the player. *)
   val characters : t -> character list

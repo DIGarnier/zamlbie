@@ -152,7 +152,7 @@ include (struct
       t.pixels.(i) <- mix t.pixels.(i) color ~amount:opacity)
   ;;
 
-  let paint_pattern t ~x ~y ~dx ~dy ~shirt ~brightness pattern =
+  let paint_pattern ?opacity t ~x ~y ~dx ~dy ~shirt ~brightness pattern =
     List.iteri
       (fun row line ->
         String.iteri
@@ -160,7 +160,8 @@ include (struct
             match ink ~shirt letter with
             | None -> ()
             | Some color ->
-              paint t ~x ~y ~dx:(dx + column) ~dy:(dy + row) (scale brightness color))
+              let color = scale brightness color in
+              paint ?opacity t ~x ~y ~dx:(dx + column) ~dy:(dy + row) color)
           line)
       pattern
   ;;
@@ -187,7 +188,7 @@ include (struct
     let lamps = !lamps in
     let brightness x y =
       let distance = Float.hypot (x -. player_x) (y -. player_y) in
-      Float.max 0.2 (1.12 /. (1. +. Float.pow (distance /. 6.2) 2.2))
+      Float.max 0.4 (1.12 /. (1. +. Float.pow (distance /. 5.4) 2.6))
     in
     let shine ~x ~y ~dx ~dy { r; g; b } =
       let x = float x +. ((float dx +. 0.5) /. float cell_width) -. 0.5
@@ -235,12 +236,16 @@ include (struct
   ;;
 
   (* How to draw the things of a cell: first the ground, which hides nothing, then what
-     stands on it. *)
-  let scenery t ~(theme : Theme.t) ~ground ~brightness ~shine =
+     stands on it. The shape of walls depends on what is [known] to be around, seen or not:
+     it must not change with the light. [opacity] is for a whole cell. *)
+  let scenery t ~(theme : Theme.t) ~(ground : x:int -> y:int -> Scene.ground option) ~known ~opacity:opacity_of ~brightness ~shine =
+    let paint ?(opacity = 1.) t ~x ~y =
+      paint ~opacity:(opacity *. opacity_of ~x ~y) t ~x ~y
+    and paint_pattern t ~x ~y = paint_pattern ~opacity:(opacity_of ~x ~y) t ~x ~y in
     let ground_color = light theme.ground
     and top_color = light theme.wall_top
     and face_color = light theme.wall_face in
-    let solid ~x ~y = is_solid (ground ~x ~y) in
+    let solid ~x ~y = is_solid (known ~x ~y) in
     let across f ~from_dy ~to_dy =
       for dy = from_dy to to_dy do
         for dx = 0 to cell_width - 1 do
@@ -300,7 +305,7 @@ include (struct
           paint t ~x ~y ~dx ~dy (scale (shade *. brightness) wood)))
     in
     let draw_exit ~x ~y ~leads_out =
-      let is_low = is_open (ground ~x ~y:(y - 1)) in
+      let is_low = is_open (known ~x ~y:(y - 1)) in
       let pattern =
         match (leads_out, is_low) with
         | true, true -> low_open_door
@@ -315,7 +320,7 @@ include (struct
         ~brightness pattern
     in
     let draw_wall ~x ~y =
-      let height = if is_open (ground ~x ~y:(y - 1)) then low_wall_height else wall_height in
+      let height = if is_open (known ~x ~y:(y - 1)) then low_wall_height else wall_height in
       across ~from_dy:(-height) ~to_dy:(cell_height - 1 - height) (fun ~dx ~dy ->
         let is_edge =
           (dy = -height && not (solid ~x ~y:(y - 1)))
@@ -381,16 +386,34 @@ include (struct
     #(draw_low, draw_high)
   ;;
 
+  (* How much of what the player sees is over what they remember. Light comes and goes with
+     the move. *)
+  let presence scene ~progress ~x ~y =
+    match Scene.sight scene ~x ~y with
+    | Seen -> 1.
+    | Appears -> progress
+    | Disappears -> 1. -. progress
+    | Unseen -> 0.
+  ;;
+
   (* What the player has seen before, all in the same dim light: it may have changed since. *)
-  let draw_memories t scene ~theme =
-    let ground ~x ~y = Scene.remembered scene ~x ~y in
+  let draw_memories t scene ~theme ~progress =
+    let ground ~x ~y =
+      match Scene.sight scene ~x ~y with
+      | Appears -> Scene.remembered_before scene ~x ~y
+      | Seen | Disappears | Unseen -> Scene.remembered scene ~x ~y
+    in
     let brightness _ _ = 0.6
-    and shine ~x:_ ~y:_ ~dx:_ ~dy:_ color = scale 0.6 color in
-    let #(draw_low, draw_high) = scenery t ~theme ~ground ~brightness ~shine in
+    and shine ~x:_ ~y:_ ~dx:_ ~dy:_ color = scale 0.6 color
+    and known = Scene.remembered scene
+    and opacity ~x:_ ~y:_ = 1. in
+    let #(draw_low, draw_high) =
+      scenery t ~theme ~ground ~known ~opacity ~brightness ~shine
+    in
     let every_place f =
       for y = -(t.top / cell_height) - 1 to ((t.height - t.top) / cell_height) + 1 do
         for x = -(t.left / cell_width) - 1 to ((t.width - t.left) / cell_width) + 1 do
-          if Option.is_none (Scene.ground scene ~x ~y) then f ~x ~y
+          if presence scene ~progress ~x ~y < 1. then f ~x ~y
         done
       done
     in
@@ -406,10 +429,18 @@ include (struct
     let player = #(player_x, player_y) in
     let t = create ~width:(Int.max 0 width) ~height:(Int.max 0 height) ~player in
     let theme = Theme.of_floor (Scene.floor scene) in
-    draw_memories t scene ~theme;
+    draw_memories t scene ~theme ~progress;
     let #(brightness, shine) = lighting scene ~progress ~player in
+    let known = Scene.remembered scene
+    and opacity = presence scene ~progress in
+    let ground ~x ~y =
+      match Scene.sight scene ~x ~y with
+      | Seen | Appears -> Scene.ground scene ~x ~y
+      | Disappears when progress < 1. -> known ~x ~y
+      | Disappears | Unseen -> None
+    in
     let #(draw_low, draw_high) =
-      scenery t ~theme ~ground:(Scene.ground scene) ~brightness ~shine
+      scenery t ~theme ~ground ~known ~opacity ~brightness ~shine
     in
     let draw_character ({ role; x; y; _ } as character : Scene.character) =
       let is_player = x = 0 && y = 0 in
@@ -474,14 +505,15 @@ include (struct
   let shows t scene =
     let all = ref true in
     every_cell (fun ~x ~y ->
-      if Option.is_some (Scene.ground scene ~x ~y)
-      then (
+      match Scene.ground scene ~x ~y with
+      | None | Some (Wall | Glass) -> ()
+      | Some _ ->
         let left = t.left + (x * cell_width)
         and top = t.top + (y * cell_height) in
         (* Without the joint below it, a cell is still whole. *)
         let bottom = top + cell_height - 1 in
         if left < 0 || top < 0 || left + cell_width > t.width || bottom > t.height
-        then all := false));
+        then all := false);
     !all
   ;;
 end :
@@ -489,10 +521,10 @@ sig
   type t
 
   (** The player is in the middle. What doesn't fit is left out. [progress] goes from 0,
-      when everyone is still where they come from, to 1. *)
+      when everyone is still where they come from and sees what they did there, to 1. *)
   val draw : ?progress:float -> Scene.t -> width:int -> height:int -> t
 
-  (** Whether all that the scene has fits in the picture. *)
+  (** Whether all that the scene has fits in the picture, except for the furthest walls. *)
   val shows : t -> Scene.t -> bool
 
   val width : t -> int

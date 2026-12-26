@@ -1,23 +1,31 @@
-(** What a player can see: 32 rays are cast around them, each running out of
-    energy with distance and stopped by walls. Windows only slow rays down. *)
+(** What a player can see, by casting shadows. Around them are four quadrants. In each, rows
+    of cells are looked at from the nearest to the furthest, keeping only what is not in the
+    shadow of an earlier row.
+
+    A wall hides what is behind its whole square. A cell is seen if a straight line reaches
+    its middle, and a wall if any of it is reached, so walls have no holes. Two players at
+    the same distance either both see each other or neither does, whatever the walls. *)
+
+open struct
+  type kind =
+    | Clear
+    | Window  (** Seen through, but not as far. *)
+    | Solid
+
+  let[@zero_alloc] kind_of : Level.tile -> kind = function
+    | Wall | Outside -> Solid
+    | Glass -> Window
+    | Empty | Shelf | Stairs_up | Stairs_down | Generator | Exit -> Clear
+  ;;
+end
 
 include (struct
-  let ray_count = 32
-
   (* Cells are numbered on a window centred on the player, as large as a view. *)
   let reach = View.max_offset
   let stride = (2 * reach) + 1
 
-  (* A ray advances by half a cell at a time. In [reach + 1] diagonals it is out of
-     the window in any direction. *)
-  let ray_length = 1 + int_of_float (Float.ceil (2. *. Float.sqrt 2. *. float (reach + 1)))
-
-  (* Rays all start from the player, so the cells they cross are the same for
-     everyone: ray [r] crosses [rays.(r * ray_length)] and those that follow, up to
-     [out_of_view]. *)
   type t =
-    { rays : int array;
-      (* [marks.(cell)] is [seen] if the cell is visible in the current scan and
+    { (* [marks.(cell)] is [seen] if the cell is visible in the current scan and
          [seen + 1] if it was also claimed; anything lower is from older scans. *)
       marks : int array;
       mutable seen : int;
@@ -28,21 +36,8 @@ include (struct
       mutable from_y : int
     }
 
-  let out_of_view = -1
-
   let create () =
-    let cell_crossed i =
-      let angle = 2. *. Float.pi *. float (i / ray_length) /. float ray_count in
-      let distance = 0.5 *. float (i mod ray_length) in
-      let along f = int_of_float (Float.round (distance *. f angle)) in
-      let dx = along cos
-      and dy = along sin in
-      if abs dx > reach || abs dy > reach
-      then out_of_view
-      else ((dy + reach) * stride) + dx + reach
-    in
-    { rays = Array.init (ray_count * ray_length) cell_crossed;
-      marks = Array.make (stride * stride) 0;
+    { marks = Array.make (stride * stride) 0;
       seen = 0;
       cells = Array.make (stride * stride) 0;
       count = 0;
@@ -54,39 +49,131 @@ include (struct
   let[@inline] [@zero_alloc] x_of_cell t cell = t.from_x + (cell mod stride) - reach
   let[@inline] [@zero_alloc] y_of_cell t cell = t.from_y + (cell / stride) - reach
 
+  let[@inline] [@zero_alloc] show t ~dx ~dy =
+    let cell = ((dy + reach) * stride) + dx + reach in
+    if t.marks.(cell) < t.seen
+    then (
+      t.marks.(cell) <- t.seen;
+      t.cells.(t.count) <- cell;
+      t.count <- t.count + 1)
+  ;;
+
+  (* Directions are slopes: how many columns to the side for one row further. They are
+     counted in parts of 1 that all the numbers up to 22 divide, so they are exact. *)
+  let one = 232_792_560
+  let () = assert ((2 * reach) + 1 <= 22)
+
+  (* The slopes that touch the square of a cell: from its nearest or its furthest corner,
+     whichever is more to the side. Twice the distances, to stay with whole numbers. *)
+  let[@inline] [@zero_alloc] left_of ~row ~column =
+    let side = (2 * column) - 1 in
+    side * (one / if side > 0 then (2 * row) + 1 else (2 * row) - 1)
+  ;;
+
+  let[@inline] [@zero_alloc] right_of ~row ~column =
+    let side = (2 * column) + 1 in
+    side * (one / if side > 0 then (2 * row) - 1 else (2 * row) + 1)
+  ;;
+
+  (* Between two cells that differ, what lets less light through has its whole square. *)
+  let[@inline] [@zero_alloc] border ~row ~column before kind =
+    match (before, kind) with
+    | Solid, _ | Window, Clear -> right_of ~row ~column:(column - 1)
+    | (Clear | Window), _ -> left_of ~row ~column
+  ;;
+
+  (* [sight] is how far one sees, in half cells. *)
+  let[@inline] [@zero_alloc] is_near ~sight ~row ~column =
+    sight >= 0 && 4 * ((row * row) + (column * column)) <= sight * sight
+  ;;
+
+  let[@inline] [@zero_alloc] dx_of ~quadrant ~row ~column =
+    match quadrant with
+    | 0 | 1 -> column
+    | 2 -> row
+    | _ -> -row
+  ;;
+
+  let[@inline] [@zero_alloc] dy_of ~quadrant ~row ~column =
+    match quadrant with
+    | 0 -> row
+    | 1 -> -row
+    | _ -> column
+  ;;
+
+  (* With the edge around it. *)
+  let[@inline] [@zero_alloc] is_on_map t (level : Level.t) ~dx ~dy =
+    let x = t.from_x + dx
+    and y = t.from_y + dy in
+    x >= -1 && y >= -1 && x <= level.width && y <= level.height
+  ;;
+
+  let[@inline] [@zero_alloc] kind_at t level ~z ~dx ~dy =
+    kind_of (Level.get level ~x:(t.from_x + dx) ~y:(t.from_y + dy) ~z)
+  ;;
+
+  (* Diagonals are in two quadrants, each looking past the cell on its side: one can't see
+     between two walls that touch by a corner. *)
+  let[@inline] [@zero_alloc] is_behind_corner t level ~z ~quadrant ~row ~column =
+    abs column = row
+    &&
+    let column = if column > 0 then column - 1 else column + 1 in
+    let dx = dx_of ~quadrant ~row ~column
+    and dy = dy_of ~quadrant ~row ~column in
+    kind_at t level ~z ~dx ~dy = Solid
+  ;;
+
+  (* What is seen between two slopes, from this row on. *)
+  let[@zero_alloc] rec scan_rows t level ~z ~quadrant ~sight ~row ~left ~right =
+    (* Walls are seen one cell further, so that they are around all the ground seen. *)
+    if left < right && row <= reach && 2 * row <= sight + 3
+    then (
+      let[@inline] scan_behind kind ~left ~right =
+        match kind with
+        | Solid -> ()
+        | Clear -> scan_rows t level ~z ~quadrant ~sight ~row:(row + 1) ~left ~right
+        | Window ->
+          scan_rows t level ~z ~quadrant ~sight:(sight - 2) ~row:(row + 1) ~left ~right
+      in
+      let before = ref Solid
+      and start = ref left in
+      for column = -row to row do
+        let dx = dx_of ~quadrant ~row ~column
+        and dy = dy_of ~quadrant ~row ~column in
+        if left_of ~row ~column < right
+           && right_of ~row ~column > left
+           && is_on_map t level ~dx ~dy
+        then (
+          let kind = kind_at t level ~z ~dx ~dy in
+          let slope = column * (one / row) in
+          let is_seen =
+            match kind with
+            | Solid | Window -> is_near ~sight:(sight + 3) ~row ~column
+            | Clear ->
+              is_near ~sight:(sight + 1) ~row ~column
+              && slope >= left
+              && slope <= right
+              && not (is_behind_corner t level ~z ~quadrant ~row ~column)
+          in
+          if is_seen then show t ~dx ~dy;
+          if kind <> !before
+          then (
+            let border = Int.max left (border ~row ~column !before kind) in
+            scan_behind !before ~left:!start ~right:(Int.min right border);
+            before := kind;
+            start := border))
+      done;
+      scan_behind !before ~left:!start ~right)
+  ;;
+
   let[@zero_alloc] scan t level ~(from : Level.pos) ~radius =
     t.seen <- t.seen + 2;
     t.count <- 0;
-    let { Level.x; y; z } = from in
-    t.from_x <- x;
-    t.from_y <- y;
-    for ray = 0 to ray_count - 1 do
-      let i = ref (ray * ray_length) in
-      let energy = ref radius in
-      while !energy >= 0 do
-        let cell = t.rays.(!i) in
-        let x = x_of_cell t cell
-        and y = y_of_cell t cell in
-        if cell = out_of_view
-           || x < -1
-           || y < -1
-           || x > level.Level.width
-           || y > level.height
-        then energy := -1 (* A straight ray never comes back. *)
-        else (
-          if t.marks.(cell) < t.seen
-          then (
-            t.marks.(cell) <- t.seen;
-            t.cells.(t.count) <- cell;
-            t.count <- t.count + 1);
-          (match Level.get level ~x ~y ~z with
-           | Wall -> energy := -1
-           | Glass -> energy := if !energy > 1 then !energy - 2 else -1
-           (* A ray can run along the edge of the map. *)
-           | Empty | Shelf | Stairs_up | Stairs_down | Generator | Exit | Outside ->
-             energy := !energy - 1);
-          incr i)
-      done
+    t.from_x <- from.x;
+    t.from_y <- from.y;
+    show t ~dx:0 ~dy:0;
+    for quadrant = 0 to 3 do
+      scan_rows t level ~z:from.z ~quadrant ~sight:radius ~row:1 ~left:(-one) ~right:one
     done
   ;;
 
@@ -118,15 +205,16 @@ include (struct
   let[@zero_alloc] cell_y t i = y_of_cell t t.cells.(i)
 end :
 sig
-  (** Precomputed rays and working memory. Not thread-safe: each match owns its
+  (** Working memory. Not thread-safe: each match owns its
       own. *)
   type t
 
   val create : unit -> t
 
   (** [scan t level ~from ~radius] finds the cells visible from [from], replacing
-      the result of the previous scan. The map's outer edge, one cell around it,
-      is visible too. Nothing further than [View.max_offset] is. *)
+      the result of the previous scan. [radius] is in half cells. The map's outer
+      edge, one cell around it, is visible too. Nothing further than
+      [View.max_offset] is. *)
   val scan : t -> Level.t -> from:Level.pos -> radius:int -> unit
   [@@zero_alloc]
 
