@@ -33,6 +33,12 @@ open struct
   let glass = rgb 120 190 230
   let glass_frame = rgb 206 226 238
   let gold = rgb 250 206 70
+  let blood = rgb 200 16 24
+  let metal = rgb 128 158 206
+  let lamp_on = rgb 255 214 96
+  let lamp_off = rgb 34 32 42
+  let daylight = rgb 236 248 255
+  let warning = rgb 255 44 36
 
   (* One letter per pixel. A dot is transparent, ['t'] is the shirt. *)
   let human = [ ".hh."; ".ss."; "tttt"; "sTTs"; ".bb."; ".bb." ]
@@ -57,11 +63,13 @@ open struct
 
   let is_solid = function
     | Some (Scene.Wall | Glass) -> true
-    | Some (Floor | Stairs_up | Stairs_down) | None -> false
+    | Some (Floor | Stairs_up | Stairs_down | Generator _ | Exit_closed | Exit_open) | None ->
+      false
   ;;
 
   let is_open = function
-    | Some (Scene.Floor | Stairs_up | Stairs_down) -> true
+    | Some (Scene.Floor | Stairs_up | Stairs_down | Generator _ | Exit_closed | Exit_open) ->
+      true
     | Some (Wall | Glass) | None -> false
   ;;
 
@@ -127,7 +135,7 @@ include (struct
       pattern
   ;;
 
-  (* The player carries a lamp, and zombies glow. *)
+  (* The player carries a lamp. Zombies, generators that work and open exits glow. *)
   let lighting scene ~progress ~player:#(player_x, player_y) =
     let zombies =
       List.filter_map
@@ -139,6 +147,14 @@ include (struct
             Some (x, y))
         (Scene.characters scene)
     in
+    let lamps = ref [] in
+    every_cell (fun ~x ~y ->
+      match Scene.ground scene ~x ~y with
+      | Some (Generator { lamps = lit }) when lit = View.lamps ->
+        lamps := (float x, float y, lamp_on) :: !lamps
+      | Some Exit_open -> lamps := (float x, float y, daylight) :: !lamps
+      | _ -> ());
+    let lamps = !lamps in
     let brightness x y =
       let distance = Float.hypot (x -. player_x) (y -. player_y) in
       Float.max 0.2 (1.12 /. (1. +. Float.pow (distance /. 6.2) 2.2))
@@ -148,6 +164,17 @@ include (struct
       and y = float y +. ((float dy +. 0.5) /. float cell_height) -. 0.5 in
       let k = brightness x y in
       let lit = { r = r *. k *. 1.06; g = g *. k; b = b *. k *. 0.88 } in
+      (* Only the strongest lamp counts: together they would hide everything. *)
+      let color, amount =
+        List.fold_left
+          (fun (best, most) (from_x, from_y, color) ->
+            let amount = 0.3 -. (0.09 *. Float.hypot (x -. from_x) (y -. from_y)) in
+            if amount > most then (color, amount) else (best, most))
+          (black, 0.)
+          lamps
+      in
+      (* What is dark by itself stays darker. *)
+      let lit = mix lit (scale (0.3 +. (0.7 *. k)) color) ~amount in
       let green = { r = 20. +. (50. *. k); g = 20. +. (190. *. k); b = 50. *. k } in
       List.fold_left
         (fun color (zx, zy) ->
@@ -157,6 +184,24 @@ include (struct
         zombies
     in
     #(brightness, shine)
+  ;;
+
+  (* The edges of the screen turn red at each beat, more so when zombies are near. *)
+  let draw_heartbeat t ~progress danger =
+    if danger > 0
+    then (
+      let strength = float danger /. float View.max_danger *. (0.6 -. (0.4 *. progress)) in
+      let depth = float (Int.min t.width t.height) *. 0.17 in
+      Array.iteri
+        (fun i color ->
+          let x = i mod t.width
+          and y = i / t.width in
+          let from_edge =
+            Int.min (Int.min x (t.width - 1 - x)) (Int.min y (t.height - 1 - y))
+          in
+          let amount = strength *. (1. -. (float from_edge /. depth)) in
+          if amount > 0. then t.pixels.(i) <- mix color blood ~amount)
+        t.pixels)
   ;;
 
   let draw ?(progress = 1.) scene ~width ~height =
@@ -194,6 +239,37 @@ include (struct
         paint t ~x ~y ~dx ~dy ~opacity:0.55 black);
       let brightness = Float.max 0.55 (brightness (float x) (float y)) in
       paint_pattern t ~x ~y ~dx:0 ~dy:0 ~shirt:black ~brightness pattern
+    in
+    (* A machine with lamps at the top, where someone in front of it doesn't hide them. *)
+    let draw_generator ~x ~y ~lamps =
+      let works = lamps = View.lamps in
+      let brightness = Float.max 0.5 (brightness (float x) (float y)) in
+      let body = if works then mix metal lamp_on ~amount:0.4 else metal in
+      across ~from_dy:0 ~to_dy:(cell_height - 1) (fun ~dx ~dy ->
+        let is_side = dx = 0 || dx = cell_width - 1 in
+        let color =
+          match dy with
+          | 0 -> if dx < lamps then lamp_on else lamp_off
+          | 1 -> scale (if is_side then 0.8 else 1.) body
+          (* An engine behind a grid. *)
+          | 2 -> if is_side then scale 0.8 body else if dx mod 2 = 1 then lamp_off else body
+          | _ -> scale 0.45 body
+        in
+        paint t ~x ~y ~dx ~dy (scale brightness color))
+    in
+    (* A hatch: barred, or with the light of the day behind. *)
+    let draw_exit ~x ~y ~is_open =
+      let brightness = Float.max 0.8 (brightness (float x) (float y)) in
+      across ~from_dy:0 ~to_dy:(cell_height - 1) (fun ~dx ~dy ->
+        let is_frame = dx = 0 || dx = cell_width - 1 || dy = 0 || dy = cell_height - 1 in
+        let color =
+          if is_open
+          then if is_frame then daylight else scale 0.9 (rgb 160 226 255)
+          else if is_frame || (dx + dy) mod 2 = 0
+          then warning
+          else scale 0.25 warning
+        in
+        paint t ~x ~y ~dx ~dy (scale (if is_open then 1. else brightness) color))
     in
     let draw_wall ~x ~y =
       let height = if is_open (ground ~x ~y:(y - 1)) then low_wall_height else wall_height in
@@ -257,7 +333,9 @@ include (struct
     every_cell (fun ~x ~y ->
       match ground ~x ~y with
       | None | Some (Wall | Glass) -> ()
-      | Some Floor -> draw_ground ~x ~y
+      | Some (Floor | Generator _) -> draw_ground ~x ~y
+      | Some Exit_closed -> draw_exit ~x ~y ~is_open:false
+      | Some Exit_open -> draw_exit ~x ~y ~is_open:true
       | Some Stairs_up ->
         draw_ground ~x ~y;
         draw_stairs ~x ~y stairs_up
@@ -276,10 +354,12 @@ include (struct
         match ground ~x ~y with
         | Some Wall -> draw_wall ~x ~y
         | Some Glass -> draw_glass ~x ~y
-        | Some (Floor | Stairs_up | Stairs_down) | None -> ()
+        | Some (Generator { lamps }) -> draw_generator ~x ~y ~lamps
+        | Some (Floor | Stairs_up | Stairs_down | Exit_closed | Exit_open) | None -> ()
       done;
       List.iter draw_character characters.(y + Scene.reach)
     done;
+    draw_heartbeat t ~progress (Scene.status scene).danger;
     t
   ;;
 

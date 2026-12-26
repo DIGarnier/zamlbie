@@ -6,6 +6,8 @@ type tile =
   | Glass
   | Stairs_up
   | Stairs_down
+  | Generator  (** Humans repair them, from the cells next to them. *)
+  | Exit  (** Closed until enough generators work, see {!Game}. *)
   | Outside  (** Anywhere that is not on the map. *)
 
 type pos =
@@ -32,6 +34,8 @@ include (struct
     | Glass -> '='
     | Stairs_up -> '<'
     | Stairs_down -> '>'
+    | Generator -> 'G'
+    | Exit -> 'E'
     | Outside -> ' '
   ;;
 
@@ -41,6 +45,8 @@ include (struct
     | '=' -> Glass
     | '<' -> Stairs_up
     | '>' -> Stairs_down
+    | 'G' -> Generator
+    | 'E' -> Exit
     | _ -> Outside
   ;;
 
@@ -77,10 +83,23 @@ end)
 
 let tile t { x; y; z } = get t ~x ~y ~z
 
-(** Neither walls nor windows can be walked through. *)
+(** Where anybody can go. *)
 let walkable = function
   | Empty | Stairs_up | Stairs_down -> true
-  | Wall | Glass | Outside -> false
+  | Wall | Glass | Generator | Exit | Outside -> false
+;;
+
+(** Where there is such a tile. *)
+let find_all t wanted =
+  let all = ref [] in
+  for z = t.floors - 1 downto 0 do
+    for y = t.height - 1 downto 0 do
+      for x = t.width - 1 downto 0 do
+        if get t ~x ~y ~z = wanted then all := { x; y; z } :: !all
+      done
+    done
+  done;
+  Iarray.of_list !all
 ;;
 
 (** Where a player who ends a tick on this cell is taken. In a generated level,
@@ -90,7 +109,7 @@ let follow_stairs t pos =
   match tile t pos with
   | Stairs_up -> { pos with z = pos.z + 1 }
   | Stairs_down -> { pos with z = pos.z - 1 }
-  | Empty | Wall | Glass | Outside -> pos
+  | Empty | Wall | Glass | Generator | Exit | Outside -> pos
 ;;
 
 (** A map without any wall or staircase. *)

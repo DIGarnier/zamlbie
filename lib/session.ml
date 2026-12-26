@@ -47,7 +47,7 @@ open struct
       | View view ->
         send (Update view);
         show_screens ()
-      | Game_over winner -> send (Game_over winner)
+      | Game_over result -> send (Game_over result)
       | Aborted -> ()
     in
     let rec handle_commands () =

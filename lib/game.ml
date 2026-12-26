@@ -18,6 +18,29 @@ type player =
     pos : Level.pos
   }
 
+(** What became of a player, once the game is over. *)
+type fate =
+  | Escaped
+  | Infected
+  | Left_behind  (** Still inside when the time was up. *)
+  | First_zombie  (** They had nothing to escape from. *)
+
+(** Everyone wins or loses for themselves. The counts leave out those who quit, unless they
+    had escaped. *)
+type result =
+  { fate : fate;
+    escaped : int;
+    infected : int;
+    left_behind : int
+  }
+
+type generator =
+  { place : Level.pos;
+    work : int;  (** Done so far. It is repaired at [Rules.repair_work]. *)
+    is_busy : bool;  (** Someone is repairing it. *)
+    loud_for : int  (** The ticks during which it is still heard, after it was repaired. *)
+  }
+
 open struct
   module Pos_set = Set.Make (struct
       type t = Level.pos
@@ -32,7 +55,9 @@ open struct
       let compare = compare
     end)
 
-  let move level (pos : Level.pos) (move : move) =
+  (* Exits, once open, are for humans only. *)
+  let move level ~exits_are_open player (move : move) =
+    let pos = player.pos in
     let moved =
       match move with
       | `Up -> { pos with y = pos.y - 1 }
@@ -40,37 +65,114 @@ open struct
       | `Left -> { pos with x = pos.x - 1 }
       | `Right -> { pos with x = pos.x + 1 }
     in
-    if Level.walkable (Level.tile level moved) then moved else pos
+    let tile = Level.tile level moved in
+    if Level.walkable tile || (tile = Exit && exits_are_open && player.role = Human)
+    then moved
+    else pos
   ;;
+
+  let is_next_to (a : Level.pos) (b : Level.pos) =
+    a.z = b.z && abs (a.x - b.x) + abs (a.y - b.y) = 1
+  ;;
+
+  (* More get in each other's way. *)
+  let max_repairers = 3
 end
 
 include (struct
   type t =
     { rules : Rules.t;
       level : Level.t;
-      players : player list
+      players : player list;
+      first_zombies : int list;
+      escaped : int list;
+      generators : generator iarray;
+      exits : Level.pos iarray;
+      stairs_up : Level.pos iarray;
+      stairs_down : Level.pos iarray;
+      repair_work : int;
+      still_needed : int;
+      elapsed : float
     }
 
-  let make_unsafe rules level players = { rules; level; players }
+  let make_unsafe rules level players =
+    let generators =
+      Iarray.map
+        (fun place -> { place; work = 0; is_busy = false; loud_for = 0 })
+        (Level.find_all level Generator)
+    in
+    let is_zombie player = player.role = Zombie in
+    { rules;
+      level;
+      players;
+      first_zombies = List.map (fun player -> player.id) (List.filter is_zombie players);
+      escaped = [];
+      generators;
+      exits = Level.find_all level Exit;
+      stairs_up = Level.find_all level Stairs_up;
+      stairs_down = Level.find_all level Stairs_down;
+      repair_work = Rules.repair_work rules;
+      still_needed = Int.min Rules.generators_needed (Iarray.length generators);
+      elapsed = 0.
+    }
+  ;;
+
+  (* The best place for the zombie among those that are left: not next to a human. *)
+  let far_from humans places =
+    let distance (a : Level.pos) (b : Level.pos) = abs (a.x - b.x) + abs (a.y - b.y) in
+    let nearest place =
+      List.fold_left
+        (fun nearest human -> Int.min nearest (distance place human))
+        max_int
+        humans
+    in
+    List.fold_left
+      (fun best place -> if nearest place > nearest best then place else best)
+      (List.hd places)
+      places
+  ;;
 
   let start ~rng rules ids =
     let level = Building.generate ~rng rules in
-    let spawns = Level.spawns ~rng level (List.length ids) in
-    let zombie = if ids = [] then 0 else Random.State.int rng (List.length ids) in
-    (* The rules guarantee a spawn per player. *)
-    let players =
-      List.combine ids spawns
-      |> List.mapi (fun i (id, pos) ->
-        { id; role = (if i = zombie then Zombie else Human); pos })
-    in
-    { rules; level; players }
+    let count = List.length ids in
+    (* Someone who plays alone is there to practise. *)
+    let zombies = if count < 2 then [] else [ List.nth ids (Random.State.int rng count) ] in
+    let humans = List.filter (fun id -> not (List.mem id zombies)) ids in
+    (* The rules guarantee a spawn per player. The zombie gets a choice. *)
+    let spawns = Level.spawns ~rng level (count + 8) in
+    let taken = List.filteri (fun i _ -> i < List.length humans) spawns
+    and others = List.filteri (fun i _ -> i >= List.length humans) spawns in
+    make_unsafe
+      rules
+      level
+      (List.map2 (fun id pos -> { id; role = Human; pos }) humans taken
+       @ List.map (fun id -> { id; role = Zombie; pos = far_from taken others }) zombies)
   ;;
 
   let remove_player t id =
     { t with players = List.filter (fun player -> player.id <> id) t.players }
   ;;
 
-  let step t ~moves =
+  let is_repaired t generator = generator.work >= t.repair_work
+
+  let repair t generator =
+    let quieter =
+      { generator with is_busy = false; loud_for = Int.max 0 (generator.loud_for - 1) }
+    in
+    if is_repaired t generator
+    then quieter
+    else (
+      let repairs player = player.role = Human && is_next_to player.pos generator.place in
+      let repairers = List.length (List.filter repairs t.players) in
+      let work = generator.work + Int.min max_repairers repairers in
+      let generator = { quieter with work; is_busy = repairers > 0 } in
+      if is_repaired t generator
+      then { generator with is_busy = false; loud_for = Rules.ticks t.rules ~seconds:3. }
+      else generator)
+  ;;
+
+  let step t ~moves ~elapsed =
+    let exits_are_open = t.still_needed = 0 in
     (* Where each player comes from, goes to, and is taken by the stairs. *)
     let steps =
       List.map
@@ -78,7 +180,7 @@ include (struct
           let target =
             match moves player.id with
             | None -> player.pos
-            | Some direction -> move t.level player.pos direction
+            | Some direction -> move t.level ~exits_are_open player direction
           in
           (player, target, Level.follow_stairs t.level target))
         t.players
@@ -98,7 +200,27 @@ include (struct
         { player with role = Zombie; pos }
       | Human | Zombie -> { player with pos }
     in
-    { t with players = List.map finish steps }
+    let escaped, players =
+      List.partition
+        (fun player -> Level.tile t.level player.pos = Exit)
+        (List.map finish steps)
+    in
+    let t =
+      { t with
+        players;
+        escaped = List.map (fun player -> player.id) escaped @ t.escaped;
+        elapsed
+      }
+    in
+    if exits_are_open
+    then t
+    else (
+      let generators = Iarray.map (repair t) t.generators in
+      let count generators =
+        Iarray.fold_left (fun n g -> if is_repaired t g then n + 1 else n) 0 generators
+      in
+      let repaired = count generators - count t.generators in
+      { t with generators; still_needed = Int.max 0 (t.still_needed - repaired) })
   ;;
 end :
 sig
@@ -106,33 +228,72 @@ sig
   type t = private
     { rules : Rules.t;
       level : Level.t;
-      players : player list
+      players : player list;  (** Those who are inside. *)
+      first_zombies : int list;
+      escaped : int list;
+      generators : generator iarray;
+      exits : Level.pos iarray;
+      stairs_up : Level.pos iarray;
+      stairs_down : Level.pos iarray;
+      repair_work : int;  (** What it takes to repair a generator. *)
+      still_needed : int;  (** The generators to repair before the exits open. *)
+      elapsed : float  (** Seconds since the start. *)
     }
 
-  (** Generates a level, puts the players on it and picks the first zombie among
-      them. *)
+  (** Generates a level, puts the players on it and picks the first zombie among them. One
+      player alone is a human. *)
   val start : rng:Random.State.t -> Rules.t -> int list -> t
 
   val remove_player : t -> int -> t
 
-  (** One tick: every player makes their move, if they have one, then takes the
-      staircase they stand on. Finally the zombies infect the humans they share a
-      cell with, or have just swapped cells with. *)
-  val step : t -> moves:(int -> move option) -> t
+  (** One tick, [elapsed] seconds after the start: every player makes their move, if they
+      have one, then takes the staircase they stand on. The zombies infect the humans they
+      share a cell with, or have just swapped cells with. The other humans get out if they
+      are on an exit, or repair the generators next to them. *)
+  val step : t -> moves:(int -> move option) -> elapsed:float -> t
 
   (** Trusts that the level fits the rules and the players the level. For tests. *)
   val make_unsafe : Rules.t -> Level.t -> player list -> t
 end)
 
-(** Who has won, if the game is over [elapsed] seconds after it started. *)
-let winner t ~elapsed =
-  let nobody_is role = not (List.exists (fun player -> player.role = role) t.players) in
-  if nobody_is Human
-  then Some Zombie
-  else if nobody_is Zombie || elapsed >= float (Rules.config t.rules).time_limit
-  then Some Human
-  else None
+open struct
+  let is_human player = player.role = Human
+  let is_zombie player = player.role = Zombie
+
+  (* They all quit, so nobody keeps the humans in. *)
+  let zombies_gave_up t = t.first_zombies <> [] && not (List.exists is_zombie t.players)
+end
+
+let is_over t =
+  (not (List.exists is_human t.players))
+  || zombies_gave_up t
+  || t.elapsed >= float (Rules.config t.rules).time_limit
 ;;
+
+(** What to tell a player of a game that is over. *)
+let result t id =
+  let humans = List.filter is_human t.players in
+  let is_first player = List.mem player.id t.first_zombies in
+  let infected = List.filter (fun p -> is_zombie p && not (is_first p)) t.players in
+  let is_in players = List.exists (fun player -> player.id = id) players in
+  let free = zombies_gave_up t in
+  { fate =
+      (if List.mem id t.escaped || (free && is_in humans)
+       then Escaped
+       else if is_in humans
+       then Left_behind
+       else if List.mem id t.first_zombies
+       then First_zombie
+       else Infected);
+    escaped = (List.length t.escaped + if free then List.length humans else 0);
+    infected = List.length infected;
+    left_behind = (if free then 0 else List.length humans)
+  }
+;;
+
+(** Through whose eyes those who escaped see the rest of the game. There is someone until
+    it is over. *)
+let to_watch t = List.find_opt is_human t.players
 
 (** Working memory to draw views, for all the games of a domain. *)
 type canvas =
@@ -158,6 +319,8 @@ open struct
     | Glass -> Glass
     | Stairs_up -> Stairs_up
     | Stairs_down -> Stairs_down
+    (* Drawn separately, as they change during the game. *)
+    | Generator | Exit -> Floor
   ;;
 
   let[@zero_alloc] draw_player { visibility; builder } ~(from : Level.pos) player =
@@ -174,40 +337,171 @@ open struct
       draw_players canvas ~from role players
   ;;
 
-  let[@zero_alloc] rec draw_cells ({ visibility; builder } as canvas) level ~from i =
+  let[@zero_alloc] is_at (pos : Level.pos) ~x ~y ~z = pos.x = x && pos.y = y && pos.z = z
+
+  (* The lamps of the generator there. The last is only lit when it works. *)
+  let[@zero_alloc] rec lamps generators ~work ~x ~y ~z i =
+    if i = Iarray.length generators
+    then 0
+    else (
+      let generator = Iarray.get generators i in
+      if is_at generator.place ~x ~y ~z
+      then Int.min generator.work work * View.lamps / work
+      else lamps generators ~work ~x ~y ~z (i + 1))
+  ;;
+
+  let[@zero_alloc] rec draw_cells ({ visibility; builder } as canvas) t ~from i =
     let i = Visibility.next_unclaimed visibility i in
     if i >= 0
     then (
       let x = Visibility.cell_x visibility i
       and y = Visibility.cell_y visibility i in
       let ({ x = px; y = py; z } : Level.pos) = from in
-      let tile = tile_of_cell (Level.get level ~x ~y ~z) in
-      View.Builder.add builder ~x:(x - px) ~y:(y - py) tile;
-      draw_cells canvas level ~from (i + 1))
+      let dx = x - px
+      and dy = y - py in
+      (match Level.get t.level ~x ~y ~z with
+       | Generator ->
+         let lamps = lamps t.generators ~work:t.repair_work ~x ~y ~z 0 in
+         View.Builder.add_generator builder ~x:dx ~y:dy ~lamps
+       | Exit ->
+         let is_open = t.still_needed = 0 in
+         View.Builder.add builder ~x:dx ~y:dy (if is_open then Exit_open else Exit_closed)
+       | tile -> View.Builder.add builder ~x:dx ~y:dy (tile_of_cell tile));
+      draw_cells canvas t ~from (i + 1))
   ;;
 
-  let[@zero_alloc] draw_level canvas (config : Game_t.config) level players viewer =
+  let[@zero_alloc] draw_level canvas t viewer =
+    let config = Rules.config t.rules in
     let radius =
       match viewer.role with
       | Human -> config.human_view_radius
       | Zombie -> config.zombie_view_radius
     in
     let from = viewer.pos in
-    Visibility.scan canvas.visibility level ~from ~radius;
+    Visibility.scan canvas.visibility t.level ~from ~radius;
     View.Builder.start canvas.builder ~floor:from.z;
     (* On a shared cell players see themselves first, then zombies: the first to
        claim a cell is the one shown. *)
     draw_player canvas ~from viewer;
-    draw_players canvas ~from Zombie players;
-    draw_players canvas ~from Human players;
-    draw_cells canvas level ~from 0
+    draw_players canvas ~from Zombie t.players;
+    draw_players canvas ~from Human t.players;
+    draw_cells canvas t ~from 0
+  ;;
+
+  (* Humans hear their heart when a zombie is near, even behind a wall. *)
+  let[@zero_alloc] rec danger (from : Level.pos) players worst =
+    match players with
+    | [] -> worst
+    | { role = Human; _ } :: players -> danger from players worst
+    | { role = Zombie; pos; _ } :: players ->
+      let dx = pos.x - from.x
+      and dy = pos.y - from.y in
+      let distance = (dx * dx) + (dy * dy) in
+      let level =
+        if pos.z <> from.z || distance > 64
+        then 0
+        else if distance > 25
+        then 1
+        else if distance > 9
+        then 2
+        else 3
+      in
+      danger from players (Int.max worst level)
+  ;;
+
+  (* Going to another floor takes long. *)
+  let[@zero_alloc] distance (a : Level.pos) (b : Level.pos) =
+    Int.max (abs (a.x - b.x)) (abs (a.y - b.y)) + (50 * abs (a.z - b.z))
+  ;;
+
+  (* Which generator a player would go to, or -1. *)
+  let[@zero_alloc] rec nearest_generator t viewer i ~best =
+    if i = Iarray.length t.generators
+    then best
+    else (
+      let generator = Iarray.get t.generators i in
+      let away = distance viewer.pos generator.place in
+      let matters =
+        match viewer.role with
+        | Human -> generator.work < t.repair_work
+        | Zombie -> generator.loud_for > 0 || (generator.is_busy && away <= Rules.hearing)
+      in
+      let is_better =
+        matters
+        && (best < 0 || away < distance viewer.pos (Iarray.get t.generators best).place)
+      in
+      nearest_generator t viewer (i + 1) ~best:(if is_better then i else best))
+  ;;
+
+  (* Which of these places on the floor of the player is the nearest, or -1. *)
+  let[@zero_alloc] rec nearest_place (places : Level.pos iarray) viewer i ~best =
+    if i = Iarray.length places
+    then best
+    else (
+      let away = distance viewer.pos (Iarray.get places i) in
+      let is_better = best < 0 || away < distance viewer.pos (Iarray.get places best) in
+      nearest_place places viewer (i + 1) ~best:(if is_better then i else best))
+  ;;
+
+  (* The nearest of the eight directions. *)
+  let[@zero_alloc] set_hint builder (from : Level.pos) (goal : Level.pos) way =
+    let dx = goal.x - from.x
+    and dy = goal.y - from.y in
+    let step d ~other = if 2 * abs d <= abs other then 0 else Int.compare d 0 in
+    if dx <> 0 || dy <> 0
+    then View.Builder.set_hint builder way ~dx:(step dx ~other:dy) ~dy:(step dy ~other:dx)
+  ;;
+
+  let[@zero_alloc] point_to builder t viewer (goal : Level.pos) =
+    let from = viewer.pos in
+    if goal.z = from.z
+    then set_hint builder from goal Straight
+    else (
+      let is_above = goal.z > from.z in
+      let stairs = if is_above then t.stairs_up else t.stairs_down in
+      let nearest = nearest_place stairs viewer 0 ~best:(-1) in
+      if nearest >= 0 && (Iarray.get stairs nearest).z = from.z
+      then
+        set_hint
+          builder
+          from
+          (Iarray.get stairs nearest)
+          (if is_above then By_stairs_up else By_stairs_down))
+  ;;
+
+  let[@zero_alloc] draw_status builder t viewer (stage : View.stage) =
+    let needed = t.still_needed in
+    let danger =
+      match viewer.role with
+      | Human -> danger viewer.pos t.players 0
+      | Zombie -> 0
+    in
+    let time_limit = (Rules.config t.rules).time_limit in
+    let seconds_left = time_limit - Float.to_int t.elapsed in
+    View.Builder.set_status builder stage ~needed ~danger ~seconds_left;
+    if needed = 0
+    then (
+      let exit = nearest_place t.exits viewer 0 ~best:(-1) in
+      if exit >= 0 then point_to builder t viewer (Iarray.get t.exits exit))
+    else (
+      let generator = nearest_generator t viewer 0 ~best:(-1) in
+      if generator >= 0
+      then point_to builder t viewer (Iarray.get t.generators generator).place)
   ;;
 end
 
 (** Draws what a player of the game sees on the canvas, where it stays until the next
-    drawing. [last_seen_from] is where they were in the last view they got of this game. *)
-let[@zero_alloc] draw t canvas ~(last_seen_from : Level.pos or_null) viewer =
-  draw_level canvas (Rules.config t.rules) t.level t.players viewer;
+    drawing. [last_seen_from] is where they were in the last view they got of this game. It
+    can be for someone else, who is watching. *)
+let[@zero_alloc] draw
+  t
+  canvas
+  ~(stage : View.stage)
+  ~(last_seen_from : Level.pos or_null)
+  viewer
+  =
+  draw_level canvas t viewer;
+  draw_status canvas.builder t viewer stage;
   match last_seen_from with
   | Null -> ()
   | This from ->
@@ -227,7 +521,7 @@ let view ?last_seen_from t canvas id =
       | None -> Null
       | Some pos -> This pos
     in
-    draw t canvas ~last_seen_from viewer;
+    draw t canvas ~stage:Playing ~last_seen_from viewer;
     Some (View.Builder.finish canvas.builder)
 ;;
 
@@ -244,6 +538,6 @@ let waiting_view canvas rules =
       (fun _ -> Empty)
   in
   let viewer = { id = 0; role = Human; pos = { x = 0; y = 0; z = 0 } } in
-  draw_level canvas config level [] viewer;
+  draw_level canvas (make_unsafe rules level []) viewer;
   View.Builder.finish canvas.builder
 ;;

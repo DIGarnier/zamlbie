@@ -74,7 +74,7 @@ let list_lobbies ~env ~server_url () =
 open struct
   (* How a game ended for this client. *)
   type outcome =
-    | Won of Game.role
+    | Finished of Game.result
     | Quit
     | Disconnected
     | Failed of string
@@ -95,8 +95,59 @@ open struct
        | Error reason -> Broken reason)
   ;;
 
+  let arrow ~dx ~dy =
+    match (dx, dy) with
+    | 0, -1 -> "↑"
+    | 1, -1 -> "↗"
+    | 1, 0 -> "→"
+    | 1, 1 -> "↘"
+    | 0, 1 -> "↓"
+    | -1, 1 -> "↙"
+    | -1, 0 -> "←"
+    | _ -> "↖"
+  ;;
+
+  (* What the player should know, in a line. *)
+  let describe scene =
+    let ({ stage; needed; hint; seconds_left; _ } : View.status) = Scene.status scene in
+    let role = (Scene.player scene).role in
+    let hint =
+      match hint with
+      | None -> ""
+      | Some (way, dx, dy) ->
+        let what =
+          match (needed, role) with
+          | 0, _ -> "exit"
+          | _, Human -> "generator"
+          | _, Zombie -> "noise"
+        in
+        let way =
+          match way with
+          | Straight -> ""
+          | By_stairs_up -> " upstairs"
+          | By_stairs_down -> " downstairs"
+        in
+        Printf.sprintf " %s%s %s |" what way (arrow ~dx ~dy)
+    in
+    let generators =
+      if needed = 1 then "1 generator" else Printf.sprintf "%d generators" needed
+    in
+    let goal =
+      match (needed, role) with
+      | 0, _ -> "The exits are open!"
+      | _, Human -> generators ^ " to repair"
+      | _, Zombie -> "They need " ^ generators
+    in
+    let time = Printf.sprintf "%d:%02d" (seconds_left / 60) (seconds_left mod 60) in
+    match stage with
+    | Waiting -> "Waiting for other players |"
+    | Playing -> Printf.sprintf "%s | %s |%s" time goal hint
+    | Watching -> Printf.sprintf "%s | You escaped! Someone is still inside |" time
+  ;;
+
   let render ~status ~progress terminal scene =
     let columns, rows = Notty_eio.Term.size terminal in
+    let status = describe scene ^ " " ^ status in
     (* The last line is for the status. *)
     let picture = Picture.draw ~progress scene ~width:columns ~height:(2 * (rows - 1)) in
     let status =
@@ -142,9 +193,10 @@ open struct
     ;;
 
     let is_still scene =
-      List.for_all
-        (fun ({ x; y; from_x; from_y; _ } : Scene.character) -> x = from_x && y = from_y)
-        (Scene.characters scene)
+      (Scene.status scene).danger = 0
+      && List.for_all
+           (fun ({ x; y; from_x; from_y; _ } : Scene.character) -> x = from_x && y = from_y)
+           (Scene.characters scene)
     ;;
 
     (* Never returns. *)
@@ -179,7 +231,7 @@ open struct
   (* One fiber renders whatever the server sends, the other forwards key presses.
      The first to finish decides the outcome. *)
   let play ~env ~game_id conn =
-    let status = Printf.sprintf "Game %d - arrows to move, ESC to quit" game_id in
+    let status = Printf.sprintf "Game %d, ESC to quit" game_id in
     with_terminal ~env (fun terminal events ->
       let screen = Screen.create ~env ~status terminal in
       let rec show_updates () =
@@ -187,7 +239,7 @@ open struct
         | Received (Update view) ->
           Screen.show screen view;
           show_updates ()
-        | Received (Game_over winner) -> Won winner
+        | Received (Game_over result) -> Finished result
         | Closed -> Disconnected
         | Broken reason -> Failed reason
       in
@@ -210,6 +262,25 @@ open struct
       Fiber.any [ show_updates; send_moves; (fun () -> Screen.draw screen); watch_server ])
   ;;
 end
+
+let explain_result ({ fate; escaped; infected; left_behind } : Game.result) =
+  let caught = infected + left_behind in
+  let you =
+    match fate with
+    | Escaped -> "You escaped!"
+    | Infected -> "You were infected."
+    | Left_behind -> "The time is up, and you are still inside."
+    | First_zombie when escaped = 0 -> "Nobody got away from you!"
+    | First_zombie when caught = 0 -> "They all got away."
+    | First_zombie -> "Some got away from you."
+  in
+  Printf.sprintf
+    "%s\n%d escaped, %d infected, %d left behind."
+    you
+    escaped
+    infected
+    left_behind
+;;
 
 let join_game ~env ~sw ~server_url game_id =
   let uri = Uri.of_string (server_url ^ "/join/" ^ Int.to_string game_id) in
@@ -239,8 +310,7 @@ let join_game ~env ~sw ~server_url game_id =
    | Received (Joined _) ->
      (* The terminal is restored when [play] returns; safe to print. *)
      (match play ~env ~game_id conn with
-      | Won Human -> print_endline "Humans won!"
-      | Won Zombie -> print_endline "Zombies won!"
+      | Finished result -> print_endline (explain_result result)
       | Quit -> ()
       | Disconnected -> failwith "disconnected from server"
       | Failed reason -> failwith ("the server sent something wrong: " ^ reason)));
@@ -253,27 +323,50 @@ let offline_game ~env config =
   | Ok rules ->
     let id = 0 in
     let canvas = Game.canvas () in
-    with_terminal ~env (fun terminal events ->
-      let screen = Screen.create ~env ~status:"Arrows to move, ESC to quit" terminal in
-      let position (game : Game.t) =
-        Option.map
-          (fun (player : Game.player) -> player.pos)
-          (List.find_opt (fun (player : Game.player) -> player.id = id) game.players)
-      in
-      let rec show ?last_seen_from game =
-        Option.iter (Screen.show screen) (Game.view ?last_seen_from game canvas id);
-        wait_for_move game
-      and wait_for_move game =
-        match Eio.Stream.take events with
-        | `Resize ->
-          Screen.redraw screen;
-          wait_for_move game
-        | `Key (`Arrow move, _) ->
-          show ?last_seen_from:(position game) (Game.step game ~moves:(fun _ -> Some move))
-        | `Key (`Escape, []) | `Key (`ASCII 'C', [ `Ctrl ]) -> ()
-        | _ -> wait_for_move game
-      in
-      Fiber.first
-        (fun () -> show (Game.start ~rng:(Random.State.make_self_init ()) rules [ id ]))
-        (fun () -> Screen.draw screen))
+    let clock = Eio.Stdenv.mono_clock env in
+    let outcome =
+      with_terminal ~env (fun terminal events ->
+        let screen = Screen.create ~env ~status:"Practice, ESC to quit" terminal in
+        let next_move = ref None in
+        let rec handle_keys () =
+          match Eio.Stream.take events with
+          | `Resize ->
+            Screen.redraw screen;
+            handle_keys ()
+          | `Key (`Arrow move, _) ->
+            next_move := Some move;
+            handle_keys ()
+          | `Key (`Escape, []) | `Key (`ASCII 'C', [ `Ctrl ]) -> Quit
+          | _ -> handle_keys ()
+        in
+        let rec play ?last_seen_from ~ticks (game : Game.t) =
+          Option.iter (Screen.show screen) (Game.view ?last_seen_from game canvas id);
+          if Game.is_over game
+          then Finished (Game.result game id)
+          else (
+            let position =
+              List.find_map
+                (fun ({ id = id'; pos; _ } : Game.player) ->
+                  if id' = id then Some pos else None)
+                game.players
+            in
+            Eio.Time.Mono.sleep clock config.tick_delta;
+            let move = !next_move in
+            next_move := None;
+            let elapsed = float (ticks + 1) *. config.tick_delta in
+            play
+              ?last_seen_from:position
+              ~ticks:(ticks + 1)
+              (Game.step game ~moves:(fun _ -> move) ~elapsed))
+        in
+        Fiber.any
+          [ handle_keys;
+            (fun () ->
+              play ~ticks:0 (Game.start ~rng:(Random.State.make_self_init ()) rules [ id ]));
+            (fun () -> Screen.draw screen)
+          ])
+    in
+    (match outcome with
+     | Finished result -> print_endline (explain_result result)
+     | Quit | Disconnected | Failed _ -> ())
 ;;

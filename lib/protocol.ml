@@ -9,7 +9,7 @@
 
 (** Changes when a client and a server of before and after can't play together. So must the
     one in servers.json, which tells old clients. *)
-let version = 2
+let version = 3
 
 type joining = private Joining_phase
 type playing = private Playing_phase
@@ -22,15 +22,47 @@ type _ event =
   | Joined : int -> joining event
   | Rejected : string -> joining event
   | Update : View.t -> playing event
-  | Game_over : Game.role -> playing event
+  | Game_over : Game.result -> playing event
+
+open struct
+  (* What became of the player, then how many escaped, were infected and were left behind,
+     as 16 bits each. *)
+  let string_of_result ({ fate; escaped; infected; left_behind } : Game.result) =
+    let result = Bytes.create 7 in
+    Bytes.set
+      result
+      0
+      (match fate with
+       | Escaped -> 'E'
+       | Infected -> 'I'
+       | Left_behind -> 'L'
+       | First_zombie -> 'Z');
+    List.iteri
+      (fun i count -> Bytes.set_uint16_be result (1 + (2 * i)) count)
+      [ escaped; infected; left_behind ];
+    Bytes.to_string result
+  ;;
+
+  let result_of_string s : Game.result option =
+    let result fate : Game.result option =
+      let count i = String.get_uint16_be s (1 + (2 * i)) in
+      Some { fate; escaped = count 0; infected = count 1; left_behind = count 2 }
+    in
+    match if String.length s = 7 then s.[0] else ' ' with
+    | 'E' -> result Escaped
+    | 'I' -> result Infected
+    | 'L' -> result Left_behind
+    | 'Z' -> result First_zombie
+    | _ -> None
+  ;;
+end
 
 let encode (type p) (event : p event) =
   match event with
   | Joined id -> Printf.sprintf "J%d" id
   | Rejected reason -> "R" ^ reason
   | Update view -> "U" ^ View.to_string view
-  | Game_over Human -> "GH"
-  | Game_over Zombie -> "GZ"
+  | Game_over result -> "G" ^ string_of_result result
 ;;
 
 (** Makes an [Update] of the view that was just built, in place. Returns where in the bytes
@@ -56,10 +88,9 @@ let decode (type p) (phase : p phase) message : (p event, string) result =
      | Some view -> Ok (Update view)
      | None -> Error "malformed update")
   | Playing, 'G' ->
-    (match content () with
-     | "H" -> Ok (Game_over Human)
-     | "Z" -> Ok (Game_over Zombie)
-     | _ -> Error "malformed winner")
+    (match result_of_string (content ()) with
+     | Some result -> Ok (Game_over result)
+     | None -> Error "malformed result")
   | Joining, _ -> Error "unexpected message while joining"
   | Playing, _ -> Error "unexpected message while playing"
 ;;

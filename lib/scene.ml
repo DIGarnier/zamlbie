@@ -8,6 +8,9 @@ type ground =
   | Glass
   | Stairs_up
   | Stairs_down
+  | Generator of { lamps : int }
+  | Exit_closed
+  | Exit_open
 
 (** Positions are relative to the player, where they are now. *)
 type character =
@@ -26,6 +29,7 @@ let reach = View.max_offset
 include (struct
   type t =
     { floor : int;
+      status : View.status;
       (* Row by row, [None] where the player sees nothing. *)
       tiles : View.tile option iarray;
       characters : character list
@@ -94,7 +98,7 @@ include (struct
                 match tiles.(index ~x ~y) with
                 | Some View.Human -> character Game.Human
                 | Some Zombie -> character Zombie
-                | Some (Floor | Wall | Glass | Stairs_up | Stairs_down) | None -> []))))
+                | Some _ | None -> []))))
     in
     let characters =
       match (before, View.motion view) with
@@ -110,10 +114,11 @@ include (struct
         @ trace ~old others
       | (Some _ | None), (Moved _ | Elsewhere) -> characters
     in
-    { floor; tiles = Iarray.of_array tiles; characters }
+    { floor; status = View.status view; tiles = Iarray.of_array tiles; characters }
   ;;
 
   let floor t = t.floor
+  let status t = t.status
 
   let ground t ~x ~y =
     match if is_inside ~x ~y then Iarray.get t.tiles (index ~x ~y) else None with
@@ -123,6 +128,9 @@ include (struct
     | Some Glass -> Some Glass
     | Some Stairs_up -> Some Stairs_up
     | Some Stairs_down -> Some Stairs_down
+    | Some (Generator { lamps }) -> Some (Generator { lamps })
+    | Some Exit_closed -> Some Exit_closed
+    | Some Exit_open -> Some Exit_open
   ;;
 
   let characters t = t.characters
@@ -142,6 +150,8 @@ sig
 
   (** The floor the player is on. *)
   val floor : t -> int
+
+  val status : t -> View.status
 
   (** Positions are relative to the player. [None] where the player sees nothing. A
       character stands on [Floor]: the server doesn't say what is under them. *)

@@ -16,7 +16,7 @@ include (struct
   module Seat = struct
     type screen =
       | View of View.t
-      | Game_over of Game.role
+      | Game_over of Game.result
       | Aborted
 
     type t =
@@ -27,11 +27,19 @@ include (struct
         mutable send_now : (View.Builder.t -> bool) or_null;
         (* Where the player was in the last view of the game that left for them, and not in
            those that they missed. *)
-        mutable last_seen_from : Level.pos or_null
+        mutable last_seen_from : Level.pos or_null;
+        (* The player whose view they get: their own, until they escape. *)
+        mutable eyes : int
       }
 
     let create id =
-      { id; move = Null; screens = Latest.create (); send_now = Null; last_seen_from = Null }
+      { id;
+        move = Null;
+        screens = Latest.create ();
+        send_now = Null;
+        last_seen_from = Null;
+        eyes = id
+      }
     ;;
 
     let id t = t.id
@@ -44,6 +52,14 @@ include (struct
     ;;
 
     let show t screen = Latest.put t.screens (screen, Null)
+
+    let look_through t id =
+      if t.eyes <> id
+      then (
+        t.eyes <- id;
+        t.last_seen_from <- Null)
+    ;;
+
     let set_send_now t send_now = t.send_now <- This send_now
 
     (* A view that is waiting to be taken must not be overtaken by a newer one. *)
@@ -116,26 +132,33 @@ include (struct
     if not (Promise.is_resolved promise) then Promise.resolve resolver ()
   ;;
 
+  (* [last_screen] is for the player with this id. *)
   let finish t last_screen =
     match t.state with
     | Over -> ()
     | State _ ->
       t.state <- Over;
-      Hashtbl.iter (fun _ seat -> Seat.show seat last_screen) t.seats;
+      Hashtbl.iter (fun id seat -> Seat.show seat (last_screen id)) t.seats;
       resolve t.left_lobby;
       resolve t.over;
       t.notify Ended
   ;;
 
   let show_game t (game : Game.t) =
-    List.iter
-      (fun (player : Game.player) ->
-        match Hashtbl.find t.seats player.id with
-        | exception Not_found -> ()
-        | seat ->
-          Game.draw game t.canvas ~last_seen_from:seat.last_seen_from player;
-          Seat.show_drawn seat t.canvas.builder ~pos:player.pos)
-      game.players
+    let show id stage (player : Game.player) =
+      match Hashtbl.find t.seats id with
+      | exception Not_found -> ()
+      | seat ->
+        Seat.look_through seat player.id;
+        Game.draw game t.canvas ~stage ~last_seen_from:seat.last_seen_from player;
+        Seat.show_drawn seat t.canvas.builder ~pos:player.pos
+    in
+    List.iter (fun (player : Game.player) -> show player.id Playing player) game.players;
+    if game.escaped <> []
+    then
+      Option.iter
+        (fun player -> List.iter (fun id -> show id Watching player) game.escaped)
+        (Game.to_watch game)
   ;;
 
   let enter (type state) t (lifecycle : state Lifecycle.t) =
@@ -156,8 +179,8 @@ include (struct
       enter t lifecycle;
       resolve t.left_lobby;
       t.notify Started
-    | Win role -> finish t (Game_over role)
-    | Abandon -> finish t Aborted
+    | End game -> finish t (fun id -> Seat.Game_over (Game.result game id))
+    | Abandon -> finish t (fun _ -> Aborted)
   ;;
 
   let expire t =
@@ -241,7 +264,7 @@ include (struct
 
   let run ~clock ~on_tick t =
     Fun.protect
-      ~finally:(fun () -> finish t Aborted)
+      ~finally:(fun () -> finish t (fun _ -> Aborted))
       (fun () ->
         wait_for_players ~clock t;
         play ~clock ~on_tick t)
@@ -277,8 +300,8 @@ sig
     (** What the match shows a player. *)
     type screen =
       | View of View.t
-      | Game_over of Game.role  (** Final. *)
-      | Aborted  (** Final: the match ended without a winner. *)
+      | Game_over of Game.result  (** Final. *)
+      | Aborted  (** Final: the match ended before the game did. *)
 
     (** Counts the players of a match. *)
     val id : t -> int

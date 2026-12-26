@@ -1,9 +1,9 @@
 (** The states a match goes through, and every transition between them:
 
     {v
-      lobby --(last seat taken)--> running --(a side wins)--> Win
-        |                             \----(everyone left)--> Abandon
-        \--(nobody came)------------------------------------> Abandon
+      lobby --(last seat taken)--> running --(it is over)--> End
+        |                             \---(everyone left)--> Abandon
+        \--(nobody came)-----------------------------------> Abandon
     v}
 
     A lifecycle is typed by its state, and {!next} is the arrows of the drawing. So a
@@ -17,7 +17,7 @@ type running = private Running_state
 type _ phase =
   | Lobby : int list -> lobby phase
   (** The players waiting; always fewer than there are seats. *)
-  | Running : Game.t -> running phase  (** Always has at least one player. *)
+  | Running : Game.t -> running phase  (** Always has a player inside. *)
 
 include (struct
   type 'state t =
@@ -28,7 +28,7 @@ include (struct
   type _ next =
     | Stay : 'state t -> 'state next
     | Start : running t -> lobby next
-    | Win : Game.role -> running next
+    | End : Game.t -> running next
     | Abandon : _ next
 
   let create rules = { rules; phase = Lobby [] }
@@ -48,16 +48,18 @@ include (struct
     | Lobby players -> Stay { t with phase = Lobby (List.filter (( <> ) id) players) }
     | Running game ->
       let game = Game.remove_player game id in
-      if game.players = [] then Abandon else Stay { t with phase = Running game }
+      if game.players <> []
+      then Stay { t with phase = Running game }
+      else if game.escaped <> []
+      then End game
+      else Abandon
   ;;
 
   let expire ({ phase = Lobby players; _ } as t) = if players = [] then Abandon else Stay t
 
   let tick ({ rules; phase = Running game } : running t) ~moves ~elapsed =
-    let game = Game.step game ~moves in
-    match Game.winner game ~elapsed with
-    | None -> Stay { rules; phase = Running game }
-    | Some role -> Win role
+    let game = Game.step game ~moves ~elapsed in
+    if Game.is_over game then End game else Stay { rules; phase = Running game }
   ;;
 end :
 sig
@@ -70,7 +72,7 @@ sig
   type _ next =
     | Stay : 'state t -> 'state next
     | Start : running t -> lobby next
-    | Win : Game.role -> running next
+    | End : Game.t -> running next
     | Abandon : _ next
 
   val create : Rules.t -> lobby t

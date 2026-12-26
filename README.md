@@ -1,13 +1,13 @@
 # zamlbie
 
 ## Overview
-Zamlbie is a networked multiplayer TUI (Text-based User Interface) zombie infection game written in OCaml. Players can either fight to survive as humans or infect others as zombies in a multi-level themed game environment. The game leverages ATD for type definitions and a multicore [OxCaml](https://oxcaml.org) stack — Eio for structured concurrency, httpun for the RESTful API and httpun-ws for WebSocket connections — featuring dedicated server/client architecture.
+Zamlbie is a networked multiplayer TUI (Text-based User Interface) zombie infection game written in OCaml. Humans repair generators to open the way out of a multi-level building, while zombies hunt them down. The game leverages ATD for type definitions and a multicore [OxCaml](https://oxcaml.org) stack — Eio for structured concurrency, httpun for the RESTful API and httpun-ws for WebSocket connections — featuring dedicated server/client architecture.
 
 ![Demo of Zamlbie gameplay](img/demo.gif)
 
 ## Features
 - **Multiplayer Gameplay**: Join existing games or create custom ones
-- **Dual Roles**: Play as humans trying to survive or zombies attempting to infect
+- **Dual Roles**: Play as humans trying to get out or zombies attempting to infect them
 - **Multi-level Environment**: Navigate through multiple floors with various obstacles and strategies
 - **Customizable Settings**: Configure game parameters like map size, view distances, and time limits
 - **Scalable Architecture**: Designed to host hundreds of players simultaneously
@@ -123,8 +123,13 @@ Every message is a byte telling what it is, followed by its content
 |---|---|
 | `J` id | joined, with this player id (decimal) |
 | `R` text | rejected, with the reason: the game started or ended while the player was connecting. Those who come later get an HTTP error, 409 or 404, instead of a websocket |
-| `U` floor motion cells | what the player sees: the floor, how far they went in x and y since their last update (two signed 16 bit numbers, both -32768 in the first update of a game), then 3 bytes per visible cell, its x and y relative to the player (signed) and its tile (`lib/view.ml`) |
-| `GH`, `GZ` | game over, the humans or the zombies won |
+| `U` floor motion status cells | what the player sees: the floor, how far they went in x and y since their last update (two signed 16 bit numbers, both -32768 in the first update of a game), the status, then 3 bytes per visible cell, its x and y relative to the player (signed) and its tile (`lib/view.ml`) |
+| `G` fate counts | game over: what became of the player (`E`scaped, `I`nfected, `L`eft behind, or first `Z`ombie), then how many escaped, were infected and were left behind (16 bits each) |
+
+The status is what players know besides what they see, in 6 bytes: whether they wait, play or
+watch, the generators to repair, how close danger is, which way to go, and the seconds left
+(16 bits). As the client must never be told where things are, danger is only a number from 0
+to 3, and a way to go is one of 8 directions, sometimes by a staircase.
 
 The client sends `u`, `d`, `l` or `r` to move, and `q` to quit.
 
@@ -182,7 +187,7 @@ dune exec server
 ./_build/default/bin/main_client.exe create --local --tick-delta 0.01 --max-player-count 2
 ./_build/default/bin/main_client.exe join --local <game_id>
 
-# For testing in test mode
+# To practise alone, without zombies nor a server
 dune exec client -- test
 ```
 
@@ -195,12 +200,12 @@ You can customize various aspects of the game when creating a new session:
 
 | Parameter                | Description                          | Default |
 | ------------------------ | ------------------------------------ | ------- |
-| `--width`                | Width of the game map                | 20      |
-| `--height`               | Height of the game map               | 20      |
+| `--width`                | Width of the game map, at least 8    | 20      |
+| `--height`               | Height of the game map, at least 8   | 20      |
 | `--human-view-radius`    | Vision radius for human players (the screen shows 10 cells) | 10      |
 | `--zombie-view-radius`   | Vision radius for zombie players     | 8       |
 | `--max-player-count`     | Number of players, at least 2 online | 2       |
-| `--time-limit`           | Game time limit in seconds           | 120     |
+| `--time-limit`           | Game time limit in seconds           | 180     |
 | `--tick-delta`           | Time between game updates in seconds | 0.5     |
 | `--map`                  | What floors look like: `rooms`, `maze`, `cave`, `warehouse`, `open`, or `mixed` for a different one of the first four on each | mixed   |
 | `--staircases-per-floor` | Number of staircases between floors  | 2       |
@@ -284,12 +289,31 @@ dune exec client -- join 123
 ```
 
 ## Game Rules
-1. Humans must survive until the time limit expires
-2. Zombies must infect all humans before time runs out
-3. A human who ends up on the same cell as a zombie is infected. So is one who swaps places
-   with a zombie: there is no slipping past
-4. Players navigate through multiple floors using staircases
-5. Limited vision requires strategic movement and cooperation
+![A generator being repaired, a zombie coming, a closed exit and an open one](img/objectives.png)
+
+Everyone wins or loses for themselves: humans must get out, and the zombie that starts the
+game must not let them.
+
+1. There are 4 **generators** in the building. Two must be repaired to open the exits
+2. A human **repairs** the generator they stand next to, in 6 seconds. Two or three together
+   are faster. What was done is kept if they leave. Its lamps show how far it is
+3. The 2 **exits** are at the edges of the ground floor. Once they are open, a human who walks
+   into one is out, and watches the others
+4. **Time runs against humans**: those who are still inside at the end have lost
+5. A human who ends up on the same cell as a zombie is **infected**, and becomes one. So is
+   one who swaps places with a zombie: there is no slipping past
+6. Zombies **hear** repairs within 7 cells on their floor, and everywhere when a generator
+   starts to work. An arrow tells them which way
+7. Humans feel their **heart** beat when a zombie is near on their floor, even behind a wall:
+   the edges of the screen turn red. It doesn't tell where the zombie is
+
+The last line of the screen tells which way the next generator, noise or exit is, in a
+straight line: walls are for the player to find a way around. If it is on another floor, the
+arrow points to a staircase.
+
+How many generators there are and how long they take is in `Rules`. Simulated players chose
+the numbers: when humans hesitate a quarter of the time they see a zombie, about 4 in 10
+escape in games of 2 to 4 players, and half in larger ones.
 
 ### Maps
 
@@ -298,10 +322,12 @@ dune exec client -- join 123
 1. Each floor gets a rough layout: *rooms*, a *maze*, a *cave* or a *warehouse*. Each floor
    of a mixed map has a different one.
 2. Doors are opened until every place can be reached. Nobody is ever locked in.
-3. More are opened, so that no wall takes more than 14 steps to walk around. This makes
+3. Staircases, exits and generators are added far from each other, and doors where they are
+   in the way.
+4. More doors are opened, so that no wall takes more than 14 steps to walk around. This makes
    loops to escape through, though there are still dead ends to avoid.
-4. Staircases are added far from each other, then windows, which let players see each other
-   through walls that they must walk around.
+5. Windows are added, which let players see each other through walls that they must walk
+   around.
 
 `test/test_core.ml` checks all of this on thousands of random maps.
 

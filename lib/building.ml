@@ -4,8 +4,9 @@
     same for all of them, and makes them good to run in:
 
     + {e connect} opens doors until there is a way between any two places;
-    + {e shorten_ways} opens more, so that there is another way out of most places;
-    + staircases go far from each other, then {e connect} again as they are in the way;
+    + staircases, exits and generators go far from each other, then {e connect} again as
+      they are in the way;
+    + {e shorten_ways} opens more doors, so that there is another way out of most places;
     + windows let players see each other through walls that they must walk around. *)
 
 open struct
@@ -143,8 +144,7 @@ end
 (* What makes them good to run in. *)
 open struct
   (* Opens the thinnest walls between parts that aren't connected yet, at random among
-     those as thin, until all are. Only staircases can prevent it, as nobody can walk past
-     one without taking it. *)
+     those as thin, until all are. Only staircases and other things can prevent it. *)
   let connect rng floor =
     let area = area floor in
     if not (Array.mem Level.Empty floor.tiles)
@@ -305,117 +305,160 @@ open struct
   ;;
 end
 
-(* Staircases. One goes up from (x, y) to (x, y) on the floor above, next to which another
-   goes down from (x, y + 1) to (x, y + 1). *)
+(* What there is on floors besides walls. [taken] is where such things already are. *)
 open struct
   let distance (x, y) (x', y') = Int.max (abs (x - x')) (abs (y - y'))
 
-  (* As no two staircases of a floor touch each other, even by a corner, they can't cut it
-     in two. Nor can one be where another leads, which is always next to one. *)
-  let fits stairs step = List.for_all (fun other -> distance step other > 1) stairs
+  (* Nobody can walk past these things, but as no two of them touch each other, even by a
+     corner, they can't cut a floor in two. *)
+  let fits taken place = List.for_all (fun other -> distance place other > 1) taken
 
-  (* How good a place is for a staircase: far from others, and not dug in a wall. *)
-  let score floor stairs ~step ~landing =
+  (* How good a place is: far from other things, and not dug in a wall. *)
+  let score floor taken ((x, y) as place) =
     let nearest =
-      List.fold_left (fun nearest other -> Int.min nearest (distance step other)) 12 stairs
+      List.fold_left (fun nearest other -> Int.min nearest (distance place other)) 12 taken
     in
-    let dug (x, y) = if is_empty floor ~x ~y then 0 else 4 in
-    nearest - dug step - dug landing
+    if is_empty floor ~x ~y then nearest else nearest - 4
   ;;
 
-  (* Adds [count] staircases between two floors, or as many as there is room for. *)
-  let add_staircases rng ~count (floor, stairs) (floor_above, stairs_above) =
+  (* The best of a few places drawn at random, among those that [score] doesn't refuse. *)
+  let find_place rng places ~score =
+    let rec go i ~tries best =
+      if tries = 0 || i = Array.length places
+      then Option.map snd best
+      else (
+        let place = Level.draw_nth ~rng places i in
+        match (score place, best) with
+        | None, _ -> go (i + 1) ~tries best
+        | Some score, Some (best_score, _) when best_score >= score ->
+          go (i + 1) ~tries:(tries - 1) best
+        | Some score, _ -> go (i + 1) ~tries:(tries - 1) (Some (score, place)))
+    in
+    go 0 ~tries:20 None
+  ;;
+
+  let set floor (x, y) tile = floor.tiles.((y * floor.width) + x) <- tile
+
+  (* Adds a staircase between two floors, if there is room for it. It goes up from (x, y) to
+     (x, y) on the floor above, next to which another goes down from (x, y + 1) to
+     (x, y + 1). Nothing else can come where they lead, which is next to the other. *)
+  let add_staircase rng (floor, taken) (floor_above, taken_above) =
     let { width; height; _ } = floor in
     let places = Array.init (width * (height - 1)) (fun i -> (i mod width, i / width)) in
-    let place (x, y) = ((x, y), (x, y + 1)) in
-    let rec find_best i ~tries best =
-      if tries = 0 || i = Array.length places
-      then best
-      else (
-        let up, down = place (Level.draw_nth ~rng places i) in
-        if fits !stairs up && fits !stairs_above down
-        then (
-          let score =
-            score floor !stairs ~step:up ~landing:down
-            + score floor_above !stairs_above ~step:down ~landing:up
-          in
-          let best =
-            match best with
-            | Some (best_score, _) when best_score >= score -> best
-            | Some _ | None -> Some (score, (up, down))
-          in
-          find_best (i + 1) ~tries:(tries - 1) best)
-        else find_best (i + 1) ~tries best)
-    in
-    let build floor stairs ~step ~landing tile =
-      let index (x, y) = (y * width) + x in
-      floor.tiles.(index step) <- tile;
-      floor.tiles.(index landing) <- Level.Empty;
-      stairs := step :: !stairs
-    in
-    let rec add count =
-      if count > 0
+    let below (x, y) = (x, y + 1) in
+    let score up =
+      let down = below up in
+      if fits !taken up && fits !taken_above down
       then (
-        match find_best 0 ~tries:20 None with
-        | None -> ()
-        | Some (_, (up, down)) ->
-          build floor stairs ~step:up ~landing:down Stairs_up;
-          build floor_above stairs_above ~step:down ~landing:up Stairs_down;
-          add (count - 1))
+        let is_dug (x, y) = not (is_empty floor ~x ~y && is_empty floor_above ~x ~y) in
+        let score = score floor !taken up + score floor_above !taken_above down in
+        Some (if is_dug up || is_dug down then score - 4 else score))
+      else None
     in
-    (* A corridor can't go around a staircase. *)
-    if width > 1 then add count
+    match find_place rng places ~score with
+    | None -> ()
+    | Some up ->
+      let down = below up in
+      set floor up Stairs_up;
+      set floor down Empty;
+      set floor_above down Stairs_down;
+      set floor_above up Empty;
+      taken := up :: !taken;
+      taken_above := down :: !taken_above
+  ;;
+
+  (* Adds something that is used from the cells next to it. *)
+  let add_object rng (floor, taken) places tile =
+    let score place = if fits !taken place then Some (score floor !taken place) else None in
+    match find_place rng places ~score with
+    | None -> ()
+    | Some ((x, y) as place) ->
+      set floor place tile;
+      taken := place :: !taken;
+      let sides =
+        List.filter
+          (fun (x, y) -> is_on floor ~x ~y)
+          [ (x - 1, y); (x + 1, y); (x, y - 1); (x, y + 1) ]
+      in
+      if not (List.exists (fun (x, y) -> is_empty floor ~x ~y) sides)
+      then set floor (List.nth sides (Random.State.int rng (List.length sides))) Empty
+  ;;
+
+  let add_exit rng ((floor, _) as on) =
+    let is_on_edge (x, y) =
+      x = 0 || y = 0 || x = floor.width - 1 || y = floor.height - 1
+    in
+    let places =
+      Seq.init (area floor) (fun i -> (i mod floor.width, i / floor.width))
+      |> Seq.filter is_on_edge
+      |> Array.of_seq
+    in
+    add_object rng on places Exit
+  ;;
+
+  let add_generator rng ((floor, _) as on) =
+    let places = Array.init (area floor) (fun i -> (i mod floor.width, i / floor.width)) in
+    add_object rng on places Generator
   ;;
 end
 
 (** Always terminates. All the empty cells of a floor are connected, without taking any
-    staircase, and every staircase is next to one and leads to one. The ground floor has at
-    least [max_player_count] of them. If there is no room for all the staircases asked for,
-    there are fewer. *)
+    staircase. Staircases, generators and exits are all next to one, and staircases lead to
+    one. The ground floor has at least [max_player_count] of them, all the exits, and there
+    is at least one generator, on a floor that can be reached. If there is no room for all
+    the staircases and generators asked for, there are fewer. *)
 let generate ~rng rules =
   let far = 14 in
   let config = Rules.config rules in
-  let { Game_t.width; height; number_of_floor; max_player_count; _ } = config in
+  let { Game_t.width; height; number_of_floor; staircases_per_floor; _ } = config in
   let styles = [| `Rooms; `Maze; `Cave; `Warehouse |] in
   shuffle rng styles;
+  let style z =
+    match config.map with
+    | `Mixed -> styles.(z mod Array.length styles)
+    | (`Rooms | `Maze | `Cave | `Warehouse | `Open) as style -> style
+  in
   let floors =
     Array.init number_of_floor (fun z ->
       let floor = { width; height; tiles = Array.make (width * height) Level.Empty } in
-      let style =
-        match config.map with
-        | `Mixed -> styles.(z mod Array.length styles)
-        | (`Rooms | `Maze | `Cave | `Warehouse | `Open) as style -> style
-      in
-      (match style with
+      (match style z with
        | `Rooms -> rooms rng floor
        | `Maze -> maze rng floor
        | `Cave -> cave rng floor
        | `Warehouse -> warehouse rng floor
        | `Open -> ());
       connect rng floor;
-      shorten_ways rng ~far floor;
-      (style, floor, ref []))
+      (floor, ref []))
   in
-  for z = 0 to number_of_floor - 2 do
-    let _, floor, stairs = floors.(z)
-    and _, floor_above, stairs_above = floors.(z + 1) in
-    let count =
-      if z = 0
-      then Int.min config.staircases_per_floor ((width * height) - max_player_count)
-      else config.staircases_per_floor
-    in
-    add_staircases rng ~count (floor, stairs) (floor_above, stairs_above)
+  let add_staircases count =
+    for _ = 1 to count do
+      for z = 0 to number_of_floor - 2 do
+        add_staircase rng floors.(z) floors.(z + 1)
+      done
+    done
+  in
+  (* First what the game can't do without. *)
+  add_staircases (Int.min 1 staircases_per_floor);
+  for _ = 1 to Rules.exits do
+    add_exit rng floors.(0)
   done;
+  let reachable = if staircases_per_floor = 0 then 1 else number_of_floor in
+  let first = Random.State.int rng reachable in
+  for i = 1 to Rules.generators do
+    add_generator rng floors.((first + i) mod reachable)
+  done;
+  add_staircases (staircases_per_floor - 1);
   Array.iteri
-    (fun z (style, floor, _) ->
+    (fun z (floor, _) ->
       connect rng floor;
-      if z = 0 then make_room floor ~count:max_player_count;
-      match style with
+      shorten_ways rng ~far floor;
+      if z = 0 then make_room floor ~count:config.max_player_count;
+      match style z with
       | `Cave -> ()
       | `Rooms | `Maze | `Warehouse | `Open ->
         add_windows rng ~probability:config.window_probability floor)
     floors;
   Level.init ~width ~height ~floors:number_of_floor (fun { x; y; z } ->
-    let _, floor, _ = floors.(z) in
+    let floor, _ = floors.(z) in
     floor.tiles.((y * width) + x))
 ;;

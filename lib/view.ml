@@ -8,6 +8,39 @@ type tile =
   | Stairs_down
   | Human
   | Zombie
+  | Generator of { lamps : int }
+  (** Its lamps are lit one by one as it is repaired. With all [View.lamps] it works. *)
+  | Exit_closed
+  | Exit_open
+
+(** How many lamps a generator has. *)
+let lamps = 6
+
+(** What the player is doing. *)
+type stage =
+  | Waiting  (** For the game to start. *)
+  | Playing
+  | Watching  (** They got out, and see what someone who is still inside sees. *)
+
+(** How to go to what the player is after: straight to it, or by a staircase. *)
+type way =
+  | Straight
+  | By_stairs_up
+  | By_stairs_down
+
+(** What the player knows besides what they see. *)
+type status =
+  { stage : stage;
+    needed : int;  (** Generators to repair before the exits open. *)
+    danger : int;  (** From 0 to [max_danger], as zombies come closer to a human. *)
+    hint : (way * int * int) option;
+    (** Where to go, as the direction of a step: both numbers are from -1 to 1. For a human
+        it is to repair a generator, for a zombie where noise comes from, and for all the
+        exits, once open. *)
+    seconds_left : int  (** Before the time is up. *)
+  }
+
+let max_danger = 3
 
 (** Where the player is, compared to the last view they were sent. They are never told where
     on the map they are. *)
@@ -25,12 +58,20 @@ type motion =
 let max_offset = 10
 
 include (struct
-  (* The floor, the motion as two signed 16 bit numbers, then 3 bytes per visible cell:
-     its position relative to the player, as two signed bytes, and its tile. *)
+  (* The floor, the motion as two signed 16 bit numbers, and the status: a byte for each of
+     the stage, what is needed, the danger and the hint, then the time as 16 bits. Then 3
+     bytes per visible cell: its position relative to the player, as two signed bytes, and
+     its tile. *)
   type t = string
 
-  let header = 5
+  let at_stage = 5
+  let at_needed = 6
+  let at_danger = 7
+  let at_hint = 8
+  let at_seconds = 9
+  let header = 11
   let cell_size = 3
+  let first_lamp = 9
 
   let[@zero_alloc] int_of_tile = function
     | Floor -> 0
@@ -40,6 +81,9 @@ include (struct
     | Stairs_down -> 4
     | Human -> 5
     | Zombie -> 6
+    | Exit_closed -> 7
+    | Exit_open -> 8
+    | Generator { lamps } -> first_lamp + lamps
   ;;
 
   let tile_of_int = function
@@ -50,7 +94,53 @@ include (struct
     | 4 -> Some Stairs_down
     | 5 -> Some Human
     | 6 -> Some Zombie
+    | 7 -> Some Exit_closed
+    | 8 -> Some Exit_open
+    | i when i >= first_lamp && i <= first_lamp + lamps ->
+      Some (Generator { lamps = i - first_lamp })
     | _ -> None
+  ;;
+
+  let[@zero_alloc] int_of_stage = function
+    | Waiting -> 0
+    | Playing -> 1
+    | Watching -> 2
+  ;;
+
+  let stage_of_int = function
+    | 0 -> Some Waiting
+    | 1 -> Some Playing
+    | 2 -> Some Watching
+    | _ -> None
+  ;;
+
+  (* 0 is no hint. Those that follow are 9 directions for each way, one of which goes
+     nowhere and is never used. *)
+  let[@zero_alloc] int_of_hint way ~dx ~dy =
+    let way =
+      match way with
+      | Straight -> 0
+      | By_stairs_up -> 1
+      | By_stairs_down -> 2
+    in
+    1 + (9 * way) + (3 * (dy + 1)) + dx + 1
+  ;;
+
+  (* [None] if it is not valid. *)
+  let hint_of_int i =
+    let way =
+      match (i - 1) / 9 with
+      | 0 -> Some Straight
+      | 1 -> Some By_stairs_up
+      | 2 -> Some By_stairs_down
+      | _ -> None
+    in
+    let direction = (i - 1) mod 9 in
+    match way with
+    | _ when i = 0 -> Some None
+    | Some way when direction <> 4 ->
+      Some (Some (way, (direction mod 3) - 1, (direction / 3) - 1))
+    | Some _ | None -> None
   ;;
 
   let to_string t = t
@@ -70,12 +160,25 @@ include (struct
     if String.length s >= header
        && String.length s = header + (cells * cell_size)
        && String.get_int16_be s 1 = elsewhere = (String.get_int16_be s 3 = elsewhere)
+       && Option.is_some (stage_of_int (Char.code s.[at_stage]))
+       && Char.code s.[at_danger] <= max_danger
+       && Option.is_some (hint_of_int (Char.code s.[at_hint]))
        && Seq.for_all is_valid (Seq.init cells Fun.id)
     then Some s
     else None
   ;;
 
   let floor t = Char.code t.[0]
+
+  let status t =
+    let byte at = Char.code t.[at] in
+    { stage = Option.get (stage_of_int (byte at_stage));
+      needed = byte at_needed;
+      danger = byte at_danger;
+      hint = Option.get (hint_of_int (byte at_hint));
+      seconds_left = String.get_uint16_be t at_seconds
+    }
+  ;;
 
   let iter t ~f =
     for i = 0 to ((String.length t - header) / cell_size) - 1 do
@@ -102,7 +205,27 @@ include (struct
       Bytes.set t.bytes headroom (Char.unsafe_chr (floor land 255));
       Bytes.set_int16_be t.bytes (headroom + 1) elsewhere;
       Bytes.set_int16_be t.bytes (headroom + 3) elsewhere;
+      Bytes.fill t.bytes (headroom + at_stage) (header - at_stage) '\000';
       t.at <- headroom + header
+    ;;
+
+    let[@zero_alloc] set_byte t at value ~max =
+      if value < 0 || value > max then invalid_arg "View.Builder.set_byte";
+      Bytes.set t.bytes (headroom + at) (Char.unsafe_chr value)
+    ;;
+
+    let[@zero_alloc] set_status t stage ~needed ~danger ~seconds_left =
+      set_byte t at_stage (int_of_stage stage) ~max:255;
+      set_byte t at_needed needed ~max:255;
+      set_byte t at_danger danger ~max:max_danger;
+      let seconds_left = Int.max 0 (Int.min 65535 seconds_left) in
+      Bytes.set_uint16_be t.bytes (headroom + at_seconds) seconds_left
+    ;;
+
+    let[@zero_alloc] set_hint t way ~dx ~dy =
+      if abs dx > 1 || abs dy > 1 || (dx = 0 && dy = 0)
+      then invalid_arg "View.Builder.set_hint";
+      set_byte t at_hint (int_of_hint way ~dx ~dy) ~max:255
     ;;
 
     let[@zero_alloc] set_moved t ~dx ~dy =
@@ -112,14 +235,21 @@ include (struct
       Bytes.set_int16_be t.bytes (headroom + 3) dy
     ;;
 
-    let[@zero_alloc] add t ~x ~y tile =
+    let[@zero_alloc] add_byte t ~x ~y tile =
       if x < -max_offset || x > max_offset || y < -max_offset || y > max_offset
       then invalid_arg "View.Builder.add";
       let at = t.at in
       Bytes.set t.bytes at (Char.unsafe_chr (x land 255));
       Bytes.set t.bytes (at + 1) (Char.unsafe_chr (y land 255));
-      Bytes.set t.bytes (at + 2) (Char.unsafe_chr (int_of_tile tile));
+      Bytes.set t.bytes (at + 2) (Char.unsafe_chr tile);
       t.at <- at + cell_size
+    ;;
+
+    let[@zero_alloc] add t ~x ~y tile = add_byte t ~x ~y (int_of_tile tile)
+
+    let[@zero_alloc] add_generator t ~x ~y ~lamps:lit =
+      if lit < 0 || lit > lamps then invalid_arg "View.Builder.add_generator";
+      add_byte t ~x ~y (first_lamp + lit)
     ;;
 
     let[@zero_alloc] length t = t.at - headroom
@@ -134,6 +264,7 @@ sig
   val floor : t -> int
 
   val motion : t -> motion
+  val status : t -> status
 
   (** Goes through the visible cells, with positions relative to the player. *)
   val iter : t -> f:(x:int -> y:int -> tile -> unit) -> unit
@@ -150,11 +281,27 @@ sig
 
     val create : max_cells:int -> t
 
-    (** The motion is [Elsewhere] unless set. *)
+    (** Unless set, the motion is [Elsewhere], the status is to be waiting, and there is no
+        hint. *)
     val start : t -> floor:int -> unit [@@zero_alloc]
 
     val set_moved : t -> dx:int -> dy:int -> unit [@@zero_alloc]
+
+    val set_status
+      :  t
+      -> stage
+      -> needed:int
+      -> danger:int
+      -> seconds_left:int
+      -> unit
+    [@@zero_alloc]
+
+    val set_hint : t -> way -> dx:int -> dy:int -> unit [@@zero_alloc]
     val add : t -> x:int -> y:int -> tile -> unit [@@zero_alloc]
+
+    (** The same as adding a [Generator], without having to make one. *)
+    val add_generator : t -> x:int -> y:int -> lamps:int -> unit [@@zero_alloc]
+
     val finish : t -> view
 
     (** To send a view without making a copy of it: it is in [bytes], from [headroom] on.

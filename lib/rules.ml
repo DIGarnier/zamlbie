@@ -24,9 +24,9 @@ include (struct
       then Ok ()
       else Error (Printf.sprintf "%s must be between %g and %g, not %g" name min max value)
     in
-    let* () = int "width" config.width ~min:1 ~max:500 in
-    (* A staircase needs a row above it and one below. *)
-    let* () = int "height" config.height ~min:3 ~max:500 in
+    (* So that there is always room for a staircase, the exits and a generator. *)
+    let* () = int "width" config.width ~min:8 ~max:500 in
+    let* () = int "height" config.height ~min:8 ~max:500 in
     let* () = int "number of floors" config.number_of_floor ~min:1 ~max:50 in
     let area = config.width * config.height in
     let* () =
@@ -35,7 +35,7 @@ include (struct
       else Error (Printf.sprintf "the map must not have more than %d cells" max_cells)
     in
     let* () =
-      int "max player count" config.max_player_count ~min:1 ~max:(Int.min 1000 area)
+      int "max player count" config.max_player_count ~min:1 ~max:(Int.min 1000 (area / 4))
     in
     let* () = int "staircases per floor" config.staircases_per_floor ~min:0 ~max:20 in
     let* () = int "human view radius" config.human_view_radius ~min:0 ~max:200 in
@@ -61,3 +61,26 @@ let load t =
   let { Game_t.max_player_count; tick_delta; _ } = config t in
   int_of_float (Float.ceil (float max_player_count /. tick_delta))
 ;;
+
+(* These were chosen by letting simulated players play thousands of games: when humans
+   hesitate a quarter of the time they see a zombie, about 4 in 10 escape in games of 2 to 4
+   players, and half in larger ones. *)
+
+(** How many generators must work for the exits to open. *)
+let generators_needed = 2
+
+(** There are more, or else zombies would only have to guard the last ones. *)
+let generators = 4
+
+let exits = 2
+
+(** How far zombies hear someone repair a generator on their floor, in cells. *)
+let hearing = 7
+
+(** How many ticks something that takes so many [seconds] lasts. *)
+let ticks t ~seconds =
+  Int.max 1 (Float.to_int (Float.ceil (seconds /. (config t).tick_delta)))
+;;
+
+(** The work to repair a generator, in ticks for one human. *)
+let repair_work t = ticks t ~seconds:6.

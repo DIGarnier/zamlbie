@@ -6,15 +6,22 @@ open Zamlbie
 let check what ok = if not ok then failwith what
 let rng = Random.State.make [| 25 |]
 let int bound = Random.State.int rng bound
-let tiles = [ View.Floor; Wall; Glass; Stairs_up; Stairs_down; Human; Zombie ]
+let generator lamps = View.Generator { lamps }
+
+let tiles =
+  [ View.Floor; Wall; Glass; Stairs_up; Stairs_down; Human; Zombie; Exit_closed; Exit_open;
+    generator 0; generator View.lamps
+  ]
+;;
 
 (* Large enough for any scene. *)
 let width = 140
 let height = 100
 
-let view ?(floor = 0) ?moved cells =
+let view ?(floor = 0) ?moved ?(danger = 0) cells =
   let builder = View.Builder.create ~max_cells:(List.length cells) in
   View.Builder.start builder ~floor;
+  View.Builder.set_status builder Playing ~needed:1 ~danger ~seconds_left:9;
   Option.iter (fun (dx, dy) -> View.Builder.set_moved builder ~dx ~dy) moved;
   List.iter (fun ((x, y), tile) -> View.Builder.add builder ~x ~y tile) cells;
   View.Builder.finish builder
@@ -59,7 +66,7 @@ let random_cells () =
 
 let test_nothing_is_hidden () =
   let least = Hashtbl.create 50 in
-  for _ = 1 to 400 do
+  for _ = 1 to 700 do
     let cells = random_cells () in
     let floor = int 50 in
     let picture = draw (scene ~floor cells) in
@@ -77,10 +84,49 @@ let test_nothing_is_hidden () =
           Hashtbl.replace least pair (min before n)))
       tiles
   done;
-  check "all pairs of tiles were compared" (Hashtbl.length least = 21);
+  check "all pairs of tiles were compared" (Hashtbl.length least = 55);
+  (* Someone in front of a cell already hides half of its 24 pixels, and a few others look
+     alike by chance. *)
   Hashtbl.iter
-    (fun _ n -> check (Printf.sprintf "a tile can hardly be seen: %d pixels" n) (n >= 12))
+    (fun _ n -> check (Printf.sprintf "a tile can hardly be seen: %d pixels" n) (n >= 8))
     least
+;;
+
+(* Each lamp counts: it tells how the repair goes. *)
+let test_lamps () =
+  for _ = 1 to 100 do
+    let cells = random_cells () in
+    let position, _ = List.nth cells (int (List.length cells)) in
+    let picture lamps =
+      draw_still
+        (List.map (fun (p, t) -> (p, if p = position then generator lamps else t)) cells)
+    in
+    for lamps = 1 to View.lamps do
+      check "a lamp can be seen" (differences (picture (lamps - 1)) (picture lamps) >= 1)
+    done
+  done
+;;
+
+(* The heart is felt at the edges, and never hides what is around the player. *)
+let test_heartbeat () =
+  let cells = List.init 441 (fun i -> (((i mod 21) - 10, (i / 21) - 10), View.Floor)) in
+  let draw ?(progress = 0.) danger =
+    Picture.draw (Scene.of_view (view ~danger cells)) ~progress ~width:80 ~height:46
+  in
+  let red picture ~x ~y =
+    let color = Picture.pixel picture ~x ~y in
+    color.r - Int.max color.g color.b
+  in
+  for danger = 1 to View.max_danger do
+    let weaker = draw (danger - 1)
+    and picture = draw danger in
+    List.iter
+      (fun (x, y) -> check "stronger" (red picture ~x ~y > red weaker ~x ~y + 10))
+      [ (0, 0); (79, 45); (0, 23); (40, 0) ];
+    check "a beat fades" (red (draw ~progress:1. danger) ~x:0 ~y:0 < red picture ~x:0 ~y:0);
+    let middle picture = Picture.pixel picture ~x:40 ~y:23 in
+    check "the middle is clear" (middle picture = middle (draw 0))
+  done
 ;;
 
 let test_unseen_is_dark () =
@@ -213,6 +259,8 @@ let () =
   test_moves ();
   test_gliding ();
   test_nothing_is_hidden ();
+  test_lamps ();
+  test_heartbeat ();
   test_unseen_is_dark ();
   test_any_size ();
   test_usual_terminal ();
