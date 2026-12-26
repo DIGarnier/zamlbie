@@ -26,7 +26,7 @@ let test_config : Game_t.config =
     width = 10;
     height = 10;
     number_of_floor = 1;
-    walls_per_floor = 2;
+    map = `Mixed;
     staircases_per_floor = 0
   }
 ;;
@@ -68,21 +68,32 @@ let rec play conn ~moves_left =
   | Update _ ->
     if moves_left > 0 then Ws_conn.send conn (Move `Up);
     play conn ~moves_left:(moves_left - 1)
-  | Game_over winner -> winner
+  | Game_over standing -> standing.result
+;;
+
+let check_playing_alone env server_url =
+  let config = { test_config with max_player_count = 1 } in
+  match Network.HttpClient.post ~env (server_url ^ "/create_game") (`CreateGame config) with
+  | Error (`ClientError (400, _)) -> ()
+  | Ok _ | Error _ -> failwith "a game for one player should be refused"
 ;;
 
 (* Joining a running game is refused at once, not at its next tick. *)
 let check_slow_tick env server_url =
-  let config = { test_config with max_player_count = 1; tick_delta = 60. } in
+  let config = { test_config with max_player_count = 2; tick_delta = 60. } in
   match Network.HttpClient.post ~env (server_url ^ "/create_game") (`CreateGame config) with
   | Ok (`GameCreated game_id) ->
     let uri = Uri.of_string (server_url ^ "/join/" ^ string_of_int game_id) in
     Eio.Switch.run (fun sw ->
-      let player = Ws.Client.connect ~sw ~env uri in
-      let (_ : int) = expect_joined player in
+      let players =
+        List.init 2 (fun _ ->
+          let player = Ws.Client.connect ~sw ~env uri in
+          let (_ : int) = expect_joined player in
+          player)
+      in
       Eio.Time.with_timeout_exn (Eio.Stdenv.clock env) 2. (fun () ->
         check "reason" (expect_refused ~env uri = (409, "Game already started!")));
-      Ws.Client.close player)
+      List.iter Ws.Client.close players)
   | Ok _ -> failwith "unexpected response to /create_game"
   | Error e -> failwith (Httpc.Raw_client.show_error e)
 ;;
@@ -96,10 +107,10 @@ let check_other_worker env server_url ~play_full_game =
     | Error e -> failwith (Httpc.Raw_client.show_error e)
   in
   let demanding =
-    { test_config with max_player_count = 1000; width = 40; height = 40; tick_delta = 0.01 }
+    { test_config with max_player_count = 1000; width = 64; height = 64; tick_delta = 0.01 }
   in
   let (_ : int) = create demanding in
-  let (_ : Game.role) = play_full_game (create test_config) in
+  let (_ : Game.result) = play_full_game (create test_config) in
   ()
 ;;
 
@@ -113,7 +124,7 @@ let check_motions env =
       max_player_count = 3;
       number_of_floor = 3;
       staircases_per_floor = 2;
-      walls_per_floor = 0;
+      map = `Open;
       width = 9;
       height = 8;
       human_view_radius = 60;
@@ -145,7 +156,7 @@ let check_motions env =
       let ((x, y) as pos) = position view in
       (match (View.motion view, !last) with
        (* The waiting view, and the first of the game. *)
-       | Elsewhere, _ ->
+       | Elsewhere _, _ ->
          incr firsts;
          check "the game goes on" (!firsts <= 2)
        | Moved _, None -> failwith "moved from nowhere"
@@ -259,13 +270,14 @@ let run_test env =
       let p2 = join () in
       let id2 = expect_joined p2 in
       check "distinct player ids" (id1 <> id2);
-      let winner1, winner2 =
+      let result1, result2 =
         Eio.Fiber.pair (fun () -> play p1 ~moves_left:5) (fun () -> play p2 ~moves_left:5)
       in
-      check "both players see the same winner" (winner1 = winner2);
+      check "the same counts for both" ({ result1 with fate = result2.fate; catches = result2.catches } = result2);
+      check "one of each" ((result1.fate = First_zombie) <> (result2.fate = First_zombie));
       Ws.Client.close p1;
       Ws.Client.close p2;
-      winner1)
+      result1)
   in
   let second_game_id =
     match
@@ -275,13 +287,17 @@ let run_test env =
     | Ok _ -> failwith "unexpected response to /create_game"
     | Error e -> failwith (Httpc.Raw_client.show_error e)
   in
-  let winner_a, winner_b =
+  let result_a, result_b =
     Eio.Fiber.pair
       (fun () -> play_full_game game_id)
       (fun () -> play_full_game second_game_id)
   in
-  (match (winner_a, winner_b) with
-   | (Human | Zombie), (Human | Zombie) -> ());
+  List.iter
+    (fun ({ escaped; infected; left_behind; _ } : Game.result) ->
+      (* There is no time to repair anything. *)
+      check "one human" (escaped = 0 && infected + left_behind = 1))
+    [ result_a; result_b ];
+  check_playing_alone env server_url;
   check_slow_tick env server_url;
   check_other_worker env server_url ~play_full_game;
   (* The finished game no longer appears in the lobby list. *)

@@ -1,40 +1,85 @@
 # zamlbie
 
 ## Overview
-Zamlbie is a networked multiplayer TUI (Text-based User Interface) zombie infection game written in OCaml. Players can either fight to survive as humans or infect others as zombies in a multi-level themed game environment. The game leverages ATD for type definitions and a multicore [OxCaml](https://oxcaml.org) stack — Eio for structured concurrency, httpun for the RESTful API and httpun-ws for WebSocket connections — featuring dedicated server/client architecture.
+Zamlbie is a networked multiplayer zombie infection game written in OCaml, for terminals and browsers. Humans repair generators to open the way out of a multi-level building, while zombies hunt them down. The game leverages ATD for type definitions and a multicore [OxCaml](https://oxcaml.org) stack — Eio for structured concurrency, httpun for the RESTful API and httpun-ws for WebSocket connections — featuring dedicated server/client architecture.
 
 ![Demo of Zamlbie gameplay](img/demo.gif)
 
 ## Features
 - **Multiplayer Gameplay**: Join existing games or create custom ones
-- **Dual Roles**: Play as humans trying to survive or zombies attempting to infect
+- **Dual Roles**: Play as humans trying to get out or zombies attempting to infect them
 - **Multi-level Environment**: Navigate through multiple floors with various obstacles and strategies
 - **Customizable Settings**: Configure game parameters like map size, view distances, and time limits
 - **Scalable Architecture**: Designed to host hundreds of players simultaneously
-- **2.5D in the terminal**: Lit rooms, brick walls and see-through windows, drawn with half blocks. Needs a terminal with 24-bit colours; 80×24 shows everything with the default settings
+- **In a browser**: The server gives a page to play on computers and phones, together with those who are in a terminal
+- **2.5D in the terminal**: An underground lab, spotless at first, that falls apart as time runs out, drawn with quarter blocks. Needs a terminal with 24-bit colours; 80×24 shows everything with the default settings
 
 ## Technical Stack
 - **Language**: [OxCaml](https://oxcaml.org) 5.4 (Jane Street's OCaml branch; multicore, effects-based concurrency)
 - **Concurrency**: [Eio](https://github.com/ocaml-multicore/eio) with domains for parallelism
+- **Browsers**: [js_of_ocaml](https://github.com/ocsigen/js_of_ocaml) and WebGL 2
 - **API**: REST + WebSockets ([httpun](https://github.com/anmonteiro/httpun) / [httpun-ws](vendor/httpun_ws/README.md) on the server, [cohttp-eio](https://github.com/mirage/ocaml-cohttp) + httpun-ws with [ocaml-tls](https://github.com/mirleft/ocaml-tls) on the client)
 - **Messages**: JSON defined with ATD for the REST API, a small [binary protocol](#websocket-protocol) during games
 - **Architecture**: Client-Server model
 
 ## Client Rendering
 
-The client draws what the server sends, no more and no less:
+What does no input or output is in `lib/core`, a library of its own: the game, its protocol
+and how it looks are the same for the server, terminals and browsers. The client draws what the server sends, and what it remembers:
 
-- `Scene` holds what there is around the player, and where everyone came from. Each update
-  makes the next scene from the one before, in the order they came: it is the place to
-  add more later, such as cells that were seen before.
-- `Picture` turns a scene into pixels, two per terminal cell. A wall is drawn low when the
-  player sees what is behind it, so nothing that was sent is ever hidden.
+- `Scene` holds what there is around the player, where everyone came from, and the places
+  that were seen before in this game. Each update makes the next scene from the one before,
+  in the order they came. Characters and their tracks are never remembered.
+- `News` compares two scenes to tell what just happened: who the player is when the game
+  starts, that they were caught, that the exits are open.
+- `Tile` paints a cell, and `Person` someone. What is made of many cells is drawn as one
+  thing: walls bend around rooms, panes share a frame, and racks touch.
+- `Picture` puts them together and lights them, for terminals. A wall is drawn low when the
+  player sees what is behind it, so nothing that was sent is ever hidden. People are partly
+  transparent in front of things that matter, such as generators and stairs. Remembered
+  places are dim and colder: they may have changed since. `Lighting` and `Decor` tell how
+  bright and how stained each place is, and `Glow` reddens the edges of the screen.
   `test/test_picture.ml` checks that, whatever the tiles.
+- `Display` is what the terminal shows. A character has four pixels but two colours, so
+  the closest are mixed. `Writer` only sends the characters that changed, and the
+  colours that the terminal doesn't already use. `test/test_display.ml` feeds that to a small
+  terminal, which must show the same.
+
+It draws up to 30 times per second, so that is made to be cheap. A frame of 150 by 46
+characters takes about 2 ms, and what it allocates is gone right after:
+
+| Type | How it is kept |
+| ---- | -------------- |
+| `Color.t`, `Display.Character.t` | a whole number (kind `immediate`): to compare two characters with their colours is to compare two integers |
+| `Light.t` | three floats in registers (`float# & float# & float#`), never on the heap |
+| `Canvas.t`, `Lighting.t`, `Decor.t` | arrays of 32-bit floats, side by side |
+| `Cells.t`, `Picture.t`, `Display.t` | used again for each frame, and only grow when the terminal does |
+
+Modules hide all this: their signatures only show kinds, that a function allocates nothing
+(`[@@zero_alloc]`), and that it keeps nothing of what it is given (`@ local`).
 
 The client is never told where on the map it is. An update says how far the player went
 since the last one they got: nowhere if they walked into a wall, and further than a cell if
-the server skipped updates because the connection was slow. That makes the ground scroll.
+the server skipped updates because the connection was slow. That makes the ground scroll,
+and tells how remembered places are now placed around the player.
 Nor is it told who is who: other characters glide from a cell where there was someone.
+
+### In a browser
+
+A page can draw 60 times per second or more, but JavaScript is too slow to light all the
+pixels each time. So the client in [web/](web) only paints a cell when it changes, in a
+`Sheet` that the graphics card keeps. For each frame, `Stage` says where the cells and
+people are, and small programs in `Shaders` do the rest for each pixel: the light, what
+fades into the dark, and what is remembered.
+
+- `Motion` makes people walk at an even speed, from wherever they are on the screen. `Pace`
+  measures how regularly updates come, so that nobody has to stop before the next one.
+- The player leans towards where they are about to go at once, before the server knows.
+- `Quality` draws fewer pixels if the graphics card is too slow for all of them.
+
+A frame takes less than a millisecond of JavaScript. `test/test_browser.ml` checks that
+people walk evenly even if updates don't come so, and `web/test` that a game is exactly the
+same once compiled to JavaScript.
 
 ## Server Architecture
 
@@ -75,7 +120,7 @@ separate from the code that does I/O:
 
 | Module | States |
 | ------ | ------ |
-| `Lifecycle` | a match: `Lobby`, then `Running`. A GADT, as are the transitions between the two: ticking a lobby, joining a running game or going back to the lobby don't compile |
+| `Lifecycle` | a match: `Lobby`, then `Running`, then a lobby again for the next game. A GADT, as are the transitions between the two: ticking a lobby or joining a running game don't compile |
 | `Match` | runs a `Lifecycle`: the only place where a match meets clocks and players |
 | `Scheduler` | a worker: `Stopped`, `Running`, `Stopping`. Its events are a GADT, so that each has an answer of its own type: a worker or a refusal for a player who joins, a list for the lobbies |
 | `Protocol` | a connection: `Joining`, then `Playing`. A GADT, so sending an update to someone who hasn't joined doesn't compile |
@@ -117,16 +162,24 @@ and [httpun-ws](vendor/httpun_ws/README.md) are vendored, with fixes.
 
 ### Websocket protocol
 Every message is a byte telling what it is, followed by its content
-(`lib/protocol.ml`). Client and server must be of the same version.
+(`lib/core/protocol.ml`). Client and server must be of the same version.
 
 | From the server | |
 |---|---|
 | `J` id | joined, with this player id (decimal) |
 | `R` text | rejected, with the reason: the game started or ended while the player was connecting. Those who come later get an HTTP error, 409 or 404, instead of a websocket |
-| `U` floor motion cells | what the player sees: the floor, how far they went in x and y since their last update (two signed 16 bit numbers, both -32768 in the first update of a game), then 3 bytes per visible cell, its x and y relative to the player (signed) and its tile (`lib/view.ml`) |
-| `GH`, `GZ` | game over, the humans or the zombies won |
+| `U` floor motion status cells | what the player sees: the floor, how far they went in x and y since their last update (two signed 16 bit numbers; in the first update of a game, -32768 plus their place in the pattern of lights and stains, then the seed of the game), the status, then 3 bytes per visible cell, its x and y relative to the player (signed) and its tile, then the same for each visible player, who hides nothing (`lib/core/view.ml`) |
+| `G` standing | game over: what became of the player (`E`scaped, `I`nfected, `L`eft behind, or first `Z`ombie), whether they are ready for the next game (`R` or `-`), then 10 numbers of 16 bits: how many escaped, were infected and were left behind, how many humans the player caught, the games played, their points, the most points anyone has, how many players are there, how many are ready, and in how many seconds the next game starts (65535 if it waits). Sent again when any of it changes. A `U` means that the next game has started |
 
-The client sends `u`, `d`, `l` or `r` to move, and `q` to quit.
+The status is what players know besides what they see, in 10 bytes: whether they wait, play or
+watch, the generators to repair, how close danger is, which way to go, the seconds left
+(16 bits), the tile they stand on, how many humans they caught, in how many seconds the
+daylight gets them out, and what they smell. As the client must never be told where things are,
+danger is only a number from 0 to 3, a way to go is one of 8 directions, sometimes by a
+staircase, and a scent is one of 6.
+
+The client sends `u`, `d`, `l` or `r` to move, `b` to drop a shelf or lunge, `p` to play again and `q`
+to quit.
 
 `test/test_fuzz.ml` checks that arbitrary bytes are either refused or are the only
 encoding of a valid message.
@@ -182,12 +235,25 @@ dune exec server
 ./_build/default/bin/main_client.exe create --local --tick-delta 0.01 --max-player-count 2
 ./_build/default/bin/main_client.exe join --local <game_id>
 
-# For testing in test mode
+# To practise alone, without zombies nor a server
 dune exec client -- test
 ```
 
+### In a browser
+Open <https://digarnier.github.io/zamlbie/>, or the address of a server of your own, such as
+<http://localhost:7777>. Whoever creates a game gets a
+link to send to the others. On a phone, drag a finger anywhere to walk.
+
+The server only has the page if it was built where js_of_ocaml is installed:
+```bash
+opam install js_of_ocaml js_of_ocaml-ppx
+```
+
 ### Game Controls
-- Use arrow keys to move your character
+- Use arrow keys to move your character, or WASD in a browser
+- Press SPACE to drop the shelf next to you, behind you if you are clever. As a zombie, to
+  lunge
+- Press ENTER after a game to play again
 - Press ESC or Ctrl-C to exit the game at any time
 
 ### Game Customization
@@ -195,14 +261,14 @@ You can customize various aspects of the game when creating a new session:
 
 | Parameter                | Description                          | Default |
 | ------------------------ | ------------------------------------ | ------- |
-| `--width`                | Width of the game map                | 20      |
-| `--height`               | Height of the game map               | 20      |
+| `--width`                | Width of the game map, at least 8    | 20      |
+| `--height`               | Height of the game map, at least 8   | 20      |
 | `--human-view-radius`    | Vision radius for human players (the screen shows 10 cells) | 10      |
 | `--zombie-view-radius`   | Vision radius for zombie players     | 8       |
-| `--max-player-count`     | Maximum number of players            | 2       |
-| `--time-limit`           | Game time limit in seconds           | 120     |
+| `--max-player-count`     | Number of players, at least 2 online | 2       |
+| `--time-limit`           | Game time limit in seconds           | 180     |
 | `--tick-delta`           | Time between game updates in seconds | 0.5     |
-| `--walls-per-floor`      | Number of walls on each floor        | 10      |
+| `--map`                  | What floors look like: `rooms`, `maze`, `cave`, `warehouse`, `open`, or `mixed` for a different one of the first four on each | mixed   |
 | `--staircases-per-floor` | Number of staircases between floors  | 2       |
 | `--number-of-floor`      | Total number of floors in the game   | 3       |
 | `--server-url` / `-u`    | Server to play on                    | The public one, see [below](#moving-the-server) |
@@ -219,8 +285,8 @@ docker build --target test .   # runs all the tests
 ```
 
 The [Dockerfile](Dockerfile) starts from [`digarnier/oxcaml-dev`](oxcaml-dev/README.md),
-which has OxCaml and the libraries already compiled, so that this takes a minute after the
-first download (1.7 GB).
+which has OxCaml and most libraries already compiled, so that this takes a few minutes after
+the first download (1.7 GB). Then it takes a minute.
 
 Run with custom port and interface:
 ```bash
@@ -234,12 +300,20 @@ docker run -p 8080:8080 \
 
 [GitHub Actions](.github/workflows/ci.yml) runs all the tests for every push. It also builds
 the image of the server, and [tries it](.github/smoke-test.sh) with as little CPU and memory
-as Render's free plan has.
+as Render's free plan has, then joins a game with a browser.
 
 [Render](https://render.com) then builds and runs what reaches `main` and passes. Its
 service has *Auto-Deploy* set to *After CI Checks Pass*. Its settings are in
 [render.yaml](render.yaml), which Render only reads for services that a
 [Blueprint](https://render.com/docs/infrastructure-as-code) manages.
+
+The page for browsers is also on [GitHub Pages](https://digarnier.github.io/zamlbie/), so that
+it opens at once even if the server sleeps. The same workflow publishes it. It finds the
+server with [servers.json](servers.json), and tells players when one of the two is newer than
+the other. To put it anywhere else, copy the files of:
+```bash
+docker build --target page --output site .
+```
 
 A deployment ends the games in progress, about a minute after the new version is up.
 Changes to the documentation alone don't cause one.
@@ -284,10 +358,97 @@ dune exec client -- join 123
 ```
 
 ## Game Rules
-1. Humans must survive until the time limit expires
-2. Zombies must infect all humans before time runs out
-3. Players navigate through multiple floors using staircases
-4. Limited vision requires strategic movement and cooperation
+![The same room at the start, later on, and once the exits are open: generator, shelves, stairs, a zombie coming](img/objectives.png)
+
+Everyone wins or loses for themselves: humans must get out, and the zombie that starts the
+game must not let them.
+
+1. Two **generators** must be repaired to open the exits, three from 4 players on, and four
+   from 8 on. There are always two more than that in the building
+2. A human **repairs** the generator they stand next to, in 8 seconds. Two
+   together need 4, and more are no faster. What was done is kept if they leave. Its lamps
+   show how far it is
+3. The 4 **exits** are at the edges of the ground floor. Once they are open, a human who walks
+   into one is out, and watches the others. **Daylight** comes in, 2 steps far: humans are
+   safe in it, and zombies can't go there. They can't just wait in front of the exits.
+   Nor can humans stay there: after 5 seconds in the light, in all, they count as out.
+   The last line of the screen counts down
+4. **Time runs against humans**: those who are still inside at the end have lost
+5. A human who ends up on the same cell as a zombie is **infected**, and becomes one. So is
+   one who swaps places with a zombie: there is no slipping past
+6. Humans can drop each **shelf** once, when they are on it or next to it. It blocks the way
+   for zombies, but not for humans, who climb over. A zombie next to it breaks it in 4
+   seconds, and several do it faster
+7. Zombies can **lunge**: two cells at once, the way they are going, which also catches who
+   is on the first. They must rest for 5 seconds before they can again, and so must those
+   who have just been infected. It catches who runs straight ahead, not who steps aside, and
+   it stops at a barricade
+8. Zombies **hear** repairs within 7 cells on their floor, and everywhere when a generator
+   starts to work. An arrow tells them which way
+9. Zombies see the **tracks** of humans, for 3 seconds: red feet on the floor, brighter as
+   they are fresh. Humans don't see them
+10. Humans feel their **heart** beat when a zombie is near on their floor, even behind a wall:
+    the edges of the screen turn red at each beat, faster as it is closer. It doesn't tell
+    where the zombie is
+11. **Lost** zombies smell the nearest human: after 15 seconds without noise or anyone close,
+    and as often as long as that lasts, red smoke drifts in from the edge of the screen for 2
+    seconds. It comes from one of six arcs, so it only tells roughly where to look, and the last line says
+    if it is upstairs or downstairs. The arc is then towards the staircase
+
+The last line of the screen tells humans which way the next generator or exit is, and
+zombies which way noise comes from. They have to find the exits themselves. The arrow is the
+start of the shortest way to walk there, and says so when it goes by a staircase. Staircases
+can be entered from every side. The one that leads back can't be taken for a second, so that
+who arrives and goes on in the same direction stays there.
+
+Places that were seen stay on the screen, in the dark. What is there may have changed.
+
+![A human among the places they remember, and a zombie among the tracks of humans](img/memory.png)
+
+The lab is clean and lit at the start. As time runs out its neon tubes flicker and die, and
+blood and dirt spread. More tubes flicker when a zombie is near, and red alarm lights turn once
+the exits are open. The server only sends what each cell is: clients decorate them, always the
+same way for a given place. The seed of the game, which it sends once, makes each game differ.
+Lights and stains repeat every 12 by 10 cells, and players only get where they start modulo
+that, after a secret shift, the same for all. So everyone sees the same stains, but a player
+can't tell where they are on the map. Two who compare only learn how far apart they are modulo
+12 and 10.
+
+What happens is announced at the top: who you are, that a generator works, that you caught
+someone.
+
+How many generators there are and how long they take is in `Rules`. Simulated players chose
+the numbers, some with zombies that wait near the exits: when humans hesitate a quarter of
+the time they see a zombie, about a third of them escape. It is a quarter with 8 to 12
+players, and two fifths with 2 or 3.
+
+### Playing again
+
+After a game everyone stays together, and those who left can come back, or others, with the
+same `join` command. The next game starts when everyone has pressed ENTER, or 20 seconds
+after two players have. It is on a new map, and someone else is the first zombie: everyone
+gets their turn.
+
+Escaping is worth two points, and each human caught one, for those who were infected too.
+Points add up from game to game.
+
+### Maps
+
+`Building` makes them, in steps:
+
+1. Each floor gets a rough layout: *rooms*, a *maze*, a *cave* or a *warehouse*. Each floor
+   of a mixed map has a different one.
+2. Doors are opened until every place can be reached. Nobody is ever locked in.
+3. Staircases, exits and generators are added far from each other, above all exits from other
+   exits and generators from other generators, and doors where they are in the way.
+4. More doors are opened, so that no wall takes more than 14 steps to walk around. This makes
+   loops to escape through, though there are still dead ends to avoid.
+5. Doors are opened again, so that zombies never have to go through the light of the exits.
+6. Windows are added, which let players see each other through walls that they must walk
+   around.
+7. Shelves are put in doorways, one for 35 cells, where they block a way once dropped.
+
+`test/test_core.ml` checks all of this on thousands of random maps.
 
 ## Contributing
 Contributions are welcome! Follow these steps to contribute:

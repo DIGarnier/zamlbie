@@ -32,6 +32,7 @@ module Term = struct
       iparse : Unescape.t; (* Input parser *)
       output : Eio_unix.sink_ty r;
       obuf : Buffer.t; (* Pending output *)
+      shown : Writer.t; (* What was already sent *)
       cleanup : (unit -> unit) Queue.t; (* Actions to perform on release *)
       need_resize : bool Atomic.t; (* Set by the SIGWINCH handler, from any domain *)
       mutable hook : Eio.Switch.hook
@@ -55,19 +56,11 @@ module Term = struct
     @@ fun fd -> Notty_unix.Private.cap_for_fd fd
   ;;
 
-  let refresh t =
-    Tmachine.refresh t.trm;
-    write t
-  ;;
-
-  let image t image =
-    Tmachine.image t.trm image;
-    write t
-  ;;
-
-  let cursor t curs =
-    Tmachine.cursor t.trm curs;
-    write t
+  (* Straight to the terminal: Notty would build an image, and send whole lines again as
+     soon as something in them changed. *)
+  let show t display =
+    Writer.update t.shown display ~send:(fun changes ->
+      Eio.Flow.write t.output [ changes ])
   ;;
 
   let set_size t dim = Tmachine.set_size t.trm dim
@@ -117,6 +110,7 @@ module Term = struct
         then (
           Eio_unix.Fd.use_exn "winsize" (Eio_unix.Resource.fd t.output) (fun output ->
             Notty_unix.winsize output |> Option.iter (set_size t));
+          Writer.forget t.shown;
           on_event `Resize);
         None)
   ;;
@@ -136,7 +130,8 @@ module Term = struct
         ibuf = Cstruct.create 1024;
         iparse = Unescape.create ();
         output;
-        obuf = Buffer.create 4096;
+        obuf = Buffer.create 256;
+        shown = Writer.create ();
         hook = Eio.Switch.null_hook;
         cleanup = Queue.create ();
         need_resize

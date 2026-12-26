@@ -14,7 +14,7 @@ open struct
 
   type news =
     | Report of Worker.report @@ aliased
-    | Exited  (** The last one of a domain. *)
+    | Exited of Scheduler.ending  (** The last one of a domain. *)
 
   type t =
     { sw : Switch.t;
@@ -31,14 +31,19 @@ open struct
   let start_worker { sw; clock; domain_mgr; linger; news; orders; _ } id =
     let orders = Iarray.get orders id in
     Fiber.fork_daemon ~sw (fun () ->
-      (try
-         Eio.Domain_manager.run domain_mgr (fun () ->
-           let report report = Mailbox.send news (id, Report report) in
-           Worker.run ~clock ~linger ~orders ~report)
-       with
-       | Eio.Cancel.Cancelled _ as exn -> raise exn
-       | exn -> Log.crash "worker" exn);
-      Mailbox.send news (id, Exited);
+      let ending : Scheduler.ending =
+        match
+          Eio.Domain_manager.run domain_mgr (fun () ->
+            let report report = Mailbox.send news (id, Report report) in
+            Worker.run ~clock ~linger ~orders ~report)
+        with
+        | () -> Finished
+        | exception (Eio.Cancel.Cancelled _ as exn) -> raise exn
+        | exception exn ->
+          Log.crash "worker" exn;
+          Crashed
+      in
+      Mailbox.send news (id, Exited ending);
       `Stop_daemon)
   ;;
 
@@ -61,8 +66,8 @@ open struct
   let rec listen_to_workers t =
     (match Mailbox.receive t.news with
      | id, Report report -> ask t (Report (id, report))
-     | id, Exited ->
-       ask t (Exited id);
+     | id, Exited ending ->
+       ask t (Exited (id, ending));
        (* The memory it leaves behind is for the others to free. That could take forever, as
           the front allocates very little, and nobody else may be there. *)
        Gc.major ());
@@ -95,6 +100,9 @@ open struct
     | `CreateGame config ->
       (match Rules.validate config with
        | Error reason -> Error (`Bad_request, reason)
+       (* It would be over as soon as it starts. *)
+       | Ok _ when config.max_player_count < 2 ->
+         Error (`Bad_request, "it takes at least 2 players to play online")
        | Ok rules ->
          (match ask t (Create_game rules) with
           | Null -> Error (`Service_unavailable, "Too many games, try again later")
@@ -121,6 +129,14 @@ open struct
     (* Well-formed ones don't come here. *)
     | `GET, target when String.starts_with ~prefix:"/join/" target ->
       refuse `Bad_request "Invalid game id"
+    | (`GET | `HEAD), target ->
+      (match List.assoc_opt target Web_files.files with
+       | Some file ->
+         let content_type =
+           if String.ends_with ~suffix:".js" target then "text/javascript" else "text/html"
+         in
+         Http1.reply_file reqd ~content_type:(content_type ^ "; charset=utf-8") file
+       | None -> refuse `Not_found "Not found")
     | _ -> refuse `Not_found "Not found"
   ;;
 
@@ -154,10 +170,7 @@ open struct
   ;;
 
   let handle_connection t socket =
-    (* Updates must leave at once, and those that can't must not pile up in the
-       system's buffer, where it is too late to skip them. *)
     Eio.Net.setsockopt socket Eio.Net.Sockopt.TCP_NODELAY true;
-    Eio.Net.setsockopt socket Eio.Net.Sockopt.SO_SNDBUF 16384;
     let serve request_handler =
       Switch.run (fun sw -> Http1.serve ~sw ~request_handler socket)
     in
@@ -168,6 +181,9 @@ open struct
     match Option.bind (peek_first_line ~clock:t.clock socket) game_to_join with
     | None -> serve (handle_request t)
     | Some game ->
+      (* Updates that can't leave at once must not pile up in the system's buffer, where it
+         is too late to skip them. *)
+      Eio.Net.setsockopt socket Eio.Net.Sockopt.SO_SNDBUF 16384;
       (match ask t (Join game) with
        | Ok worker ->
          Mailbox.send

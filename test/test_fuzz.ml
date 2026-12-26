@@ -20,18 +20,28 @@ let decode phase message =
   | exception exn -> fail ("decoding raised " ^ Printexc.to_string exn) message
 ;;
 
-(* The format of updates, written a second time on purpose. *)
+(* The format of updates, written a second time on purpose: 'U', the floor, the motion, or
+   the place and the seed, the stage, what is needed, the danger, the hint, the time, what is under the player, their
+   catches and when they will be out, then the cells. *)
 let is_update message =
   let length = String.length message in
   let rec tiles_are_known at =
-    at >= length || (Char.code message.[at] <= 6 && tiles_are_known (at + 3))
+    at >= length || (Char.code message.[at] <= 23 && tiles_are_known (at + 3))
   in
-  length >= 6
+  length >= 16
   && message.[0] = 'U'
-  && length mod 3 = 0
-  && tiles_are_known 8
-  && String.sub message 2 2 = "\x80\x00" = (String.sub message 4 2 = "\x80\x00")
+  && length mod 3 = 1
+  && tiles_are_known 18
+  && message.[12] <= '\023'
+  && message.[15] <= '\018'
+  && message.[6] <= '\002'
+  && message.[8] <= '\003'
+  && Char.code message.[9] <= 27
+  && not (List.mem (Char.code message.[9]) [ 5; 14; 23 ])
+  && (message.[2] <> '\x80' || Char.code message.[3] < 120)
 ;;
+
+let picture = Picture.create ()
 
 let attack (type p) (phase : p Protocol.phase) message =
   match decode phase message with
@@ -46,12 +56,12 @@ let attack (type p) (phase : p Protocol.phase) message =
        View.iter view ~f:(fun ~x ~y _ ->
          if abs x > 128 || abs y > 128 then fail "impossible position" message;
          incr cells);
-       if String.length message <> 6 + (3 * !cells) then fail "cells were lost" message;
+       if String.length message <> 16 + (3 * !cells) then fail "cells were lost" message;
        if int 100 = 0
        then (
          let scene = Scene.of_view ~before:!before view in
          before := scene;
-         ignore (Picture.draw scene ~progress:0.4 ~width:80 ~height:46 : Picture.t))
+         Picture.draw picture scene ~progress:0.4 ~columns:80 ~height:46)
      | Joined _ | Rejected _ | Game_over _ -> ())
 ;;
 
@@ -82,27 +92,69 @@ let random_string length = String.init length (fun _ -> Char.chr (int 256))
 
 let random_view () =
   let count = int 100 in
-  let builder = View.Builder.create ~max_cells:count in
-  let tiles = [| View.Floor; Wall; Glass; Stairs_up; Stairs_down; Human; Zombie |] in
+  let builder = View.Builder.create ~max_cells:(count + 1) in
+  let tiles =
+    [| View.Floor; Wall; Glass; Stairs_up; Stairs_down; Human; Zombie; Exit_closed; Exit_open;
+       Daylight; Generator { lamps = int 7 }; Shelf; Barricade { planks = 1 + int 3 };
+       Tracks { freshness = 1 + int 3 }
+    |]
+  in
   let cells =
-    List.init count (fun _ -> (int 21 - 10, int 21 - 10, tiles.(int 7)))
+    List.init count (fun _ -> (int 21 - 10, int 21 - 10, tiles.(int 14)))
   in
   let floor = int 50 in
   View.Builder.start builder ~floor;
   let motion =
     if int 4 = 0
-    then View.Elsewhere
+    then (
+      let seed = int 65_536 in
+      let place = int 120 in
+      View.Builder.set_elsewhere builder ~seed ~place;
+      View.Elsewhere { seed; place })
     else (
-      let dx = int 65_535 - 32_767
+      let dx = int 65_280 - 32_512
       and dy = int 7 - 3 in
       View.Builder.set_moved builder ~dx ~dy;
       Moved { dx; dy })
+  in
+  let stage = [| View.Waiting; Playing; Watching |].(int 3)
+  and needed = int 256
+  and danger = int 4
+  and seconds_left = int 65_536
+  and catches = int 256
+  and countdown = int 256
+  and under = tiles.(int 14) in
+  View.Builder.set_status builder stage ~needed ~danger ~seconds_left ~catches ~countdown;
+  View.Builder.add builder ~x:0 ~y:0 under;
+  View.Builder.take_as_under builder;
+  let hint =
+    let way = [| View.Straight; By_stairs_up; By_stairs_down |].(int 3) in
+    match (int 3 - 1, int 3 - 1) with
+    | 0, 0 -> None
+    | dx, dy ->
+      View.Builder.set_hint builder way ~dx ~dy;
+      Some (way, dx, dy)
+  in
+  let scent =
+    let arcs =
+      [| (View.Left, -5, 1); (Right, 5, -1); (Up_left, -3, -4); (Up_right, 0, -2);
+         (Down_left, -1, 7); (Down_right, 2, 3)
+      |]
+    in
+    if int 3 = 0
+    then None
+    else (
+      let way = [| View.Straight; By_stairs_up; By_stairs_down |].(int 3)
+      and arc, dx, dy = arcs.(int 6) in
+      View.Builder.set_scent builder way ~dx ~dy;
+      Some (way, arc))
   in
   List.iter (fun (x, y, tile) -> View.Builder.add builder ~x ~y tile) cells;
   let view = View.Builder.finish builder in
   let read = ref [] in
   View.iter view ~f:(fun ~x ~y tile -> read := (x, y, tile) :: !read);
   if List.rev !read <> cells || View.floor view <> floor || View.motion view <> motion
+     || View.status view <> { stage; needed; danger; hint; scent; seconds_left; under; catches; countdown }
   then failwith "view changed";
   view
 ;;
@@ -111,7 +163,26 @@ let random_message () =
   match int 6 with
   | 0 -> Protocol.encode (Joined (int 1_000_000))
   | 1 -> Protocol.encode (Rejected (random_string (int 20)))
-  | 2 -> Protocol.encode (Game_over (if int 2 = 0 then Human else Zombie))
+  | 2 ->
+    let fate = [| Game.Escaped; Infected; Left_behind; First_zombie |].(int 4) in
+    let count () = int 65_536 in
+    Protocol.encode
+      (Game_over
+         { result =
+             { fate;
+               escaped = count ();
+               infected = count ();
+               left_behind = count ();
+               catches = count ()
+             };
+           round = count ();
+           points = count ();
+           best = count ();
+           here = count ();
+           ready = count ();
+           is_ready = int 2 = 0;
+           starts_in = (if int 2 = 0 then None else Some (int 65_535))
+         })
   | _ -> Protocol.encode (Update (random_view ()))
 ;;
 

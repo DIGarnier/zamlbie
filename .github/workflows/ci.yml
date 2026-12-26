@@ -1,4 +1,5 @@
-# Tests every push. Render deploys what reaches main and passes.
+# Tests every push. What reaches main and passes is deployed: the server by Render, and the
+# page for browsers on GitHub Pages.
 name: CI
 
 on:
@@ -31,3 +32,23 @@ jobs:
         run: docker build --tag server .
       - name: Try the server
         run: .github/smoke-test.sh server
+      - name: Take the page out
+        run: docker build --target page --output site .
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+
+  page:
+    if: github.ref == 'refs/heads/main'
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5

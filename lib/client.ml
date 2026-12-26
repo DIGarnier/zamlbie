@@ -1,4 +1,3 @@
-open Notty
 open Eio.Std
 
 open struct
@@ -72,10 +71,10 @@ let list_lobbies ~env ~server_url () =
 ;;
 
 open struct
-  (* How a game ended for this client. *)
+  (* Why this client stopped playing. *)
   type outcome =
-    | Won of Game.role
     | Quit
+    | Left_out  (** The others play without them, or nobody did for long. *)
     | Disconnected
     | Failed of string
 
@@ -95,16 +94,57 @@ open struct
        | Error reason -> Broken reason)
   ;;
 
-  let render ~status ~progress terminal scene =
+  (* What is drawn over and over, without taking more memory. *)
+  type drawing =
+    { picture : Picture.t;
+      display : Display.t
+    }
+
+  let start_drawing () = { picture = Picture.create (); display = Display.create () }
+
+  let clear { display; _ } terminal =
     let columns, rows = Notty_eio.Term.size terminal in
-    (* The last line is for the status. *)
-    let picture = Picture.draw ~progress scene ~width:columns ~height:(2 * (rows - 1)) in
+    Display.clear display ~columns ~rows
+  ;;
+
+  let render_text ({ display; _ } as drawing) terminal lines =
+    clear drawing terminal;
+    let above = Int.max 0 ((Display.rows display - List.length lines) / 2) in
+    List.iteri (fun i line -> Display.centered display ~y:(above + i) Plain line) lines;
+    Notty_eio.Term.show terminal display
+  ;;
+
+  let news_style =
+    Display.Bold
+      { ink = Color.rgb ~r:24 ~g:18 ~b:0; paper = Color.rgb ~r:250 ~g:206 ~b:70 }
+  ;;
+
+  let render drawing terminal ~status ~news ~progress ~age ~time scene =
+    let { picture; display } = drawing in
+    clear drawing terminal;
+    (* The last row is for the status. *)
+    let row = Display.rows display - 1 in
+    Picture.draw
+      picture
+      ~progress
+      ~age
+      ~time
+      scene
+      ~columns:(Display.columns display)
+      ~height:(2 * row);
+    Picture.show picture display;
+    let status = News.status_line scene ^ " | " ^ status in
     let status =
-      if progress < 1. || Picture.shows picture scene
+      if progress < 1. || Picture.is_whole picture scene
       then status
       else "Make the terminal larger to see everything. " ^ status
     in
-    Notty_eio.Term.image terminal I.(Picture.to_image picture <-> string A.empty status)
+    Display.text display ~x:0 ~y:row Plain status;
+    Option.iter
+      (fun news -> Display.centered display ~y:1 news_style ("  " ^ news ^ "  "))
+      news;
+    (* Nothing is sent if it looks the same as before. *)
+    Notty_eio.Term.show terminal display
   ;;
 
   (* Shows the views it is given. Moves are short enough to be over before most ticks: what
@@ -113,32 +153,75 @@ open struct
     let move_duration = 0.2
     let frame_duration = 1. /. 30.
 
+    (* When only the lights can change. *)
+    let slow_frame_duration = 1. /. 15.
+
+    let news_duration = Mtime.Span.(4 * s)
+
+    type news =
+      { text : string;
+        until : Mtime.t
+      }
+
+    type shown =
+      | Scene of Scene.t * news option
+      | Standing of Standing.t
+
     type t =
       { clock : Eio.Time.Mono.ty r;
         terminal : Notty_eio.Term.t;
+        drawing : drawing;
         status : string;
-        mutable scene : Scene.t option;
-        (* Only the newest scene is worth drawing. With when it was received. *)
-        latest : (Scene.t * Mtime.t) Latest.t
+        mutable last : (shown * Mtime.t) option;
+        (* Only the newest is worth drawing. With when it was received. *)
+        latest : (shown * Mtime.t) Latest.t
       }
 
     let create ~env ~status terminal =
       { clock = Eio.Stdenv.mono_clock env;
         terminal;
+        drawing = start_drawing ();
         status;
-        scene = None;
+        last = None;
         latest = Latest.create ()
       }
     ;;
 
-    let show t view =
-      let scene = Scene.of_view ?before:t.scene view in
-      t.scene <- Some scene;
-      Latest.put t.latest (scene, Eio.Time.Mono.now t.clock)
+    let show t shown =
+      let shown = (shown, Eio.Time.Mono.now t.clock) in
+      t.last <- Some shown;
+      Latest.put t.latest shown
     ;;
 
+    let show_view t view =
+      let now = Eio.Time.Mono.now t.clock in
+      let before, old_news =
+        match t.last with
+        | Some (Scene (scene, news), _) -> (Some scene, news)
+        | Some (Standing _, _) | None -> (None, None)
+      in
+      let scene = Scene.of_view ?before view in
+      let news =
+        match (News.between before scene, old_news) with
+        | Some text, _ ->
+          Option.map (fun until -> { text; until }) (Mtime.add_span now news_duration)
+        | None, Some { until; _ } when Mtime.is_later now ~than:until -> None
+        | None, old_news -> old_news
+      in
+      show t (Scene (scene, news))
+    ;;
+
+    let show_standing t standing = show t (Standing standing)
+
     let redraw t =
-      Option.iter (fun scene -> Latest.put t.latest (scene, Mtime.min_stamp)) t.scene
+      Option.iter
+        (fun ((shown, _) as last) ->
+          Latest.put
+            t.latest
+            (match shown with
+             | Scene _ -> (shown, Mtime.min_stamp)
+             | Standing _ -> last))
+        t.last
     ;;
 
     let is_still scene =
@@ -147,22 +230,62 @@ open struct
         (Scene.characters scene)
     ;;
 
+    (* Until there is something else to show. *)
+    let rec animate t scene ~(news : news option) ~elapsed =
+      let progress =
+        if is_still scene then 1. else Float.min 1. (elapsed () /. move_duration)
+      in
+      let text = Option.map (fun { text; _ } -> text) news in
+      let age = elapsed ()
+      and time =
+        let now = Eio.Time.Mono.now t.clock in
+        Mtime.Span.to_float_ns (Mtime.span Mtime.min_stamp now) /. 1e9
+      in
+      render t.drawing t.terminal ~status:t.status ~news:text ~progress ~age ~time scene;
+      let glows =
+        Option.is_some (Scene.scent scene)
+        || (Scene.status scene).danger > 0
+        || (age < Glow.fades
+            && (Option.is_some (Scene.scent_before scene) || Scene.danger_before scene > 0))
+      in
+      let duration =
+        if progress < 1. || glows then frame_duration else slow_frame_duration
+      in
+      Eio.Fiber.first
+        (fun () -> Eio.Time.Mono.sleep t.clock duration)
+        (fun () -> Latest.wait t.latest);
+      if Latest.is_empty t.latest then animate t scene ~news ~elapsed
+    ;;
+
+    let show_wait t (standing : Standing.t) ~elapsed =
+      let waited = Float.to_int (elapsed ()) in
+      render_text
+        t.drawing
+        t.terminal
+        (Recap.result standing
+         @ [ ""; Recap.score standing; "" ]
+         @ [ Recap.others standing ~waited;
+             (if standing.is_ready
+              then "Waiting for the others"
+              else "ENTER to play again")
+           ]
+         @ [ ""; t.status ])
+    ;;
+
     (* Never returns. *)
     let rec draw t =
-      let scene, start = Latest.await t.latest in
-      let rec animate () =
+      let shown, start = Latest.await t.latest in
+      let elapsed () =
         let elapsed = Mtime.span start (Eio.Time.Mono.now t.clock) in
-        let elapsed = Mtime.Span.to_float_ns elapsed /. 1e9 in
-        let progress =
-          if is_still scene then 1. else Float.min 1. (elapsed /. move_duration)
-        in
-        render ~status:t.status ~progress t.terminal scene;
-        if progress < 1.
-        then (
-          Eio.Time.Mono.sleep t.clock frame_duration;
-          if Latest.is_empty t.latest then animate ())
+        Mtime.Span.to_float_ns elapsed /. 1e9
       in
-      animate ();
+      (match shown with
+       | Scene (scene, news) -> animate t scene ~news ~elapsed
+       | Standing ({ starts_in = None; _ } as standing) -> show_wait t standing ~elapsed
+       | Standing ({ starts_in = Some _; _ } as standing) ->
+         show_wait t standing ~elapsed;
+         Eio.Time.Mono.sleep t.clock 0.25;
+         if Latest.is_empty t.latest then redraw t);
       draw t
     ;;
   end
@@ -176,38 +299,56 @@ open struct
       (fun terminal -> f terminal events)
   ;;
 
+  type key =
+    | Command of Protocol.command
+    | Resize
+
+  let rec next_key events =
+    match Eio.Stream.take events with
+    | `Key (`Arrow move, _) -> Command (Move move)
+    | `Key (`ASCII ' ', _) -> Command Act
+    | `Key (`Enter, _) -> Command Play_again
+    | `Key (`Escape, []) | `Key (`ASCII 'C', [ `Ctrl ]) -> Command Quit
+    | `Resize -> Resize
+    | _ -> next_key events
+  ;;
+
   (* One fiber renders whatever the server sends, the other forwards key presses.
      The first to finish decides the outcome. *)
   let play ~env ~game_id conn =
-    let status = Printf.sprintf "Game %d - arrows to move, ESC to quit" game_id in
+    let status = Printf.sprintf "Game %d, ESC to quit" game_id in
     with_terminal ~env (fun terminal events ->
       let screen = Screen.create ~env ~status terminal in
       let rec show_updates () =
         match receive conn Protocol.Playing with
         | Received (Update view) ->
-          Screen.show screen view;
+          Screen.show_view screen view;
           show_updates ()
-        | Received (Game_over winner) -> Won winner
-        | Closed -> Disconnected
+        | Received (Game_over standing) ->
+          Screen.show_standing screen standing;
+          show_updates ()
+        | Closed ->
+          (match screen.last with
+           | Some (Standing _, _) -> Left_out
+           | Some (Scene _, _) | None -> Disconnected)
         | Broken reason -> Failed reason
       in
-      let rec send_moves () =
-        match Eio.Stream.take events with
-        | `Key (`Arrow move, _) ->
-          Ws.Client.send conn (Protocol.encode_command (Move move));
-          send_moves ()
-        | `Key (`Escape, []) | `Key (`ASCII 'C', [ `Ctrl ]) -> Quit
-        | `Resize ->
+      let rec send_commands () =
+        match next_key events with
+        | Command Quit -> Quit
+        | Command command ->
+          Ws.Client.send conn (Protocol.encode_command command);
+          send_commands ()
+        | Resize ->
           Screen.redraw screen;
-          send_moves ()
-        | _ -> send_moves ()
+          send_commands ()
       in
       let clock = Eio.Stdenv.mono_clock env in
       let rec watch_server () =
         Eio.Time.Mono.sleep clock 10.;
         if Ws.Client.check_alive conn then watch_server () else Disconnected
       in
-      Fiber.any [ show_updates; send_moves; (fun () -> Screen.draw screen); watch_server ])
+      Fiber.any [ show_updates; send_commands; (fun () -> Screen.draw screen); watch_server ])
   ;;
 end
 
@@ -239,9 +380,8 @@ let join_game ~env ~sw ~server_url game_id =
    | Received (Joined _) ->
      (* The terminal is restored when [play] returns; safe to print. *)
      (match play ~env ~game_id conn with
-      | Won Human -> print_endline "Humans won!"
-      | Won Zombie -> print_endline "Zombies won!"
       | Quit -> ()
+      | Left_out -> print_endline "The others went on without you, or nobody played for too long."
       | Disconnected -> failwith "disconnected from server"
       | Failed reason -> failwith ("the server sent something wrong: " ^ reason)));
   Ws.Client.close conn
@@ -251,29 +391,38 @@ let offline_game ~env config =
   match Rules.validate config with
   | Error reason -> failwith ("invalid game settings: " ^ reason)
   | Ok rules ->
-    let id = 0 in
-    let canvas = Game.canvas () in
+    let clock = Eio.Stdenv.mono_clock env in
     with_terminal ~env (fun terminal events ->
-      let screen = Screen.create ~env ~status:"Arrows to move, ESC to quit" terminal in
-      let position (game : Game.t) =
-        Option.map
-          (fun (player : Game.player) -> player.pos)
-          (List.find_opt (fun (player : Game.player) -> player.id = id) game.players)
-      in
-      let rec show ?last_seen_from game =
-        Option.iter (Screen.show screen) (Game.view ?last_seen_from game canvas id);
-        wait_for_move game
-      and wait_for_move game =
-        match Eio.Stream.take events with
-        | `Resize ->
+      let screen = Screen.create ~env ~status:"Practice, ESC to quit" terminal in
+      let practice = Practice.start ~rng:(Random.State.make_self_init ()) rules
+      and again = Latest.create () in
+      let rec handle_keys () =
+        match next_key events with
+        | Command Quit -> ()
+        | Command command ->
+          Practice.obey practice command;
+          Latest.put again ();
+          handle_keys ()
+        | Resize ->
           Screen.redraw screen;
-          wait_for_move game
-        | `Key (`Arrow move, _) ->
-          show ?last_seen_from:(position game) (Game.step game ~moves:(fun _ -> Some move))
-        | `Key (`Escape, []) | `Key (`ASCII 'C', [ `Ctrl ]) -> ()
-        | _ -> wait_for_move game
+          handle_keys ()
       in
-      Fiber.first
-        (fun () -> show (Game.start ~rng:(Random.State.make_self_init ()) rules [ id ]))
-        (fun () -> Screen.draw screen))
+      let rec play () =
+        match Practice.now practice with
+        | Update view ->
+          Screen.show_view screen view;
+          Eio.Time.Mono.sleep clock config.tick_delta;
+          Practice.tick practice;
+          play ()
+        | Game_over standing ->
+          Screen.show_standing screen standing;
+          wait ()
+      and wait () =
+        match Practice.now practice with
+        | Update _ -> play ()
+        | Game_over _ ->
+          Latest.await again;
+          wait ()
+      in
+      Fiber.any [ handle_keys; play; (fun () -> Screen.draw screen) ])
 ;;

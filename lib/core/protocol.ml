@@ -9,7 +9,7 @@
 
 (** Changes when a client and a server of before and after can't play together. So must the
     one in servers.json, which tells old clients. *)
-let version = 2
+let version = 3
 
 type joining = private Joining_phase
 type playing = private Playing_phase
@@ -22,15 +22,86 @@ type _ event =
   | Joined : int -> joining event
   | Rejected : string -> joining event
   | Update : View.t -> playing event
-  | Game_over : Game.role -> playing event
+  | Game_over : Standing.t -> playing event
+  (** Sent again when the standing changes, until the next game or the end. *)
+
+open struct
+  (* What became of the player, whether they are ready, then all the numbers, as 16 bits
+     each. *)
+  let numbers = 10
+  let no_time = 0xffff
+
+  let string_of_standing (standing : Standing.t) =
+    let { Standing.result; round; points; best; here; ready; is_ready; starts_in } =
+      standing
+    in
+    let bytes = Bytes.create (2 + (2 * numbers)) in
+    Bytes.set
+      bytes
+      0
+      (match result.fate with
+       | Escaped -> 'E'
+       | Infected -> 'I'
+       | Left_behind -> 'L'
+       | First_zombie -> 'Z');
+    Bytes.set bytes 1 (if is_ready then 'R' else '-');
+    List.iteri
+      (fun i number -> Bytes.set_uint16_be bytes (2 + (2 * i)) (Int.min number 0xffff))
+      [ result.escaped;
+        result.infected;
+        result.left_behind;
+        result.catches;
+        round;
+        points;
+        best;
+        here;
+        ready;
+        Option.value starts_in ~default:no_time
+      ];
+    Bytes.to_string bytes
+  ;;
+
+  let standing_of_string s : Standing.t option =
+    let number i = String.get_uint16_be s (2 + (2 * i)) in
+    let standing (fate : Game.fate) is_ready : Standing.t option =
+      Some
+        { result =
+            { fate;
+              escaped = number 0;
+              infected = number 1;
+              left_behind = number 2;
+              catches = number 3
+            };
+          round = number 4;
+          points = number 5;
+          best = number 6;
+          here = number 7;
+          ready = number 8;
+          is_ready;
+          starts_in = (if number 9 = no_time then None else Some (number 9))
+        }
+    in
+    let of_fate is_ready =
+      match s.[0] with
+      | 'E' -> standing Escaped is_ready
+      | 'I' -> standing Infected is_ready
+      | 'L' -> standing Left_behind is_ready
+      | 'Z' -> standing First_zombie is_ready
+      | _ -> None
+    in
+    match if String.length s = 2 + (2 * numbers) then s.[1] else ' ' with
+    | 'R' -> of_fate true
+    | '-' -> of_fate false
+    | _ -> None
+  ;;
+end
 
 let encode (type p) (event : p event) =
   match event with
   | Joined id -> Printf.sprintf "J%d" id
   | Rejected reason -> "R" ^ reason
   | Update view -> "U" ^ View.to_string view
-  | Game_over Human -> "GH"
-  | Game_over Zombie -> "GZ"
+  | Game_over standing -> "G" ^ string_of_standing standing
 ;;
 
 (** Makes an [Update] of the view that was just built, in place. Returns where in the bytes
@@ -56,10 +127,9 @@ let decode (type p) (phase : p phase) message : (p event, string) result =
      | Some view -> Ok (Update view)
      | None -> Error "malformed update")
   | Playing, 'G' ->
-    (match content () with
-     | "H" -> Ok (Game_over Human)
-     | "Z" -> Ok (Game_over Zombie)
-     | _ -> Error "malformed winner")
+    (match standing_of_string (content ()) with
+     | Some standing -> Ok (Game_over standing)
+     | None -> Error "malformed result")
   | Joining, _ -> Error "unexpected message while joining"
   | Playing, _ -> Error "unexpected message while playing"
 ;;
@@ -67,6 +137,8 @@ let decode (type p) (phase : p phase) message : (p event, string) result =
 (** Commands are the same in every phase. *)
 type command =
   | Move of Game.move
+  | Act  (** Makes the shelf fall next to a human, and a zombie lunge. *)
+  | Play_again
   | Quit
 
 let encode_command = function
@@ -74,6 +146,8 @@ let encode_command = function
   | Move `Down -> "d"
   | Move `Left -> "l"
   | Move `Right -> "r"
+  | Act -> "b"
+  | Play_again -> "p"
   | Quit -> "q"
 ;;
 
@@ -82,6 +156,8 @@ let decode_command = function
   | "d" -> Some (Move `Down)
   | "l" -> Some (Move `Left)
   | "r" -> Some (Move `Right)
+  | "b" -> Some Act
+  | "p" -> Some Play_again
   | "q" -> Some Quit
   | _ -> None
 ;;

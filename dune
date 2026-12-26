@@ -2,3 +2,15 @@
 
 ; Another project, with its own Docker image
 (data_only_dirs oxcaml-dev)
+
+; Not web/, which can't be built everywhere: web/files/ asks for it if it can.
+(rule
+ (alias default)
+ (deps
+  (alias_rec bin/all)
+  (alias_rec lib/all)
+  (alias_rec test/all)
+  (alias_rec vendor/all)
+  (alias_rec web/files/all))
+ (action
+  (progn)))

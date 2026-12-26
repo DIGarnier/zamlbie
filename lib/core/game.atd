@@ -1,5 +1,9 @@
 type theme_name <ocaml from="Theme"> = abstract
 
+(* What floors look like. [Open] ones have no walls, and mixed ones each have another of
+   the first four styles. *)
+type map = [ Rooms | Maze | Cave | Warehouse | Open | Mixed ]
+
 type config =
   { human_view_radius : int;
     zombie_view_radius : int;
@@ -9,7 +13,7 @@ type config =
     time_limit : int;
     tick_delta : float;
     theme_name : theme_name;
-    walls_per_floor : int;
+    ~map <ocaml default="`Mixed"> : map;
     staircases_per_floor : int;
     number_of_floor : int;
     window_probability : float

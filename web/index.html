@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#04070a">
+<meta name="description" content="Humans repair generators to get out of the lab. Zombies catch them.">
+<title>zamlbie</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 6' shape-rendering='crispEdges'><path fill='%239ec47a' d='M2 0h4v3H2zM0 1h1v2H0zM7 1h1v2H7z'/><path fill='%23ff281e' d='M3 1h1v1H3zM5 1h1v1H5z'/><path fill='%23aa0e14' d='M1 3h6v2H1z'/></svg>">
+<style>
+:root {
+  --dark: #04070a; --panel: #0b1318e6; --line: #24404a; --pale: #cfe3e6; --dim: #7f9ba1;
+  --teal: #2ba58c; --gold: #facc46; --blood: #d0242a;
+  font: 16px/1.45 ui-monospace, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
+}
+* { box-sizing: border-box; margin: 0; }
+html, body {
+  height: 100%; overflow: hidden; background: var(--dark); color: var(--pale);
+  overscroll-behavior: none; -webkit-user-select: none; user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+#screen { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+[hidden] { display: none !important; }
+button, select, a.button {
+  font: inherit; color: var(--pale); background: #10202699; border: 1px solid var(--line);
+  border-radius: 6px; padding: .6em 1em; cursor: pointer; touch-action: manipulation;
+}
+button:hover, select:hover { border-color: var(--teal); }
+button:focus-visible, select:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+button.main { background: var(--teal); border-color: var(--teal); color: #03110e; font-weight: 700; }
+
+/* The menus, over the lab. */
+.over {
+  position: fixed; inset: 0; display: grid; place-items: center; overflow: auto;
+  padding: max(16px, env(safe-area-inset-top)) 16px max(16px, env(safe-area-inset-bottom));
+  background: radial-gradient(ellipse at center, #04070acc, #04070a99 45%, #04070ae6);
+}
+@media (min-width: 900px) {
+  /* The menu is on the left, and shows the lab on the right. */
+  #home { grid-template-columns: 27rem; justify-content: start; padding-left: 7vw; background: linear-gradient(90deg, #04070acc 25%, #04070a00 60%); }
+  .at-home #screen { transform: translateX(21vw); }
+}
+.panel {
+  width: min(100%, 27rem); background: var(--panel); border: 1px solid var(--line);
+  border-radius: 10px; padding: 1.4rem; display: grid; gap: 1rem;
+}
+h1 { font-size: 2.1rem; line-height: 1; letter-spacing: .12em; }
+h1 span { color: var(--blood); }
+h2 { font-size: .8rem; font-weight: 400; color: var(--dim); }
+.panel p { color: var(--dim); font-size: .9rem; }
+.row { display: flex; gap: .6rem; flex-wrap: wrap; }
+.row > * { flex: 1 1 8rem; }
+#games { display: grid; gap: .5rem; max-height: 30vh; overflow: auto; }
+#games button { display: flex; justify-content: space-between; gap: 1rem; text-align: left; }
+#games span { color: var(--dim); }
+#notice { color: var(--gold); }
+#keys b { color: var(--pale); font-weight: 400; }
+
+/* What is written over the game. */
+#hud { position: fixed; inset: 0; pointer-events: none; }
+#status {
+  position: absolute; top: max(10px, env(safe-area-inset-top)); left: 0; right: 0;
+  display: flex; justify-content: center; flex-wrap: wrap; gap: .3rem .5rem; padding: 0 64px;
+}
+#status span {
+  background: #04070acc; border-radius: 4px; padding: .1rem .6rem; font-size: .9rem;
+}
+#news {
+  position: absolute; top: 16%; left: 50%; transform: translate(-50%, -6px); opacity: 0;
+  width: max-content; max-width: 88vw; text-align: center; background: var(--gold);
+  color: #181200; font-weight: 700; padding: .4rem 1rem; border-radius: 4px;
+  transition: opacity .35s, transform .35s;
+}
+#news.on { opacity: 1; transform: translate(-50%, 0); transition-duration: .12s; }
+#advice {
+  position: absolute; left: 50%; transform: translateX(-50%); font-size: .95rem;
+  bottom: max(18px, env(safe-area-inset-bottom)); background: #04070acc; color: var(--gold);
+  border-radius: 4px; padding: .2rem .8rem; white-space: nowrap;
+}
+#leave {
+  position: fixed; top: max(8px, env(safe-area-inset-top)); left: max(10px, env(safe-area-inset-left));
+  padding: .2rem .7rem; background: #04070acc;
+}
+#act { display: none; }
+#joystick { position: fixed; left: -56px; top: -56px; width: 112px; height: 112px; opacity: 0;
+  border: 2px solid #cfe3e655; border-radius: 50%; pointer-events: none; transition: opacity .15s; }
+#joystick i { position: absolute; left: 32px; top: 32px; width: 44px; height: 44px;
+  border-radius: 50%; background: #cfe3e677; }
+#invite {
+  position: fixed; left: 50%; bottom: 5%; transform: translateX(-50%); width: min(92vw, 27rem);
+}
+#link { overflow-wrap: anywhere; color: var(--pale); -webkit-user-select: text; user-select: text; }
+#recap p:first-child { font-size: 1.25rem; color: var(--pale); }
+@media (pointer: coarse) {
+  #keys { display: none; }
+  #joystick.on { opacity: 1; }
+  #act {
+    display: block; position: fixed; right: max(20px, env(safe-area-inset-right));
+    bottom: max(28px, calc(env(safe-area-inset-bottom) + 12px)); width: 92px; height: 92px;
+    border-radius: 50%; padding: 0; font-weight: 700; font-size: .85rem; touch-action: none;
+  }
+  #act.useful { background: #facc4633; border-color: var(--gold); color: var(--gold); }
+  #advice { bottom: max(140px, calc(env(safe-area-inset-bottom) + 130px)); }
+}
+</style>
+</head>
+<body>
+<canvas id="screen"></canvas>
+
+<div id="hud" hidden>
+  <div id="status"></div>
+  <div id="news" role="status"></div>
+  <div id="advice" hidden></div>
+</div>
+<div id="joystick"><i></i></div>
+<button id="act" hidden>ACT</button>
+<button id="leave" hidden aria-label="Leave the game">✕</button>
+
+<div id="invite" class="panel" hidden>
+  <h2>Waiting for other players. Send them this link:</h2>
+  <div id="link"></div>
+  <button id="copy">Copy the link</button>
+</div>
+
+<div id="recap" class="over" hidden>
+  <div class="panel">
+    <div id="recap-text"></div>
+    <div class="row">
+      <button id="again" class="main">Play again</button>
+      <button id="stop">Leave</button>
+    </div>
+  </div>
+</div>
+
+<main id="home" class="over">
+  <div class="panel">
+    <h1>Z<span>AML</span>BIE</h1>
+    <p>Humans repair generators to open the exits, and get out. The zombie catches them, and
+      whoever is caught becomes one.</p>
+    <p id="notice" role="alert">Loading…</p>
+    <div id="menu" hidden>
+      <div class="panel" style="padding:0;border:0;background:none">
+        <h2>Open games</h2>
+        <div id="games"></div>
+        <h2>New game</h2>
+        <div class="row">
+          <select id="players" aria-label="Players">
+            <option value="2">2 players</option><option value="3">3 players</option>
+            <option value="4" selected>4 players</option><option value="6">6 players</option>
+            <option value="8">8 players</option><option value="12">12 players</option>
+          </select>
+          <select id="map" aria-label="Map">
+            <option value="Mixed" selected>Mixed floors</option><option value="Rooms">Rooms</option>
+            <option value="Maze">Maze</option><option value="Cave">Cave</option>
+            <option value="Warehouse">Warehouse</option>
+          </select>
+        </div>
+        <div class="row">
+          <button id="create" class="main">Create</button>
+          <button id="practise">Practise</button>
+        </div>
+        <p id="keys"><b>Arrows</b> or <b>WASD</b> to walk, <b>space</b> to drop a shelf or lunge,
+          <b>esc</b> to leave.</p>
+      </div>
+    </div>
+  </div>
+</main>
+<noscript>This game needs JavaScript.</noscript>
+<script src="client.js" defer></script>
+</body>
+</html>
