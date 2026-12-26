@@ -1,5 +1,5 @@
-# Tests every push. What reaches main and passes is published as an image, the very one
-# that was tested, and Render is told to run it.
+# Tests every push, and publishes what passes as an image named after the commit. On main
+# it is also the latest one, and Render is told to run it.
 name: CI
 
 on:
@@ -42,12 +42,13 @@ jobs:
         run: .github/smoke-test.sh server
       - name: Publish
         id: publish
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: github.event_name == 'push'
         env:
           TOKEN: ${{ github.token }}
+          TAGS: ${{ github.sha }} ${{ github.ref == 'refs/heads/main' && 'latest' || '' }}
         run: |
           echo "$TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-          for tag in "$GITHUB_SHA" latest; do
+          for tag in $TAGS; do
             docker tag server "$IMAGE:$tag"
             docker push "$IMAGE:$tag"
           done

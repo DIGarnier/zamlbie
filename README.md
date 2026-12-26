@@ -232,15 +232,16 @@ docker run -p 8080:8080 \
 1. Runs all the tests.
 2. Builds the image of the server, and [tries it](.github/smoke-test.sh) with as little CPU
    and memory as Render's free plan has.
-3. On `main` only, publishes that image as `ghcr.io/digarnier/zamlbie-server` and tells
-   Render to run it. Render builds nothing.
+3. Publishes that image as `ghcr.io/digarnier/zamlbie-server:<commit>`.
+4. On `main` only, makes it the `latest` one and tells Render to run it. Render builds
+   nothing.
 
 A deployment ends the games in progress, about a minute after the new version is up.
 Changes to the documentation alone don't cause one.
 
 To set it up, once:
 
-1. After the first run on `main`, make the package `zamlbie-server` public in its settings
+1. After the first run, make the package `zamlbie-server` public in its settings
    on GitHub, for Render to be able to download it.
 2. On [Render](https://render.com), create a web service from the existing image
    `ghcr.io/digarnier/zamlbie-server:latest`. A service that built from this repository can
@@ -249,8 +250,8 @@ To set it up, once:
 3. On GitHub, add the secret `RENDER_DEPLOY_HOOK` in *Settings > Secrets and variables >
    Actions*: it is the URL found in *Settings > Deploy Hook* of the service on Render.
 
-To go back to an earlier version, use *Rollback* on Render, or run the image of any commit
-of `main`: `ghcr.io/digarnier/zamlbie-server:<commit>`.
+To go back to an earlier version, use *Rollback* on Render, or run the image of any
+earlier commit.
 
 ### Environment Variables
 
