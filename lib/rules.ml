@@ -69,8 +69,8 @@ let load t =
 
 (* These were chosen by letting simulated players play thousands of games, with zombies who
    chase, or follow tracks, and others who wait at the exits: when humans hesitate a quarter
-   of the time they see a zombie, a little more than a third of them escape, whether there
-   are 2 players or 20. *)
+   of the time they see a zombie, about a third of them escape. It is a quarter with 8 to 12
+   players, and two fifths with 2 or 3. *)
 
 (** How many generators must work for the exits to open. *)
 let generators_needed t =
@@ -118,7 +118,7 @@ let rest_after_lunge t = ticks t ~seconds:5.
 let hearing = 7
 
 (** The work to repair a generator, in ticks for one human. *)
-let repair_work t = ticks t ~seconds:6.
+let repair_work t = ticks t ~seconds:8.
 
 (** The work to break a barricade, in ticks for one zombie. *)
 let barricade_work t = ticks t ~seconds:4.

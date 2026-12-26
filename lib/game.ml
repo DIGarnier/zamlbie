@@ -102,8 +102,9 @@ open struct
     a.z = b.z && abs (a.x - b.x) + abs (a.y - b.y) = 1
   ;;
 
-  (* More get in each other's way, to repair as well as to break. *)
-  let max_repairers = 3
+  (* More get in each other's way. *)
+  let max_repairers = 2
+  let max_breakers = 3
 
   (* Looking for more would take long, in games with hundreds of players. *)
   let max_tracks = 1000
@@ -220,9 +221,9 @@ include (struct
 
   let is_repaired t generator = generator.work >= t.repair_work
 
-  let workers t place role =
+  let workers t place role ~max =
     let is_there player = player.role = role && is_next_to player.pos place in
-    Int.min max_repairers (List.length (List.filter is_there t.players))
+    Int.min max (List.length (List.filter is_there t.players))
   ;;
 
   let repair t generator =
@@ -232,7 +233,7 @@ include (struct
     if is_repaired t generator
     then quieter
     else (
-      let repairers = workers t generator.place Human in
+      let repairers = workers t generator.place Human ~max:max_repairers in
       let work = generator.work + repairers in
       let generator = { quieter with work; is_busy = repairers > 0 } in
       if is_repaired t generator
@@ -265,7 +266,7 @@ include (struct
     match shelf.state with
     | Standing | Broken -> shelf
     | Fallen { work } ->
-      let work = work - workers t shelf.shelf_place Zombie in
+      let work = work - workers t shelf.shelf_place Zombie ~max:max_breakers in
       { shelf with state = (if work > 0 then Fallen { work } else Broken) }
   ;;
 

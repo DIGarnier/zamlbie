@@ -305,8 +305,9 @@ game must not let them.
 
 1. Two **generators** must be repaired to open the exits, three from 4 players on, and four
    from 8 on. There are always two more than that in the building
-2. A human **repairs** the generator they stand next to, in 6 seconds. Two or three together
-   are faster. What was done is kept if they leave. Its lamps show how far it is
+2. A human **repairs** the generator they stand next to, in 8 seconds. Two
+   together need 4, and more are no faster. What was done is kept if they leave. Its lamps
+   show how far it is
 3. The 4 **exits** are at the edges of the ground floor. Once they are open, a human who walks
    into one is out, and watches the others. **Daylight** comes in, 2 steps far: humans are
    safe in it, and zombies can't go there. They can't just wait in front of the exits.
@@ -344,8 +345,8 @@ someone.
 
 How many generators there are and how long they take is in `Rules`. Simulated players chose
 the numbers, some with zombies that wait near the exits: when humans hesitate a quarter of
-the time they see a zombie, a little more than a third of them escape, whether there are 2
-players or 20.
+the time they see a zombie, about a third of them escape. It is a quarter with 8 to 12
+players, and two fifths with 2 or 3.
 
 ### Playing again
 

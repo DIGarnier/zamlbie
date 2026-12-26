@@ -762,7 +762,7 @@ let test_escape () =
   check "dark" (tile game 1 ~x:4 ~y:3 = Some (Generator { lamps = 0 }));
   check "not heard before" ((status game 4).hint = None);
   check "can't walk on it" ((step game [ (1, `Right) ]).players = game.players);
-  let game = wait 3 game in
+  let game = wait 4 game in
   check "half" (tile game 1 ~x:4 ~y:3 = Some (Generator { lamps = 3 }));
   check "zombies hear it" ((status game 4).hint = Some (Straight, -1, 0));
   check "very close" ((status game 1).danger = 3);
@@ -770,8 +770,8 @@ let test_escape () =
   let left = step game [ (1, `Left) ] in
   check "no noise when left" ((status left 4).hint = None);
   let back = step (wait 5 left) [ (1, `Right) ] in
-  check "work stays" (tile back 1 ~x:4 ~y:3 = Some (Generator { lamps = 4 }));
-  let game = wait 1 back in
+  check "work stays" (tile back 1 ~x:4 ~y:3 = Some (Generator { lamps = 3 }));
+  let game = wait 2 back in
   check "nearly" ((status game 1).needed = 2);
   let game = wait 1 game in
   check "repaired" ((status game 1).needed = 1);
@@ -784,11 +784,13 @@ let test_escape () =
   check "exits are closed" (tile game 1 ~x:0 ~y:0 = Some Exit_closed);
   let crowd = List.init 7 (fun id -> player id Human 3 3) in
   let crowded = step (Game.make_unsafe rules level crowd) [] in
-  check "three at most" (tile crowded 1 ~x:4 ~y:3 = Some (Generator { lamps = 3 }));
+  check "two at most" (tile crowded 1 ~x:4 ~y:3 = Some (Generator { lamps = 1 }));
   (* Two together are twice as fast. *)
   let all_repair ~players =
     let game = Game.make_unsafe rules level players in
     let game = wait 3 game in
+    check "not yet" (game.still_needed = 2);
+    let game = wait 1 game in
     check "both work" (game.still_needed = 0);
     game
   in
@@ -1452,14 +1454,14 @@ let test_objectives () =
       List.iter
         (fun place ->
           let repairers = List.length (List.filter (next_to place) humans) in
-          if work_on place < 6 && repairers > 0
+          if work_on place < 8 && repairers > 0
           then (
-            Hashtbl.replace work place (work_on place + min 3 repairers);
-            if work_on place >= 6
+            Hashtbl.replace work place (work_on place + min 2 repairers);
+            if work_on place >= 8
             then Hashtbl.replace ended place !ticks
             else Hashtbl.replace busy place ()))
         generators;
-      let repaired = List.length (List.filter (fun place -> work_on place >= 6) generators) in
+      let repaired = List.length (List.filter (fun place -> work_on place >= 8) generators) in
       check "needed" (!game.still_needed = max 0 (min 4 (List.length generators) - repaired));
       if !game.still_needed = 0 && not were_open then incr opened;
       if List.length !game.escaped > List.length before.escaped
@@ -1529,7 +1531,7 @@ let test_objectives () =
               List.filter
                 (fun (place : Level.pos) ->
                   match p.role with
-                  | Human -> work_on place < 6
+                  | Human -> work_on place < 8
                   | Zombie ->
                     (match Hashtbl.find_opt ended place with
                      | Some tick -> !ticks - tick < 3
