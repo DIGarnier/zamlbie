@@ -1,0 +1,9 @@
+type server =
+  { name : string;
+    url : string
+  }
+
+type server_list =
+  { protocol : int;
+    servers : server list
+  }

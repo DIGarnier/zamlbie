@@ -1,12 +1,13 @@
 services:
   - type: web
-    name: zamlbie-server
+    name: zamlbie
     plan: free
-    # Built, tested and published by .github/workflows/ci.yml, which also tells Render when
-    # there is a new one.
-    runtime: image
-    image:
-      url: ghcr.io/digarnier/zamlbie-server:latest
+    runtime: docker
+    repo: https://github.com/DIGarnier/zamlbie
+    branch: main
+    dockerfilePath: ./Dockerfile
+    # Only what passes .github/workflows/ci.yml.
+    autoDeployTrigger: checksPass
     # A version that doesn't answer never replaces the one before.
     healthCheckPath: /lobbies
     envVars:

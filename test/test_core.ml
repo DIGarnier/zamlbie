@@ -611,8 +611,31 @@ let test_scheduler () =
   check "all was explored" (!restarts > 100 && !given_up > 100)
 ;;
 
+(* The list that clients read from the repository. *)
+let test_servers () =
+  let file = Filename.concat (Filename.dirname Sys.executable_name) "../servers.json" in
+  let published = In_channel.(with_open_bin file input_all) in
+  let list = Servers_j.server_list_of_string published in
+  check "published server" (Discovery.choose list = Ok Config.default_server_url);
+  List.iter
+    (fun ({ url; _ } : Servers_t.server) ->
+      check "a server is given in full" (String.starts_with ~prefix:"https://" url);
+      check "a server is given as used" (Config.given_server_url (Some url) = Some url))
+    list.servers;
+  let refused what list = check what (Result.is_error (Discovery.choose list)) in
+  refused "old client" { list with protocol = Protocol.version + 1 };
+  refused "old server" { list with protocol = Protocol.version - 1 };
+  refused "no server" { list with servers = [] };
+  (* Things can be added to the list without troubling the clients that are out there. *)
+  let more = {|{"news":"hi","protocol":2,"servers":[{"name":"a","url":"b","region":"eu"}]}|} in
+  check
+    "unknown fields"
+    ((Servers_j.server_list_of_string more).servers = [ { Servers_t.name = "a"; url = "b" } ])
+;;
+
 let () =
   test_scheduler ();
+  test_servers ();
   test_rules ();
   test_get ();
   test_levels ();

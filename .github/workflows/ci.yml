@@ -1,5 +1,4 @@
-# Tests every push. What reaches main and passes is published as an image, the very one
-# that was tested, and Render is told to run it.
+# Tests every push. Render deploys what reaches main and passes.
 name: CI
 
 on:
@@ -13,11 +12,8 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  # A newer push replaces an older one, but a deployment is never cut short.
+  # A newer push replaces an older one, but not on main: Render waits for the result.
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
-
-env:
-  IMAGE: ghcr.io/digarnier/zamlbie-server
 
 jobs:
   test:
@@ -25,11 +21,6 @@ jobs:
     if: github.event_name == 'push' || github.event.pull_request.head.repo.fork
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    permissions:
-      contents: read
-      packages: write
-    outputs:
-      image: ${{ steps.publish.outputs.image }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -40,35 +31,3 @@ jobs:
         run: docker build --tag server .
       - name: Try the server
         run: .github/smoke-test.sh server
-      - name: Publish
-        id: publish
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        env:
-          TOKEN: ${{ github.token }}
-        run: |
-          echo "$TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-          for tag in "$GITHUB_SHA" latest; do
-            docker tag server "$IMAGE:$tag"
-            docker push "$IMAGE:$tag"
-          done
-          echo "image=$IMAGE:$GITHUB_SHA" >> "$GITHUB_OUTPUT"
-
-  deploy:
-    needs: test
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    environment: production
-    steps:
-      - name: Tell Render
-        env:
-          IMAGE: ${{ needs.test.outputs.image }}
-          # From the settings of the service on Render. Whoever has it can deploy.
-          HOOK: ${{ secrets.RENDER_DEPLOY_HOOK }}
-        run: |
-          if [ -z "$HOOK" ]; then
-            echo "::warning::Not deployed: the secret RENDER_DEPLOY_HOOK is not set"
-            exit 0
-          fi
-          curl --silent --show-error --fail-with-body --retry 3 --get \
-            --data-urlencode "imgURL=$IMAGE" "$HOOK"
