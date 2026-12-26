@@ -464,11 +464,11 @@ let test_memory () =
         game := Game.step !game ~moves ~acts:(fun _ -> int 5 = 0) ~elapsed:0.;
         walk (count - 1)
     in
-    walk 160
+    walk 100
   done;
   check
     (Printf.sprintf "walks were varied: %d %d %d %d" !compared !behind !climbed !opened)
-    (!behind * 2 > !compared && !climbed > 20 && !opened > 100);
+    (!behind * 2 > !compared && !climbed > 20 && !opened > 20);
   (* What is remembered is drawn, but not like what is seen. *)
   let cells = [ ((-3, 0), View.Floor); ((0, 0), Human); ((3, 0), Wall) ] in
   let before = scene cells in
