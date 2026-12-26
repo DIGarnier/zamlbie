@@ -131,6 +131,14 @@ vec4 color_at(ivec2 i) {
   return vec4(color.rgb * color.a, color.a);
 }
 
+ivec2 nearest() {
+  ivec2 i = ivec2(at);
+  if (kind != 2 || color_at(i).a > 0.) return i;
+  // Right between two walls, each could take it for a pixel of the other.
+  ivec2 above = ivec2(at - vec2(0., 0.02)), below = ivec2(at + vec2(0., 0.02));
+  return color_at(above).a > 0. ? above : below;
+}
+
 // Pixels of the sheet have sharp sides, but not sharper than the screen can show: this is
 // what lets things move by less than a pixel.
 vec4 sharp_color() {
@@ -140,7 +148,7 @@ vec4 sharp_color() {
   vec4 a = color_at(i), b = color_at(i + ivec2(1, 0));
   vec4 c = color_at(i + ivec2(0, 1)), d = color_at(i + ivec2(1, 1));
   // Where a wall ends another may start, and nothing must show in between.
-  if (kind == 2 && min(min(a.a, b.a), min(c.a, d.a)) == 0.) return color_at(ivec2(at));
+  if (kind == 2 && min(min(a.a, b.a), min(c.a, d.a)) == 0.) return color_at(nearest());
   return mix(mix(a, b, k.x), mix(c, d, k.x), k.y);
 }
 
@@ -181,7 +189,7 @@ void main() {
   if (color.a < 0.004) discard;
   vec3 pure = color.rgb / color.a;
   vec2 where = origin + from_corner;
-  ivec2 i = clamp(ivec2(at), ivec2(0), ivec2(int(CELL.x), height) - 1);
+  ivec2 i = clamp(nearest(), ivec2(0), ivec2(int(CELL.x), height) - 1);
   vec2 finish = texelFetch(finishes, texel + i, 0).rg;
   float least = finish.x;
   float plan = floor(finish.y * 255. + 0.5);
