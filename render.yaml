@@ -10,8 +10,4 @@ services:
     autoDeployTrigger: checksPass
     # A version that doesn't answer never replaces the one before.
     healthCheckPath: /lobbies
-    envVars:
-      # The free plan has a tenth of a CPU: more workers would only be in each other's way.
-      - key: ZAMLBIE_DOMAINS
-        value: "1"
     # Render sets PORT, which the server listens on.

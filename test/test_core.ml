@@ -633,8 +633,23 @@ let test_servers () =
     ((Servers_j.server_list_of_string more).servers = [ { Servers_t.name = "a"; url = "b" } ])
 ;;
 
+let test_usable_cores () =
+  let v1 = "/sys/fs/cgroup/cpu/cpu.cfs_" in
+  let usable files = Config.usable_cores ~read:(fun file -> List.assoc_opt file files) ~cores:8 in
+  let v2 text = usable [ ("/sys/fs/cgroup/cpu.max", text) ] in
+  let v1 quota = usable [ (v1 ^ "quota_us", quota); (v1 ^ "period_us", "100000\n") ] in
+  check "no limit known" (usable [] = 8);
+  check "no limit" (v2 "max 100000\n" = 8 && v1 "-1\n" = 8);
+  List.iter
+    (fun (quota, cores) ->
+      check ("limit of " ^ quota) (v2 (quota ^ " 100000\n") = cores && v1 (quota ^ "\n") = cores))
+    [ ("1", 1); ("10000", 1); ("100000", 1); ("100001", 2); ("250000", 3); ("9900000", 8) ];
+  check "nonsense" (List.for_all (fun text -> v2 text = 8) [ ""; "1"; "a b"; "0 0"; "5 0"; "1 2 3" ])
+;;
+
 let () =
   test_scheduler ();
+  test_usable_cores ();
   test_servers ();
   test_rules ();
   test_get ();

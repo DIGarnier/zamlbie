@@ -237,8 +237,9 @@ the image of the server, and [tries it](.github/smoke-test.sh) with as little CP
 as Render's free plan has.
 
 [Render](https://render.com) then builds and runs what reaches `main` and passes. Its
-service is made from this repository, with *Auto-Deploy* set to *After CI Checks Pass*;
-[render.yaml](render.yaml) has the other settings.
+service has *Auto-Deploy* set to *After CI Checks Pass*. Its settings are in
+[render.yaml](render.yaml), which Render only reads for services that a
+[Blueprint](https://render.com/docs/infrastructure-as-code) manages.
 
 A deployment ends the games in progress, about a minute after the new version is up.
 Changes to the documentation alone don't cause one.
@@ -265,7 +266,7 @@ The server supports the following environment variables:
 | `ZAMLBIE_SERVER_INTERFACE` | Network interface to bind to | 0.0.0.0 |
 | `ZAMLBIE_SERVER_URL` | Client: Server URL to connect to | The public server |
 | `ZAMLBIE_SERVER_LIST` | Client: where to read the list of servers | `servers.json` on GitHub |
-| `ZAMLBIE_DOMAINS` | The most domains to run games on | One per core |
+| `ZAMLBIE_DOMAINS` | The most domains to run games on | One per core, or as many as the CPU limit of the container is worth, rounded up |
 
 Priority for port configuration: `PORT` > `ZAMLBIE_SERVER_PORT` > default (7777)
 
