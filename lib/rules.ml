@@ -105,7 +105,7 @@ let ticks t ~seconds =
 let max_ticks_in_light t = ticks t ~seconds:5.
 
 (** For how long zombies can follow the tracks of a human. *)
-let max_age_of_tracks t = ticks t ~seconds:8.
+let max_age_of_tracks t = ticks t ~seconds:5.
 
 (** How far zombies hear someone repair a generator on their floor, in cells. *)
 let hearing = 7

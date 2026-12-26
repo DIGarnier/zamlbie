@@ -1175,14 +1175,14 @@ let test_objectives () =
               incr tracked;
               let age = !ticks - Hashtbl.find left q in
               check "for zombies" (p.role = Zombie && Level.tile level q = Empty && not is_lit);
-              check "fresh" (age < 8 && freshness = 3 - (age * 3 / 8))
+              check "fresh" (age < 5 && freshness = 3 - (age * 3 / 5))
             | Floor ->
               check "dark" (not is_lit);
               check
                 "no tracks"
                 (p.role = Human
                  || Level.tile level q <> Empty
-                 || !ticks - Option.value (Hashtbl.find_opt left q) ~default:(-8) >= 8);
+                 || !ticks - Option.value (Hashtbl.find_opt left q) ~default:(-5) >= 5);
               check "broken" (Level.tile level q = Empty || Hashtbl.find fallen q = 0)
             | _ -> ());
           let distance (q : Level.pos) =

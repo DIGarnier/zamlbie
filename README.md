@@ -317,7 +317,7 @@ game must not let them.
    seconds, and several do it faster
 7. Zombies **hear** repairs within 7 cells on their floor, and everywhere when a generator
    starts to work. An arrow tells them which way
-8. Zombies see the **tracks** of humans, for 8 seconds: red feet on the floor, brighter as
+8. Zombies see the **tracks** of humans, for 5 seconds: red feet on the floor, brighter as
    they are fresh. Humans don't see them
 9. Humans feel their **heart** beat when a zombie is near on their floor, even behind a wall:
    the edges of the screen turn red. It doesn't tell where the zombie is
