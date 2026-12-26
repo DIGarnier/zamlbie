@@ -18,10 +18,28 @@ let explain exn =
   printable (String.concat " " (List.map String.trim (String.split_on_char '\n' text)))
 ;;
 
+open struct
+  (* A free host puts a server to sleep when nobody plays, and takes about a minute to wake
+     it up. *)
+  let patience = 120.
+
+  (* Does what needs an answer from the server, and explains the wait if there is one. *)
+  let while_it_wakes_up ~env f =
+    let explain () =
+      Eio.Time.sleep (Eio.Stdenv.clock env) 3.;
+      prerr_endline "Waking up the server, this can take a minute or two...";
+      Fiber.await_cancel ()
+    in
+    Fiber.first f explain
+  ;;
+end
+
 let create_game ~env ~server_url config =
   let url = server_url ^ "/create_game" in
-  (* Use 60 second timeout for create_game to handle cold startup *)
-  match Network.HttpClient.post ~env ~timeout:60.0 url (`CreateGame config) with
+  match
+    while_it_wakes_up ~env (fun () ->
+      Network.HttpClient.post ~env ~timeout:patience url (`CreateGame config))
+  with
   | Ok (`GameCreated game_id) -> Ok game_id
   | Ok (`HttpError msg) -> Error (`ClientError (400, msg))
   | Ok _ -> Error (`UnexpectedError (500, "Invalid response type"))
@@ -30,8 +48,9 @@ let create_game ~env ~server_url config =
 
 let list_lobbies ~env ~server_url () =
   let url = server_url ^ "/lobbies" in
-  (* Use default 10 second timeout for list_lobbies *)
-  match Network.HttpClient.get ~env ~timeout:10.0 url with
+  match
+    while_it_wakes_up ~env (fun () -> Network.HttpClient.get ~env ~timeout:patience url)
+  with
   | Ok (`Lobbies lobbies) ->
     (match lobbies with
      | [] -> print_endline "No lobbies available."
@@ -194,12 +213,12 @@ end
 
 let join_game ~env ~sw ~server_url game_id =
   let uri = Uri.of_string (server_url ^ "/join/" ^ Int.to_string game_id) in
-  (* Long enough for a hosted server to wake up. *)
   let conn, answer =
     match
-      Eio.Time.with_timeout (Eio.Stdenv.clock env) 60. (fun () ->
-        let conn = Ws.Client.connect ~sw ~env uri in
-        Ok (conn, receive conn Protocol.Joining))
+      while_it_wakes_up ~env (fun () ->
+        Eio.Time.with_timeout (Eio.Stdenv.clock env) patience (fun () ->
+          let conn = Ws.Client.connect ~sw ~env uri in
+          Ok (conn, receive conn Protocol.Joining)))
     with
     | Ok answered -> answered
     | exception Ws.Client.Refused { status; body } ->
