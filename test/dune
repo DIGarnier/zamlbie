@@ -2,7 +2,7 @@
  (flags
   (:standard -open Zamlbie_core))
  (deps %{project_root}/servers.json)
- (names test_core test_display test_frames test_fuzz test_match test_picture test_zamlbie)
+ (names test_browser test_core test_display test_frames test_fuzz test_match test_picture test_zamlbie)
  (libraries
   zamlbie
   zamlbie_core

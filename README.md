@@ -1,7 +1,7 @@
 # zamlbie
 
 ## Overview
-Zamlbie is a networked multiplayer TUI (Text-based User Interface) zombie infection game written in OCaml. Humans repair generators to open the way out of a multi-level building, while zombies hunt them down. The game leverages ATD for type definitions and a multicore [OxCaml](https://oxcaml.org) stack — Eio for structured concurrency, httpun for the RESTful API and httpun-ws for WebSocket connections — featuring dedicated server/client architecture.
+Zamlbie is a networked multiplayer zombie infection game written in OCaml, for terminals and browsers. Humans repair generators to open the way out of a multi-level building, while zombies hunt them down. The game leverages ATD for type definitions and a multicore [OxCaml](https://oxcaml.org) stack — Eio for structured concurrency, httpun for the RESTful API and httpun-ws for WebSocket connections — featuring dedicated server/client architecture.
 
 ![Demo of Zamlbie gameplay](img/demo.gif)
 
@@ -11,33 +11,37 @@ Zamlbie is a networked multiplayer TUI (Text-based User Interface) zombie infect
 - **Multi-level Environment**: Navigate through multiple floors with various obstacles and strategies
 - **Customizable Settings**: Configure game parameters like map size, view distances, and time limits
 - **Scalable Architecture**: Designed to host hundreds of players simultaneously
+- **In a browser**: The server gives a page to play on computers and phones, together with those who are in a terminal
 - **2.5D in the terminal**: An underground lab, spotless at first, that falls apart as time runs out, drawn with quarter blocks. Needs a terminal with 24-bit colours; 80×24 shows everything with the default settings
 
 ## Technical Stack
 - **Language**: [OxCaml](https://oxcaml.org) 5.4 (Jane Street's OCaml branch; multicore, effects-based concurrency)
 - **Concurrency**: [Eio](https://github.com/ocaml-multicore/eio) with domains for parallelism
+- **Browsers**: [js_of_ocaml](https://github.com/ocsigen/js_of_ocaml) and WebGL 2
 - **API**: REST + WebSockets ([httpun](https://github.com/anmonteiro/httpun) / [httpun-ws](vendor/httpun_ws/README.md) on the server, [cohttp-eio](https://github.com/mirage/ocaml-cohttp) + httpun-ws with [ocaml-tls](https://github.com/mirleft/ocaml-tls) on the client)
 - **Messages**: JSON defined with ATD for the REST API, a small [binary protocol](#websocket-protocol) during games
 - **Architecture**: Client-Server model
 
 ## Client Rendering
 
-The client draws what the server sends, and what it remembers:
+What does no input or output is in `lib/core`, a library of its own: the game, its protocol
+and how it looks are the same for the server, terminals and browsers. The client draws what the server sends, and what it remembers:
 
 - `Scene` holds what there is around the player, where everyone came from, and the places
   that were seen before in this game. Each update makes the next scene from the one before,
   in the order they came. Characters and their tracks are never remembered.
 - `News` compares two scenes to tell what just happened: who the player is when the game
   starts, that they were caught, that the exits are open.
-- `Picture` turns a scene into pixels. What is made of many cells is drawn as one thing:
-  walls bend around rooms, panes share a frame, and racks touch. A wall is drawn low when the
+- `Tile` paints a cell, and `Person` someone. What is made of many cells is drawn as one
+  thing: walls bend around rooms, panes share a frame, and racks touch.
+- `Picture` puts them together and lights them, for terminals. A wall is drawn low when the
   player sees what is behind it, so nothing that was sent is ever hidden. People are partly
   transparent in front of things that matter, such as generators and stairs. Remembered
   places are dim and colder: they may have changed since. `Lighting` and `Decor` tell how
   bright and how stained each place is, and `Glow` reddens the edges of the screen.
   `test/test_picture.ml` checks that, whatever the tiles.
 - `Display` is what the terminal shows. A character has four pixels but two colours, so
-  the closest are mixed. Its `Writer` only sends the characters that changed, and the
+  the closest are mixed. `Writer` only sends the characters that changed, and the
   colours that the terminal doesn't already use. `test/test_display.ml` feeds that to a small
   terminal, which must show the same.
 
@@ -59,6 +63,23 @@ since the last one they got: nowhere if they walked into a wall, and further tha
 the server skipped updates because the connection was slow. That makes the ground scroll,
 and tells how remembered places are now placed around the player.
 Nor is it told who is who: other characters glide from a cell where there was someone.
+
+### In a browser
+
+A page can draw 60 times per second or more, but JavaScript is too slow to light all the
+pixels each time. So the client in [web/](web) only paints a cell when it changes, in a
+`Sheet` that the graphics card keeps. For each frame, `Stage` says where the cells and
+people are, and small programs in `Shaders` do the rest for each pixel: the light, what
+fades into the dark, and what is remembered.
+
+- `Motion` makes people walk at an even speed, from wherever they are on the screen. `Pace`
+  measures how regularly updates come, so that nobody has to stop before the next one.
+- The player leans towards where they are about to go at once, before the server knows.
+- `Quality` draws fewer pixels if the graphics card is too slow for all of them.
+
+A frame takes less than a millisecond of JavaScript. `test/test_browser.ml` checks that
+people walk evenly even if updates don't come so, and `web/test` that a game is exactly the
+same once compiled to JavaScript.
 
 ## Server Architecture
 
@@ -141,13 +162,13 @@ and [httpun-ws](vendor/httpun_ws/README.md) are vendored, with fixes.
 
 ### Websocket protocol
 Every message is a byte telling what it is, followed by its content
-(`lib/protocol.ml`). Client and server must be of the same version.
+(`lib/core/protocol.ml`). Client and server must be of the same version.
 
 | From the server | |
 |---|---|
 | `J` id | joined, with this player id (decimal) |
 | `R` text | rejected, with the reason: the game started or ended while the player was connecting. Those who come later get an HTTP error, 409 or 404, instead of a websocket |
-| `U` floor motion status cells | what the player sees: the floor, how far they went in x and y since their last update (two signed 16 bit numbers; in the first update of a game, -32768 plus their place in the pattern of lights and stains, then the seed of the game), the status, then 3 bytes per visible cell, its x and y relative to the player (signed) and its tile, then the same for each visible player, who hides nothing (`lib/view.ml`) |
+| `U` floor motion status cells | what the player sees: the floor, how far they went in x and y since their last update (two signed 16 bit numbers; in the first update of a game, -32768 plus their place in the pattern of lights and stains, then the seed of the game), the status, then 3 bytes per visible cell, its x and y relative to the player (signed) and its tile, then the same for each visible player, who hides nothing (`lib/core/view.ml`) |
 | `G` standing | game over: what became of the player (`E`scaped, `I`nfected, `L`eft behind, or first `Z`ombie), whether they are ready for the next game (`R` or `-`), then 10 numbers of 16 bits: how many escaped, were infected and were left behind, how many humans the player caught, the games played, their points, the most points anyone has, how many players are there, how many are ready, and in how many seconds the next game starts (65535 if it waits). Sent again when any of it changes. A `U` means that the next game has started |
 
 The status is what players know besides what they see, in 10 bytes: whether they wait, play or
@@ -218,8 +239,17 @@ dune exec server
 dune exec client -- test
 ```
 
+### In a browser
+Open the address of the server, such as <http://localhost:7777>. Whoever creates a game gets a
+link to send to the others. On a phone, drag a finger anywhere to walk.
+
+The server only has the page if it was built where js_of_ocaml is installed:
+```bash
+opam install js_of_ocaml js_of_ocaml-ppx
+```
+
 ### Game Controls
-- Use arrow keys to move your character
+- Use arrow keys to move your character, or WASD in a browser
 - Press SPACE to drop the shelf next to you, behind you if you are clever. As a zombie, to
   lunge
 - Press ENTER after a game to play again
@@ -254,8 +284,8 @@ docker build --target test .   # runs all the tests
 ```
 
 The [Dockerfile](Dockerfile) starts from [`digarnier/oxcaml-dev`](oxcaml-dev/README.md),
-which has OxCaml and the libraries already compiled, so that this takes a minute after the
-first download (1.7 GB).
+which has OxCaml and most libraries already compiled, so that this takes a few minutes after
+the first download (1.7 GB). Then it takes a minute.
 
 Run with custom port and interface:
 ```bash
@@ -269,7 +299,7 @@ docker run -p 8080:8080 \
 
 [GitHub Actions](.github/workflows/ci.yml) runs all the tests for every push. It also builds
 the image of the server, and [tries it](.github/smoke-test.sh) with as little CPU and memory
-as Render's free plan has.
+as Render's free plan has, then joins a game with a browser.
 
 [Render](https://render.com) then builds and runs what reaches `main` and passes. Its
 service has *Auto-Deploy* set to *After CI Checks Pass*. Its settings are in

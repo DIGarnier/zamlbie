@@ -44,6 +44,8 @@ include (struct
     Color.rgb ~r:(channel t.#r) ~g:(channel t.#g) ~b:(channel t.#b)
   ;;
 
+  let channels t = #(Unboxed.to_float t.#r, Unboxed.to_float t.#g, Unboxed.to_float t.#b)
+
   module Array = Unboxed.Small_array
 
   type buffer = Array.t
@@ -88,6 +90,9 @@ sig
   (** The closest the screen can do. *)
   val to_color : t -> Color.t
   [@@zero_alloc]
+
+  (** Red, green and blue. *)
+  val channels : t -> #(float * float * float)
 
   (** Room for so many of them, side by side. What is in there at first is anything. *)
   type buffer

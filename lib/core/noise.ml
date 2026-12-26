@@ -10,7 +10,7 @@ include (struct
 
   let[@inline] bits x y z =
     let h = (x * 374_761_393) + (y * 668_265_263) + (z * 1_440_662_683) in
-    let h = (h lxor ((h land 0xffff_ffff) lsr 13)) * 1_274_126_177 in
+    let h = (h lxor ((h lsr 13) land 0x7_ffff)) * 1_274_126_177 in
     (h lxor (h lsr 16)) land 0xffff
   ;;
 

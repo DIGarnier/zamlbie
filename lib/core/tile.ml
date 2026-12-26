@@ -653,6 +653,9 @@ include (struct
   ;;
 end :
 sig
+  (** On their own, for who draws them over the ground. *)
+  val draw_tracks : paint @ local -> freshness:int -> unit
+
   (** The ground, which hides nothing. *)
   val draw_low : lab -> Scene.ground -> x:int -> y:int -> paint @ local -> unit
 

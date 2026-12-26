@@ -47,6 +47,8 @@ include (struct
     }
   ;;
 
+  let brightest = 1.25
+
   (* In cells, from the middle of the one where the player is. *)
   let[@inline] place point = (float point /. float points) -. float around
 
@@ -207,6 +209,21 @@ include (struct
     then glow (daylight ()) ~amount:exit
     else lit
   ;;
+
+  let to_byte light ~brightest =
+    Int.max 0 (Int.min 255 (Float.to_int ((Unboxed.to_float light *. 255. /. brightest) +. 0.5)))
+  ;;
+
+  let write t (bytes : (int, Bigarray.int8_unsigned_elt, Bigarray.c_layout) Bigarray.Array1.t) =
+    for i = 0 to (side * side) - 1 do
+      let get channel = Unboxed.Small_array.get t.grid ((channels * i) + channel) in
+      bytes.{4 * i} <- to_byte (get 0) ~brightest;
+      bytes.{(4 * i) + 1} <- to_byte (get 1) ~brightest:1.;
+      bytes.{(4 * i) + 2} <- to_byte (get 2) ~brightest:1.;
+      bytes.{(4 * i) + 3}
+      <- to_byte (Unboxed.Small_array.get t.alarm (i mod side)) ~brightest:1.
+    done
+  ;;
 end :
 sig
   (** The light at a moment, around the player. *)
@@ -226,4 +243,22 @@ sig
   (** What something of this colour looks like there. *)
   val shine : t -> x:int -> y:int -> Light.t -> Light.t
   [@@zero_alloc]
+
+  (** Light is computed at some points, and is between them in between. There are [points]
+      of them in a cell along each axis, and [side] in all, from the middle of the cell that is
+      [around] cells away from the player. *)
+  val points : int
+
+  val around : int
+  val side : int
+
+  (** For what lights the picture instead of {!shine}: four bytes for each point. They are the
+      brightness, where 255 is {!brightest}, how much light there is from generators, from
+      exits, and from the alarm. *)
+  val write
+    :  t
+    -> (int, Bigarray.int8_unsigned_elt, Bigarray.c_layout) Bigarray.Array1.t
+    -> unit
+
+  val brightest : float
 end)

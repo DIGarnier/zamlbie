@@ -3,6 +3,16 @@
 (** How many seconds it takes to come or go. *)
 let fades = 0.45
 
+(** The middle of an arc, clockwise from the right. *)
+let degrees : View.arc -> float = function
+  | Right -> 0.
+  | Down_right -> 60.
+  | Down_left -> 120.
+  | Left -> 180.
+  | Up_left -> 240.
+  | Up_right -> 300.
+;;
+
 open struct
   let cloud = Noise.cloud
   let rise k ~low ~high = Unboxed.to_float (Noise.rise k ~low ~high)
@@ -31,15 +41,7 @@ open struct
   (* What a zombie smells drifts in like smoke from a sixth of the edges of the screen, the
      one it comes from. [time] is in seconds. *)
   let draw_scent canvas ~time ~strength arc =
-    let middle =
-      match (arc : View.arc) with
-      | Right -> 0.
-      | Down_right -> 60.
-      | Down_left -> 120.
-      | Left -> 180.
-      | Up_left -> 240.
-      | Up_right -> 300.
-    in
+    let middle = degrees arc in
     let width = float (Canvas.width canvas / 2)
     and height = float (Canvas.height canvas) in
     if strength > 0.
@@ -83,11 +85,11 @@ open struct
   ;;
 end
 
-(** The scent of someone, that a zombie follows. [age] is for how many seconds the scene has
-    been shown. *)
-let draw_scents canvas scene ~age ~time =
+(** Where the scents of a scene come from and how strong they are, from 0 to 1, if there are
+    any. There can be two when one replaces the other. [age] is for how many seconds the
+    scene has been shown. *)
+let scents scene ~age draw =
   let come = rise age ~low:0. ~high:fades in
-  let draw = draw_scent canvas ~time in
   match (Scene.scent_before scene, Scene.scent scene) with
   | Some before, Some now when before = now -> draw ~strength:1. now
   | before, now ->
@@ -95,8 +97,9 @@ let draw_scents canvas scene ~age ~time =
     Option.iter (draw ~strength:come) now
 ;;
 
-(** The edges of the screen are red when zombies are near, and close in at each beat. *)
-let draw_heartbeat canvas scene ~age ~time =
+(** How red the edges of the screen are when zombies are near, from 0 to 1, and how much they
+    close in. *)
+let heartbeat scene ~age ~time =
   let come = rise age ~low:0. ~high:fades in
   let before = Scene.danger_before scene
   and now = (Scene.status scene).danger in
@@ -107,6 +110,16 @@ let draw_heartbeat canvas scene ~age ~time =
   and squeeze =
     between (fun danger -> if danger = 0 then 0. else 0.07 *. beat ~time danger)
   in
+  #(strength, squeeze)
+;;
+
+(** The scent of someone, that a zombie follows. *)
+let draw_scents canvas scene ~age ~time =
+  scents scene ~age (fun ~strength arc -> draw_scent canvas ~time ~strength arc)
+;;
+
+let draw_heartbeat canvas scene ~age ~time =
+  let #(strength, squeeze) = heartbeat scene ~age ~time in
   if strength > 0.
   then
     redden canvas (fun ~x ~y ->

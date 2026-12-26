@@ -51,6 +51,8 @@
   atdgen
   atdgen-runtime
   yojson)
+ ; For the client that runs in browsers
+ (depopts js_of_ocaml js_of_ocaml-ppx)
  (tags (gamedev)))
 
 ; See the complete stanza docs at https://dune.readthedocs.io/en/stable/reference/dune-project/index.html

@@ -129,6 +129,14 @@ open struct
     (* Well-formed ones don't come here. *)
     | `GET, target when String.starts_with ~prefix:"/join/" target ->
       refuse `Bad_request "Invalid game id"
+    | (`GET | `HEAD), target ->
+      (match List.assoc_opt target Web_files.files with
+       | Some file ->
+         let content_type =
+           if String.ends_with ~suffix:".js" target then "text/javascript" else "text/html"
+         in
+         Http1.reply_file reqd ~content_type:(content_type ^ "; charset=utf-8") file
+       | None -> refuse `Not_found "Not found")
     | _ -> refuse `Not_found "Not found"
   ;;
 
@@ -162,10 +170,7 @@ open struct
   ;;
 
   let handle_connection t socket =
-    (* Updates must leave at once, and those that can't must not pile up in the
-       system's buffer, where it is too late to skip them. *)
     Eio.Net.setsockopt socket Eio.Net.Sockopt.TCP_NODELAY true;
-    Eio.Net.setsockopt socket Eio.Net.Sockopt.SO_SNDBUF 16384;
     let serve request_handler =
       Switch.run (fun sw -> Http1.serve ~sw ~request_handler socket)
     in
@@ -176,6 +181,9 @@ open struct
     match Option.bind (peek_first_line ~clock:t.clock socket) game_to_join with
     | None -> serve (handle_request t)
     | Some game ->
+      (* Updates that can't leave at once must not pile up in the system's buffer, where it
+         is too late to skip them. *)
+      Eio.Net.setsockopt socket Eio.Net.Sockopt.SO_SNDBUF 16384;
       (match ask t (Join game) with
        | Ok worker ->
          Mailbox.send

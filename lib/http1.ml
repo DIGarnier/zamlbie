@@ -19,6 +19,37 @@ let reply reqd status response =
   Httpun.Reqd.respond_with_string reqd (Httpun.Response.create ~headers status) body
 ;;
 
+(** The same for a file, which is already compressed. Browsers ask each time whether they
+    have the last one, so that they never keep an old client for a new server. *)
+let reply_file reqd ~content_type file =
+  let request : Httpun.Request.t = Httpun.Reqd.request reqd in
+  let tag = Printf.sprintf "\"%s\"" (Digest.to_hex (Digest.string file)) in
+  let is_known =
+    match Httpun.Headers.get request.headers "if-none-match" with
+    (* Those between can make it weak. *)
+    | Some known -> known = tag || known = "W/" ^ tag
+    | None -> false
+  in
+  let reply status headers body =
+    let headers =
+      Httpun.Headers.of_list
+        ([ ("cache-control", "no-cache"); ("etag", tag); ("connection", "close") ] @ headers)
+    in
+    Httpun.Reqd.respond_with_string reqd (Httpun.Response.create ~headers status) body
+  in
+  if is_known
+  then reply `Not_modified [] ""
+  else
+    reply
+      `OK
+      [ ("content-type", content_type);
+        ("content-encoding", "gzip");
+        ("content-length", string_of_int (String.length file));
+        ("x-content-type-options", "nosniff")
+      ]
+      (if request.meth = `HEAD then "" else file)
+;;
+
 open struct
   let error_handler ?request:_ error start_response =
     let message =

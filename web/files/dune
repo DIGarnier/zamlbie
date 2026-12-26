@@ -1,0 +1,33 @@
+; The page and the client are small enough to be in the server, already compressed: all
+; browsers can read that.
+(rule
+ (targets web_files.built.ml)
+ (deps
+  (:page ../index.html)
+  (:client ../main.bc.js))
+ (enabled_if %{lib-available:js_of_ocaml})
+ (action
+  (progn
+   (with-stdout-to
+    index.html.gz
+    (run gzip -9nc %{page}))
+   (with-stdout-to
+    client.js.gz
+    (run gzip -9nc %{client}))
+   (with-stdout-to
+    web_files.built.ml
+    (run ./embed.exe /=index.html.gz /client.js=client.js.gz)))))
+
+(executable
+ (name embed)
+ (modules embed))
+
+(library
+ (name web_files)
+ (modules web_files)
+ (libraries
+  (select
+   web_files.ml
+   from
+   (js_of_ocaml -> web_files.built.ml)
+   (-> web_files.none.ml))))

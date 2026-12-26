@@ -27,6 +27,19 @@ config='{"human_view_radius":10,"zombie_view_radius":8,"width":20,"height":20,
 ask --data "[\"CreateGame\",$config]" http://127.0.0.1:$port/create_game
 ask http://127.0.0.1:$port/lobbies | grep --quiet '"max_players":2'
 
+# Browsers get the page, and the page can join that game.
+ask --compressed http://127.0.0.1:$port/ | grep --quiet '<title>zamlbie</title>'
+[ "$(ask --head http://127.0.0.1:$port/client.js | grep --count --ignore-case 'gzip')" = 1 ]
+browser=${BROWSER:-google-chrome}
+"$browser" --headless --no-sandbox --enable-unsafe-swiftshader --virtual-time-budget=10000 \
+  --dump-dom "http://127.0.0.1:$port/#0" 2> /dev/null > page.html
+grep --quiet --fixed-strings "<div id=\"link\">http://127.0.0.1:$port/#0</div>" page.html || {
+  echo "the page did not join the game:"
+  cat page.html
+  exit 1
+}
+rm page.html
+
 # Hosts ask before they kill.
 docker stop --time 10 $name > /dev/null
 [ "$(docker inspect --format '{{.State.ExitCode}}' $name)" != 137 ]

@@ -1,0 +1,19 @@
+; The client for browsers. It is only built where js_of_ocaml is installed: without it, the
+; server has no page to give, but everything else works.
+(executable
+ (name main)
+ (modes js)
+ (libraries zamlbie_core js_of_ocaml)
+ (preprocess
+  (pps js_of_ocaml-ppx))
+ (flags
+  (:standard -open Zamlbie_core))
+ (js_of_ocaml
+  (flags
+   (:standard --opt 3))))
+
+; Nothing here is built for itself: files/ asks for it if it can be.
+(rule
+ (alias default)
+ (action
+  (progn)))

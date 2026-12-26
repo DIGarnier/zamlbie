@@ -94,57 +94,6 @@ open struct
        | Error reason -> Broken reason)
   ;;
 
-  (* What the player should know, in a line. *)
-
-  let count n what = Printf.sprintf "%d %s%s" n what (if n = 1 then "" else "s")
-
-  let explain_result ({ fate; escaped; infected; left_behind; catches } : Game.result) =
-    let caught = infected + left_behind in
-    let you =
-      match fate with
-      | Escaped -> "You escaped!"
-      | Infected -> "You were infected."
-      | Left_behind -> "The time is up, and you are still inside."
-      | First_zombie when escaped = 0 -> "Nobody got away from you!"
-      | First_zombie when caught = 0 -> "They all got away."
-      | First_zombie -> "Some got away from you."
-    in
-    [ you;
-      Printf.sprintf "%d escaped, %d infected, %d left behind." escaped infected left_behind
-    ]
-    @ if catches > 0 then [ "You caught " ^ count catches "human" ^ "." ] else []
-  ;;
-
-  let explain_score ({ result; round; points; best; _ } : Standing.t) =
-    Printf.sprintf
-      "Game %d: %s for you. %s"
-      round
-      (count (Game.points result) "point")
-      (if points = 0 && best = 0
-       then "Nobody has any yet."
-       else if points = best
-       then Printf.sprintf "You have %d, the best score!" points
-       else Printf.sprintf "You have %d, and the best has %d." points best)
-  ;;
-
-  (* [waited] is for how many seconds they have seen this. *)
-  let explain_wait ({ here; ready; is_ready; starts_in; _ } : Standing.t) ~waited =
-    let others =
-      if here = 0
-      then "This was only practice."
-      else if here = 1
-      then "Everyone else left. Others can still join this game."
-      else (
-        let start =
-          match starts_in with
-          | None -> ""
-          | Some seconds -> Printf.sprintf ", starting in %d s" (Int.max 0 (seconds - waited))
-        in
-        Printf.sprintf "%d of %d want to play again%s." ready here start)
-    in
-    [ others; (if is_ready then "Waiting for the others" else "ENTER to play again") ]
-  ;;
-
   (* What is drawn over and over, without taking more memory. *)
   type drawing =
     { picture : Picture.t;
@@ -313,9 +262,13 @@ open struct
       render_text
         t.drawing
         t.terminal
-        (explain_result standing.result
-         @ [ ""; explain_score standing; "" ]
-         @ explain_wait standing ~waited
+        (Recap.result standing
+         @ [ ""; Recap.score standing; "" ]
+         @ [ Recap.others standing ~waited;
+             (if standing.is_ready
+              then "Waiting for the others"
+              else "ENTER to play again")
+           ]
          @ [ ""; t.status ])
     ;;
 
@@ -438,68 +391,38 @@ let offline_game ~env config =
   match Rules.validate config with
   | Error reason -> failwith ("invalid game settings: " ^ reason)
   | Ok rules ->
-    let id = 0 in
-    let rng = Random.State.make_self_init () in
-    let canvas = Game.canvas () in
     let clock = Eio.Stdenv.mono_clock env in
     with_terminal ~env (fun terminal events ->
       let screen = Screen.create ~env ~status:"Practice, ESC to quit" terminal in
-      let next_move = ref None
-      and acts = ref false
+      let practice = Practice.start ~rng:(Random.State.make_self_init ()) rules
       and again = Latest.create () in
       let rec handle_keys () =
         match next_key events with
         | Command Quit -> ()
-        | Command (Move move) ->
-          next_move := Some move;
-          handle_keys ()
-        | Command Act ->
-          acts := true;
-          handle_keys ()
-        | Command Play_again ->
+        | Command command ->
+          Practice.obey practice command;
           Latest.put again ();
           handle_keys ()
         | Resize ->
           Screen.redraw screen;
           handle_keys ()
       in
-      let rec play ?last_seen_from ~ticks (game : Game.t) =
-        Option.iter (Screen.show_view screen) (Game.view ?last_seen_from game canvas id);
-        if Game.is_over game
-        then Game.result game id
-        else (
-          let position =
-            List.find_map
-              (fun ({ id = id'; pos; _ } : Game.player) ->
-                if id' = id then Some pos else None)
-              game.players
-          in
+      let rec play () =
+        match Practice.now practice with
+        | Update view ->
+          Screen.show_view screen view;
           Eio.Time.Mono.sleep clock config.tick_delta;
-          let move = !next_move
-          and acted = !acts in
-          next_move := None;
-          acts := false;
-          let elapsed = float (ticks + 1) *. config.tick_delta in
-          play
-            ?last_seen_from:position
-            ~ticks:(ticks + 1)
-            (Game.step game ~moves:(fun _ -> move) ~acts:(fun _ -> acted) ~elapsed))
+          Practice.tick practice;
+          play ()
+        | Game_over standing ->
+          Screen.show_standing screen standing;
+          wait ()
+      and wait () =
+        match Practice.now practice with
+        | Update _ -> play ()
+        | Game_over _ ->
+          Latest.await again;
+          wait ()
       in
-      let rec practise ~round ~points =
-        let result = play ~ticks:0 (Game.start ~rng rules [ id ]) in
-        let points = points + Game.points result in
-        let ready = 0
-        and is_ready = false in
-        Screen.show_standing
-          screen
-          { result; round; points; best = points; here = 0; ready; is_ready; starts_in = None };
-        if not (Latest.is_empty again) then Latest.await again;
-        Latest.await again;
-        practise ~round:(round + 1) ~points
-      in
-      Fiber.any
-        [ handle_keys;
-          (fun () -> practise ~round:1 ~points:0);
-          (fun () -> Screen.draw screen)
-        ])
+      Fiber.any [ handle_keys; play; (fun () -> Screen.draw screen) ])
 ;;
