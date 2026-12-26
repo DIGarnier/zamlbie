@@ -1,22 +1,48 @@
-(** The server that the page comes from. *)
+(** The server. It is the first one in servers.json if there is such a file next to the page,
+    which is then on a site of its own. Otherwise the page comes from the server. *)
 
 open Js_of_ocaml
 
 open struct
   let window = Dom_html.window
 
+  let own_address () =
+    let location = window##.location in
+    Js.to_string location##.protocol ^ "//" ^ Js.to_string location##.host
+  ;;
+
+  (* Without a slash at the end. *)
+  let address = ref ""
+
+  let version_header = Js.string "zamlbie-protocol"
+
+  (* What to tell the player if the server and the page don't understand each other. *)
+  let disagreement request =
+    let version =
+      Option.bind
+        (Js.Opt.to_option (request##getResponseHeader version_header))
+        (fun version -> int_of_string_opt (Js.to_string version))
+    in
+    match version with
+    | Some version when version > Protocol.version ->
+      Some "There is a new version of the game: reload the page."
+    | Some version when version < Protocol.version ->
+      Some "The server is being updated. Wait a few minutes."
+    | Some _ | None -> None
+  ;;
+
   (* The answer to a request, or what to tell the player. *)
   let ask meth path ?body read (answer : (_, string) result -> unit) =
     let request = XmlHttpRequest.create () in
-    request##_open (Js.string meth) (Js.string path) Js._true;
+    request##_open (Js.string meth) (Js.string (!address ^ path)) Js._true;
     let finish () =
       let text =
         Js.Opt.case request##.responseText (fun () -> "") Js.to_string
       in
       answer
-        (match Message.http_response_of_string text with
-         | `HttpError reason -> Error reason
-         | response ->
+        (match (disagreement request, Message.http_response_of_string text) with
+         | Some reason, _ | None, `HttpError reason -> Error reason
+         | None, response ->
            Option.to_result (read response) ~none:"The server said something unexpected."
          | exception _ -> Error "The server does not answer.")
     in
@@ -24,6 +50,27 @@ open struct
     request##send (Js.Opt.map (Js.Opt.option body) Js.string)
   ;;
 end
+
+(** To call before all that follows, and to wait for. *)
+let find ready =
+  let request = XmlHttpRequest.create () in
+  request##_open (Js.string "GET") (Js.string "servers.json") Js._true;
+  let finish () =
+    let text = Js.Opt.case request##.responseText (fun () -> "") Js.to_string in
+    (address
+     := match (Servers_j.server_list_of_string text).servers with
+        | { url; _ } :: _ when request##.status = 200 && String.starts_with ~prefix:"http" url
+          ->
+          if String.ends_with ~suffix:"/" url
+          then String.sub url 0 (String.length url - 1)
+          else url
+        | _ -> own_address ()
+        | exception _ -> own_address ());
+    ready ()
+  in
+  request##.onloadend := Dom.handler (fun _ -> finish (); Js._true);
+  request##send Js.null
+;;
 
 let list_lobbies answer =
   ask
@@ -90,11 +137,9 @@ end = struct
   ;;
 
   let join id ~on_event ~on_end =
-    let location = window##.location in
-    let scheme = if Js.to_string location##.protocol = "https:" then "wss" else "ws" in
-    let url =
-      Printf.sprintf "%s://%s/join/%d" scheme (Js.to_string location##.host) id
-    in
+    (* From http to ws, and from https to wss. *)
+    let rest = String.sub !address 4 (String.length !address - 4) in
+    let url = Printf.sprintf "ws%s/join/%d" rest id in
     let socket = new%js WebSockets.webSocket (Js.string url) in
     socket##.binaryType := Js.string "arraybuffer";
     let t = { socket; is_over = false }

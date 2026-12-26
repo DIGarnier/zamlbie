@@ -26,6 +26,11 @@ RUN dune build @default @runtest
 FROM source AS build
 RUN dune build --profile release bin/main_server.exe
 
+# The page alone, for a site of its own: docker build --target page --output <directory> .
+FROM scratch AS page
+COPY --from=build /src/web/index.html /src/servers.json /
+COPY --from=build /src/_build/default/web/main.bc.js /client.js
+
 # The same system as the one it is built on, for its libc. It needs nothing else.
 FROM ubuntu:24.04
 COPY --from=build /src/_build/default/bin/main_server.exe /app/server

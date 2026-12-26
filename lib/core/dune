@@ -40,6 +40,20 @@
  (action
   (run atdgen -j %{deps})))
 
+(rule
+ (targets servers_t.ml servers_t.mli)
+ (deps servers.atd)
+ (mode fallback)
+ (action
+  (run atdgen -t %{deps})))
+
+(rule
+ (targets servers_j.ml servers_j.mli)
+ (deps servers.atd)
+ (mode fallback)
+ (action
+  (run atdgen -j -j-std %{deps})))
+
 ; The game and how it looks, without any I/O: it is the same in the server, in a terminal
 ; and in a browser.
 (library

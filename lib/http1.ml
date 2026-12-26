@@ -1,12 +1,19 @@
 (** HTTP, as both sides of the server speak it. A connection serves a single request, as
     the first is what decides which domain the connection is for. *)
 
+let version_header = "zamlbie-protocol"
+
+(** Pages on other sites may read the answer: there is nothing private in it. They must know
+    whether the server is as recent as they are. *)
 let reply reqd status response =
   let body = Message.string_of_http_response response in
   let headers =
     Httpun.Headers.of_list
       [ ("content-type", "application/json");
         ("content-length", string_of_int (String.length body));
+        ("access-control-allow-origin", "*");
+        ("access-control-expose-headers", version_header);
+        (version_header, string_of_int Protocol.version);
         ("connection", "close")
       ]
   in

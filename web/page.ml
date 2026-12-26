@@ -80,10 +80,24 @@ let on_choice choose =
     choose (Create { Rules.default_config with map; max_player_count }))
 ;;
 
+open struct
+  let shown_lobbies : Game_t.lobby_info list option ref = ref None
+end
+
+(** Why the open games can't be shown. *)
+let show_no_lobbies reason =
+  shown_lobbies := None;
+  write (find "games") reason
+;;
+
 let show_lobbies lobbies choose =
   let games = find "games" in
-  games##.innerHTML := Js.string "";
+  (* Changing a button while someone presses it would lose that. *)
+  let is_new = !shown_lobbies <> Some lobbies in
+  shown_lobbies := Some lobbies;
+  if is_new then games##.innerHTML := Js.string "";
   match lobbies with
+  | _ when not is_new -> ()
   | [] -> ignore (add_child "span" games "None now. Create one and send the link!")
   | lobbies ->
     List.iter
@@ -194,9 +208,10 @@ let show_recap (standing : Standing.t) ~waited =
 let link_to game =
   let location = Dom_html.window##.location in
   Printf.sprintf
-    "%s//%s/#%d"
+    "%s//%s%s#%d"
     (Js.to_string location##.protocol)
     (Js.to_string location##.host)
+    (Js.to_string location##.pathname)
     game
 ;;
 
@@ -215,7 +230,11 @@ let on_new_link f =
 ;;
 
 let forget_link () =
-  Dom_html.window##.history##replaceState Js.null (Js.string "") (Js.some (Js.string "/"))
+  let window = Dom_html.window in
+  window##.history##replaceState
+    Js.null
+    (Js.string "")
+    (Js.some window##.location##.pathname)
 ;;
 
 let on_copy () =

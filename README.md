@@ -240,7 +240,8 @@ dune exec client -- test
 ```
 
 ### In a browser
-Open the address of the server, such as <http://localhost:7777>. Whoever creates a game gets a
+Open <https://digarnier.github.io/zamlbie/>, or the address of a server of your own, such as
+<http://localhost:7777>. Whoever creates a game gets a
 link to send to the others. On a phone, drag a finger anywhere to walk.
 
 The server only has the page if it was built where js_of_ocaml is installed:
@@ -305,6 +306,14 @@ as Render's free plan has, then joins a game with a browser.
 service has *Auto-Deploy* set to *After CI Checks Pass*. Its settings are in
 [render.yaml](render.yaml), which Render only reads for services that a
 [Blueprint](https://render.com/docs/infrastructure-as-code) manages.
+
+The page for browsers is also on [GitHub Pages](https://digarnier.github.io/zamlbie/), so that
+it opens at once even if the server sleeps. The same workflow publishes it. It finds the
+server with [servers.json](servers.json), and tells players when one of the two is newer than
+the other. To put it anywhere else, copy the files of:
+```bash
+docker build --target page --output site .
+```
 
 A deployment ends the games in progress, about a minute after the new version is up.
 Changes to the documentation alone don't cause one.

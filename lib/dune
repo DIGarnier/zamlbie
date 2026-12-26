@@ -1,25 +1,9 @@
-(rule
- (targets servers_t.ml servers_t.mli)
- (deps servers.atd)
- (mode fallback)
- (action
-  (run atdgen -t %{deps})))
-
-(rule
- (targets servers_j.ml servers_j.mli)
- (deps servers.atd)
- (mode fallback)
- (action
-  (run atdgen -j -j-std %{deps})))
-
 (library
  (name zamlbie)
  (flags
   (:standard -open Zamlbie_core))
  (modules
   server
-  servers_j
-  servers_t
   network
   notty_eio
   client

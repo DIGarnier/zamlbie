@@ -134,6 +134,9 @@ open struct
       keep_going t practice ~number:t.number ~tick ~next:(Controls.now ()) ~show
   ;;
 
+  (* Free hosts stop servers that nobody uses. *)
+  let waking_up = "Waking up the server. This can take a minute…"
+
   let rec go_home ?notice t =
     (match t.session with
      | Some (Online seat) -> Remote.Seat.leave seat
@@ -145,14 +148,18 @@ open struct
 
   and list_games t ~number =
     if t.number = number
-    then
+    then (
+      let is_answered = ref false in
       Remote.list_lobbies (fun answer ->
+        is_answered := true;
         if t.number = number
         then (
           (match answer with
            | Ok lobbies -> Page.show_lobbies lobbies (choose t)
-           | Error _ -> ());
-          after 2. (fun () -> list_games t ~number)))
+           | Error reason -> Page.show_no_lobbies reason);
+          after 2. (fun () -> list_games t ~number)));
+      after 3. (fun () ->
+        if t.number = number && not !is_answered then Page.show_no_lobbies waking_up))
 
   and join t game =
     let number = t.number + 1 in
@@ -172,7 +179,9 @@ open struct
                  | Left_out -> "The others went on without you, or nobody played for too long."))
     in
     let tick = Rules.default_config.tick_delta in
-    start t (Online seat) ~link:(Some (Page.link_to game)) ~tick
+    start t (Online seat) ~link:(Some (Page.link_to game)) ~tick;
+    after 3. (fun () ->
+      if is_there () && Option.is_none t.scene then Page.show_news waking_up)
 
   and choose t : Page.choice -> unit = function
     | Practise -> start_practice t ~is_played:true
@@ -279,10 +288,11 @@ open struct
         | Some game -> join t game
         | None -> ()
       in
-      Page.on_new_link follow_link;
-      (match Page.linked_game () with
-       | Some _ -> follow_link ()
-       | None -> go_home t);
+      Remote.find (fun () ->
+        Page.on_new_link follow_link;
+        match Page.linked_game () with
+        | Some _ -> follow_link ()
+        | None -> go_home t);
       count_down t;
       draw_frames t
   ;;
