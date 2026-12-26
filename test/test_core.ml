@@ -1002,7 +1002,10 @@ let test_barricades () =
     (see 8 fast
      = [ planks 3; planks 3; planks 2; planks 2; planks 2; planks 1; planks 1; Floor ]);
   let crowd = make [ human 5 0; zombie 3 0; { (zombie 3 0) with id = 3 }; { (zombie 3 0) with id = 4 } ] in
-  check "faster together" (shelf (step (step crowd ~acts:[ 1 ] []) []) = Floor)
+  check "faster together" (shelf (step (step crowd ~acts:[ 1 ] []) []) = Floor);
+  let four = List.init 4 (fun i -> { (zombie 3 0) with id = 2 + i }) in
+  let crowd = make ~tick_delta:0.5 (human 5 0 :: four) in
+  check "three at most" (see 3 (step crowd ~acts:[ 1 ] []) = [ planks 2; planks 1; Floor ])
 ;;
 
 let test_lunges () =
