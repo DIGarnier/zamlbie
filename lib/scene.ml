@@ -58,8 +58,10 @@ end
 include (struct
   type t =
     { seed : int;
+      decor : Decor.t;
       floor : int;
-      (* Where the player is, from where they were first seen. *)
+      (* Where the player is: they start somewhere in the pattern of lights and stains, as the
+         server tells, and then only their moves are added. *)
       at_x : int;
       at_y : int;
       (* Unless they were put there, at the start. *)
@@ -221,7 +223,9 @@ include (struct
       match (before, View.motion view) with
       | Some before, Moved { dx; dy } ->
         #(before.at_x + dx, before.at_y + dy, before.memory)
-      | (Some _ | None), (Moved _ | Elsewhere _) -> #(0, 0, Memory.empty)
+      | (Some _ | None), Elsewhere { place; _ } ->
+        #(place mod View.pattern_width, place / View.pattern_width, Memory.empty)
+      | None, Moved _ -> #(0, 0, Memory.empty)
     in
     let longest =
       match before with
@@ -232,9 +236,14 @@ include (struct
     let memory = remember memory ~floor ~at_x ~at_y grounds in
     let #(is_moved, seed) =
       match (View.motion view, before) with
-      | Elsewhere { seed }, _ -> #(false, seed)
+      | Elsewhere { seed; _ }, _ -> #(false, seed)
       | Moved _, Some { seed; _ } -> #(true, seed)
       | Moved _, None -> #(true, 0)
+    in
+    let decor =
+      match before with
+      | Some before when before.seed = seed && before.floor = floor -> before.decor
+      | Some _ | None -> Decor.make ~seed ~floor
     in
     let #(scent_before, danger_before) =
       match before with
@@ -247,14 +256,14 @@ include (struct
         Some { old_grounds = before.grounds; old_memory = before.memory; dx; dy }
       | (Some _ | None), (Moved _ | Elsewhere _) -> None
     in
-    { seed; floor; at_x; at_y; is_moved;
+    { seed; decor; floor; at_x; at_y; is_moved;
       memory; status; grounds; characters; scent_before; danger_before; longest; before }
   ;;
 
   let is_next ~before t = t.is_moved && before.status.stage = t.status.stage
   ;;
 
-  let seed t = t.seed
+  let decor t = t.decor
   let floor t = t.floor
   let place t ~x ~y = #(t.at_x + x, t.at_y + y)
 
@@ -320,16 +329,17 @@ sig
       of what someone else sees. *)
   val is_next : before:t -> t -> bool
 
-  (** To decorate the place, always the same way during a game. *)
-  val seed : t -> int
+  (** Of this floor, the same during all the game. *)
+  val decor : t -> Decor.t
 
   (** The floor the player is on. *)
   val floor : t -> int
 
   val status : t -> View.status
 
-  (** Where something is from where the player was first seen: it stays the same while they
-      move. *)
+  (** Where something is, for lights and stains. As they repeat, it is only right modulo
+      [View.pattern_width] and [View.pattern_depth]. But for that, it stays the same while the
+      player moves, and is the same for others. *)
   val place : t -> x:int -> y:int -> #(int * int)
 
   (** How much of the time of the game is over, from 0 to 1. *)

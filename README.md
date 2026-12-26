@@ -128,7 +128,7 @@ Every message is a byte telling what it is, followed by its content
 |---|---|
 | `J` id | joined, with this player id (decimal) |
 | `R` text | rejected, with the reason: the game started or ended while the player was connecting. Those who come later get an HTTP error, 409 or 404, instead of a websocket |
-| `U` floor motion status cells | what the player sees: the floor, how far they went in x and y since their last update (two signed 16 bit numbers; in the first update of a game, -32768 then the seed of the game), the status, then 3 bytes per visible cell, its x and y relative to the player (signed) and its tile, then the same for each visible player, who hides nothing (`lib/view.ml`) |
+| `U` floor motion status cells | what the player sees: the floor, how far they went in x and y since their last update (two signed 16 bit numbers; in the first update of a game, -32768 plus their place in the pattern of lights and stains, then the seed of the game), the status, then 3 bytes per visible cell, its x and y relative to the player (signed) and its tile, then the same for each visible player, who hides nothing (`lib/view.ml`) |
 | `G` standing | game over: what became of the player (`E`scaped, `I`nfected, `L`eft behind, or first `Z`ombie), whether they are ready for the next game (`R` or `-`), then 10 numbers of 16 bits: how many escaped, were infected and were left behind, how many humans the player caught, the games played, their points, the most points anyone has, how many players are there, how many are ready, and in how many seconds the next game starts (65535 if it waits). Sent again when any of it changes. A `U` means that the next game has started |
 
 The status is what players know besides what they see, in 10 bytes: whether they wait, play or
@@ -351,7 +351,10 @@ The lab is clean and lit at the start. As time runs out its neon tubes flicker a
 blood and dirt spread. More tubes flicker when a zombie is near, and red alarm lights turn once
 the exits are open. The server only sends what each cell is: clients decorate them, always the
 same way for a given place. The seed of the game, which it sends once, makes each game differ.
-Clients only know places from where they started, so that players don't see the same stains.
+Lights and stains repeat every 12 by 10 cells, and players only get where they start modulo
+that, after a secret shift, the same for all. So everyone sees the same stains, but a player
+can't tell where they are on the map. Two who compare only learn how far apart they are modulo
+12 and 10.
 
 What happens is announced at the top: who you are, that a generator works, that you caught
 someone.

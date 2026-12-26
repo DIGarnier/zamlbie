@@ -23,6 +23,7 @@ let height = 100
 let view
   ?(floor = 0)
   ?(seed = 0)
+  ?(place = 0)
   ?moved
   ?(danger = 0)
   ?(stage = View.Playing)
@@ -39,7 +40,7 @@ let view
   View.Builder.set_status builder stage ~needed ~danger ~seconds_left ~catches ~countdown;
   View.Builder.add builder ~x:0 ~y:0 under;
   View.Builder.take_as_under builder;
-  View.Builder.set_elsewhere builder ~seed;
+  View.Builder.set_elsewhere builder ~seed ~place;
   Option.iter (fun (dx, dy) -> View.Builder.set_moved builder ~dx ~dy) moved;
   Option.iter (fun (way, dx, dy) -> View.Builder.set_scent builder way ~dx ~dy) scent;
   (* As the server does: what people stand on, then people. *)
@@ -430,7 +431,15 @@ let test_lab () =
   check "the same is the same" (Picture.is_same first (draw_at 0.));
   check
     "some lights flicker"
-    (List.exists (fun time -> not (Picture.is_same first (draw_at time))) times);
+    (List.exists
+       (fun seed ->
+         let scene = Scene.of_view (view ~seed cells) in
+         let first = Picture.draw ~time:0. scene ~width ~height in
+         List.exists
+           (fun time ->
+             not (Picture.is_same first (Picture.draw ~time scene ~width ~height)))
+           times)
+       [ 1; 2; 3; 4; 5 ]);
   (* The seed decides where they are, for the whole game. *)
   let of_seed seed =
     let before = Scene.of_view (view ~seed ~seconds_left:100 cells) in
@@ -443,6 +452,73 @@ let test_lab () =
       let n = differences (looks a) (looks b) in
       check (Printf.sprintf "seeds matter: %d" n) (n > 500))
     [ (0, 1); (7, 8); (65_534, 65_535); (3, 30_003) ];
+  (* Someone else, who started three cells to the right and two down, sees the same. So does
+     who is a whole pattern away. *)
+  let from place =
+    let before = Scene.of_view (view ~seed:5 ~place ~seconds_left:100 cells) in
+    draw (Scene.of_view ~before (view ~moved:(0, 0) ~seconds_left:20 cells))
+  in
+  let alike what a b ~dx ~dy =
+    let different = ref 0
+    and all = ref 0 in
+    for y = 24 to height - 20 do
+      for x = (width / 2) + 45 to width - 10 do
+        let a = Picture.pixel a ~x ~y
+        and b = Picture.pixel b ~x:(x - (6 * dx)) ~y:(y - (4 * dy)) in
+        incr all;
+        if abs (a.r - b.r) + abs (a.g - b.g) > 8 then incr different
+      done
+    done;
+    check (Printf.sprintf "%s: %d of %d" what !different !all) (!different = 0)
+  in
+  alike "the same for others" (from ((12 * 4) + 5)) (from ((12 * 6) + 8)) ~dx:3 ~dy:2;
+  alike "around the edge" (from ((12 * 9) + 11)) (from 1) ~dx:2 ~dy:1;
+  check
+    "but not anywhere"
+    (differences (from ((12 * 4) + 5)) (from ((12 * 6) + 8)) > 500);
+  (* However far they walk, players see the same as who starts where they arrive. The picture
+     leaves out what they only remember. *)
+  List.iter
+    (fun needed ->
+      let looks ~place steps =
+        let first = Scene.of_view (view ~seed:5 ~place ~needed ~seconds_left:100 cells) in
+        let walk before moved =
+          Scene.of_view ~before (view ~moved ~needed ~seconds_left:20 cells)
+        in
+        Picture.draw ~time:1.9 (List.fold_left walk first steps) ~width:100 ~height:60
+      in
+      for _ = 1 to 5 do
+        let x = int 12
+        and y = int 10 in
+        let steps = List.init 40 (fun _ -> (int 7 - 2, int 7 - 4)) in
+        let modulo a b = ((a mod b) + b) mod b in
+        let x' = modulo (List.fold_left (fun x (dx, _) -> x + dx) x steps) 12
+        and y' = modulo (List.fold_left (fun y (_, dy) -> y + dy) y steps) 10 in
+        let a = looks ~place:((12 * y) + x) steps
+        and b = looks ~place:((12 * y') + x') [ (0, 0) ] in
+        let most = ref 0 in
+        for y = 0 to Picture.height a - 1 do
+          for x = 0 to Picture.width a - 1 do
+            let a = Picture.pixel a ~x ~y
+            and b = Picture.pixel b ~x ~y in
+            most := List.fold_left Int.max !most [ abs (a.r - b.r); abs (a.g - b.g); abs (a.b - b.b) ]
+          done
+        done;
+        (* Rounding depends on how far they went. *)
+        check (Printf.sprintf "the same after a walk, but for %d" !most) (!most <= 1)
+      done)
+    [ 0; 1 ];
+  (* What they remember can be far from them, on any side, if the terminal is large. *)
+  List.iter
+    (fun (dx, dy) ->
+      let walk before _ = Scene.of_view ~before (view ~moved:(dx, dy) ~seconds_left:20 cells) in
+      let after = List.fold_left walk (scene cells) (List.init 12 Fun.id) in
+      let picture = Picture.draw after ~width:900 ~height:600 in
+      let x = 450 - (6 * 11 * dx)
+      and y = 300 - (4 * 11 * dy) in
+      let color = Picture.pixel picture ~x ~y in
+      check "far memories" (color.r + color.g + color.b > 60))
+    [ (5, 0); (-5, 0); (0, 5); (0, -5) ];
   (* Far from the lamp of the player. *)
   let after = Scene.of_view ~before:late (view ~moved:(1, 0) ~seconds_left:20 cells) in
   let a = draw late

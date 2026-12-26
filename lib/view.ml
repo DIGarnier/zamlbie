@@ -86,6 +86,21 @@ type status =
 
 let max_danger = 3
 
+(** Lights and stains are the same every so many cells, on both axes. *)
+let pattern_width = 12
+let pattern_depth = 10
+
+(** Where something is in the pattern, as a number, given its place on the map moved by some
+    [shift]. If the shift is secret, and random up to the size of the pattern, this tells
+    nothing about the place. For two players to compare theirs only tells how far they are
+    from each other modulo that size. *)
+let[@zero_alloc] place_in_pattern ~x ~y ~shift =
+  let[@inline] wrap i size = ((i mod size) + size) mod size in
+  let shift_x = shift mod pattern_width
+  and shift_y = shift / pattern_width in
+  (wrap (y + shift_y) pattern_depth * pattern_width) + wrap (x + shift_x) pattern_width
+;;
+
 (** Where the player is, compared to the last view they were sent. They are never told where
     on the map they are. *)
 type motion =
@@ -95,9 +110,12 @@ type motion =
       }
   (** By so many cells, and maybe to another floor. It is where their moves took them:
       nowhere if a wall was in the way, and further than a cell if they missed some views. *)
-  | Elsewhere of { seed : int }
-      (** Anywhere: it is the first view of a game. The seed, of 16 bits, is the same for all
-          who play it, and tells how to decorate the place. *)
+  | Elsewhere of
+      { seed : int;
+        place : int
+      }
+      (** Anywhere: it is the first view of a game. To decorate it, there is the seed of the
+          game, of 16 bits, which everyone gets, and the place of the player in the pattern. *)
 
 (** The furthest a cell can be from the player, along each axis. It is what the client
     can show: sending more would only help those who cheat. *)
@@ -238,14 +256,18 @@ include (struct
 
   let to_string t = t
 
-  (* Stands for [Elsewhere], as the first number. The seed is the second. *)
+  let places = pattern_width * pattern_depth
+
+  (* From here on, the first number stands for [Elsewhere] and the place. The seed is the
+     second. *)
   let elsewhere = -32768
+  let last_elsewhere = elsewhere + 255
 
   let motion t =
     let dx = String.get_int16_be t 1
     and dy = String.get_int16_be t 3 in
-    if dx = elsewhere
-    then Elsewhere { seed = String.get_uint16_be t 3 }
+    if dx <= last_elsewhere
+    then Elsewhere { seed = String.get_uint16_be t 3; place = dx - elsewhere }
     else Moved { dx; dy }
   ;;
 
@@ -254,7 +276,8 @@ include (struct
     let is_valid i = Option.is_some (tile_of_int (Char.code s.[header + (i * cell_size) + 2])) in
     if String.length s >= header
        && String.length s = header + (cells * cell_size)
-       && (String.get_int16_be s 1 = elsewhere || String.get_int16_be s 3 <> elsewhere)
+       && (let dx = String.get_int16_be s 1 in
+           dx > last_elsewhere || dx < elsewhere + places)
        && Option.is_some (stage_of_int (Char.code s.[at_stage]))
        && Char.code s.[at_danger] <= max_danger
        && Option.is_some (hint_of_int (Char.code s.[at_hint]))
@@ -335,14 +358,15 @@ include (struct
       set_byte t at_scent (int_of_scent way (arc_towards ~dx ~dy)) ~max:255
     ;;
 
-    let[@zero_alloc] set_elsewhere t ~seed =
-      if seed < 0 || seed > 65535 then invalid_arg "View.Builder.set_elsewhere";
-      Bytes.set_int16_be t.bytes (headroom + 1) elsewhere;
+    let[@zero_alloc] set_elsewhere t ~seed ~place =
+      if seed < 0 || seed > 65535 || place < 0 || place >= places
+      then invalid_arg "View.Builder.set_elsewhere";
+      Bytes.set_int16_be t.bytes (headroom + 1) (elsewhere + place);
       Bytes.set_uint16_be t.bytes (headroom + 3) seed
     ;;
 
     let[@zero_alloc] set_moved t ~dx ~dy =
-      if dx <= elsewhere || dx > 32767 || dy <= elsewhere || dy > 32767
+      if dx <= last_elsewhere || dx > 32767 || dy < -32768 || dy > 32767
       then invalid_arg "View.Builder.set_moved";
       Bytes.set_int16_be t.bytes (headroom + 1) dx;
       Bytes.set_int16_be t.bytes (headroom + 3) dy
@@ -413,11 +437,11 @@ sig
 
     val create : max_cells:int -> t
 
-    (** Unless set, the motion is [Elsewhere] with the seed 0, the status is to be waiting on the floor,
-        and there is no hint and no scent. *)
+    (** Unless set, the motion is [Elsewhere] with only zeros, the status is to be waiting on
+        the floor, and there is no hint and no scent. *)
     val start : t -> floor:int -> unit [@@zero_alloc]
 
-    val set_elsewhere : t -> seed:int -> unit [@@zero_alloc]
+    val set_elsewhere : t -> seed:int -> place:int -> unit [@@zero_alloc]
     val set_moved : t -> dx:int -> dy:int -> unit [@@zero_alloc]
 
     val set_status

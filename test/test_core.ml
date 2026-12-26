@@ -1234,8 +1234,13 @@ let test_seed () =
       let after = step game [ (1, `Up); (2, `Left) ] in
       List.iter
         (fun id ->
-          check "the seed" (motion game id = Elsewhere { seed = game.seed });
-          check "the same later" (motion after id = Elsewhere { seed = game.seed });
+          let is_first motion =
+            match (motion : View.motion) with
+            | Elsewhere { seed; _ } -> seed = game.seed
+            | Moved _ -> false
+          in
+          check "the seed" (is_first (motion game id));
+          check "the same later" (is_first (motion after id));
           let last_seen_from = (Option.get (find game id)).pos in
           check
             "only at first"
@@ -1246,6 +1251,40 @@ let test_seed () =
     games;
   let seeds = List.sort_uniq compare (List.map (fun (game : Game.t) -> game.seed) games) in
   check "games differ" (List.length seeds > 15)
+;;
+
+(* What players get is enough to see the same stains, not to know where they are. *)
+let test_places () =
+  let rules = rules { default with width = 30; height = 30; number_of_floor = 1 } in
+  let level = Level.empty rules in
+  let canvas = Game.canvas () in
+  let place ~shift id places =
+    let players = List.mapi (fun i (x, y) -> player i Human x y) places in
+    let game = Game.make_unsafe ~shift rules level players in
+    match View.motion (Option.get (Game.view game canvas id)) with
+    | Elsewhere { place; _ } -> (place mod 12, place / 12)
+    | Moved _ -> failwith "moved from nowhere"
+  in
+  let shifts = List.init 120 Fun.id in
+  for _ = 1 to 100 do
+    let ((x, y) as a) = (int 30, int 30)
+    and ((x', y') as b) = (int 30, int 30) in
+    (* Alone: whatever the place, each shift gives something else, so nothing is known. *)
+    let seen = List.sort_uniq compare (List.map (fun shift -> place ~shift 0 [ a ]) shifts) in
+    check "it could be anywhere" (List.length seen = 120);
+    (* Together: only the distance, modulo the pattern. *)
+    let modulo a b = ((a mod b) + b) mod b in
+    List.iter
+      (fun shift ->
+        let px, py = place ~shift 0 [ a; b ]
+        and px', py' = place ~shift 1 [ a; b ] in
+        check
+          "how far, but for whole patterns"
+          (modulo (px' - px) 12 = modulo (x' - x) 12 && modulo (py' - py) 10 = modulo (y' - y) 10))
+      shifts
+  done;
+  let shifts = List.init 400 (fun _ -> (Game.start ~rng rules [ 1; 2 ]).shift) in
+  check "all shifts" (List.length (List.sort_uniq compare shifts) > 100)
 ;;
 
 let test_ties () =
@@ -2067,6 +2106,7 @@ let () =
   test_arrows ();
   test_ties ();
   test_seed ();
+  test_places ();
   test_scent ();
   test_symmetry ();
   test_steps ();

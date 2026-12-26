@@ -128,6 +128,7 @@ include (struct
     { rules : Rules.t;
       level : Level.t;
       seed : int;
+      shift : int;
       players : player list;
       first_zombies : int list;
       escaped : int list;
@@ -156,7 +157,7 @@ include (struct
       elapsed : float
     }
 
-  let make_unsafe ?(seed = 0) rules level players =
+  let make_unsafe ?(seed = 0) ?(shift = 0) rules level players =
     let generators =
       Iarray.map
         (fun place ->
@@ -169,6 +170,7 @@ include (struct
     { rules;
       level;
       seed;
+      shift;
       players;
       first_zombies = List.map (fun player -> player.id) (List.filter is_zombie players);
       escaped = [];
@@ -235,6 +237,7 @@ include (struct
     and others = List.filteri (fun i _ -> i >= List.length humans) spawns in
     make_unsafe
       ~seed:(Random.State.int rng 65536)
+      ~shift:(Random.State.int rng (View.pattern_width * View.pattern_depth))
       rules
       level
       (List.map2 (fun id pos -> { id; role = Human; pos }) humans taken
@@ -528,6 +531,8 @@ sig
       seed : int;
           (** For clients to decorate the place, all the same way. It tells nothing about the
               level. *)
+      shift : int;
+          (** Never sent: it hides where players are. See [View.place_in_pattern]. *)
       players : player list;  (** Those who are inside. *)
       first_zombies : int list;
       escaped : int list;
@@ -588,7 +593,7 @@ sig
   [@@zero_alloc]
 
   (** Trusts that the level fits the rules and the players the level. For tests. *)
-  val make_unsafe : ?seed:int -> Rules.t -> Level.t -> player list -> t
+  val make_unsafe : ?seed:int -> ?shift:int -> Rules.t -> Level.t -> player list -> t
 end)
 
 open struct
@@ -1067,7 +1072,10 @@ let[@zero_alloc] draw
   draw_level canvas t viewer;
   draw_status canvas.builder t viewer stage;
   match last_seen_from with
-  | Null -> View.Builder.set_elsewhere canvas.builder ~seed:t.seed
+  | Null ->
+    let ({ x; y; _ } : Level.pos) = viewer.pos in
+    let place = View.place_in_pattern ~x ~y ~shift:t.shift in
+    View.Builder.set_elsewhere canvas.builder ~seed:t.seed ~place
   | This from ->
     View.Builder.set_moved
       canvas.builder

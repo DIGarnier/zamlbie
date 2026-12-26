@@ -4,10 +4,11 @@
 (** How many seconds what glows on the edges of the screen takes to come or go. *)
 let glow_fades = 0.45
 
+open Noise
+
 open struct
-  (* The ground of a cell, in pixels. *)
-  let cell_width = 6
-  let cell_height = 4
+  let cell_width = Decor.cell_width
+  let cell_height = Decor.cell_height
 
   (* As high as a cell is deep: what a wall hides is exactly the cell behind it. *)
   let wall_height = cell_height
@@ -99,42 +100,6 @@ open struct
     | _ -> None
   ;;
 
-  let smooth k = k *. k *. (3. -. (2. *. k))
-
-  (* From 0 to 1, as [k] goes from [low] to [high]. *)
-  let rise k ~low ~high = smooth (Float.max 0. (Float.min 1. ((k -. low) /. (high -. low))))
-
-  (* A number from 0 to 1, always the same for a place. *)
-  let chance x y z =
-    let h = (x * 374_761_393) + (y * 668_265_263) + (z * 1_440_662_683) in
-    let h = (h lxor ((h land 0xffff_ffff) lsr 13)) * 1_274_126_177 in
-    float ((h lxor (h lsr 16)) land 0xffff) /. 65_535.
-  ;;
-
-  (* The same, but it changes little by little around it. *)
-  let noise x y z =
-    let x0 = Float.floor x
-    and y0 = Float.floor y
-    and z0 = Float.floor z in
-    let kx = smooth (x -. x0)
-    and ky = smooth (y -. y0)
-    and kz = smooth (z -. z0) in
-    let x = Float.to_int x0
-    and y = Float.to_int y0
-    and z = Float.to_int z0 in
-    let between a b k = a +. ((b -. a) *. k) in
-    let along y z = between (chance x y z) (chance (x + 1) y z) kx in
-    let across z = between (along y z) (along (y + 1) z) ky in
-    between (across z) (across (z + 1)) kz
-  ;;
-
-  (* The same with some smaller details. *)
-  let with_details noise_there x y z =
-    (0.75 *. noise_there) +. (0.25 *. noise (2.1 *. x) (2.1 *. y) (1.7 *. z))
-  ;;
-
-  let cloud x y z = with_details (noise x y z) x y z
-
   let is_solid = function
     | Some (Scene.Wall | Glass) -> true
     | Some (Floor | Stairs_up | Stairs_down | Generator _ | Exit_closed | Exit_open
@@ -153,7 +118,7 @@ open struct
   ;;
 
   (* How solid people are where one of these is behind them, or under their feet. *)
-  let see_through = 0.65
+  let see_through = 0.6
 
   let is_open = function
     | Some (Scene.Floor | Stairs_up | Stairs_down | Generator _ | Exit_closed | Exit_open
@@ -224,20 +189,15 @@ include (struct
       pattern
   ;;
 
-  (* Neon tubes hang from the ceiling, one for each [tube_width] by [tube_depth] cells. A few
-     are dead from the start. The others follow one after the other as time goes by, and
-     flicker before they do. More of them flicker when zombies are near. *)
-  let tube_width = 6
-  let tube_depth = 5
+  let tube_width = Decor.tube_width
+  let tube_depth = Decor.tube_depth
 
-  (* What to look for in noise, for each floor of each game to have its own lights and
-     stains. *)
-  let level_of scene = 4 * ((256 * Scene.seed scene) + Scene.floor scene)
-
+  (* A few tubes are dead from the start. The others follow one after the other as time goes
+     by, and flicker before they do. More of them flicker when zombies are near. *)
   let power scene ~time column row =
-    let luck = chance column row (level_of scene) in
+    let luck = Decor.luck (Scene.decor scene) ~column ~row in
     let dead = 0.05 +. (0.6 *. Scene.time_gone scene) in
-    let failing = dead +. 0.1 +. (0.12 *. float (Scene.status scene).danger) in
+    let failing = dead +. 0.16 +. (0.12 *. float (Scene.status scene).danger) in
     if luck < dead
     then 0.
     else if luck < failing && noise (13. *. time) (100. *. luck) 0.5 < 0.45
@@ -268,12 +228,12 @@ include (struct
       for row = Int.max 0 (row - 1) to Int.min (rows - 1) (row + 1) do
         for column = Int.max 0 (column - 1) to Int.min (columns - 1) (column + 1) do
           let power = Iarray.get powers ((row * columns) + column) in
-          (* They are three cells long. *)
+          (* They are two cells long. *)
           let middle_x = float (column * tube_width) +. (float (tube_width - 1) /. 2.)
           and middle_y = float (row * tube_depth) +. (float (tube_depth - 1) /. 2.) in
-          let dx = Float.max 0. (Float.abs (x -. middle_x) -. 1.5)
+          let dx = Float.max 0. (Float.abs (x -. middle_x) -. 1.)
           and dy = y -. middle_y in
-          let far = ((dx *. dx) +. (dy *. dy)) /. 7. in
+          let far = ((dx *. dx) +. (dy *. dy)) /. 5. in
           brightest := Float.max !brightest (power /. (1. +. (far *. far)))
         done
       done;
@@ -302,7 +262,8 @@ include (struct
     let alarm x =
       if is_alarm_on
       then (
-        let turn = Float.cos (2. *. Float.pi *. ((time /. 1.7) -. (x /. 15.))) in
+        let along = x /. float View.pattern_width in
+        let turn = Float.cos (2. *. Float.pi *. ((time /. 1.7) -. along)) in
         0.3 +. (0.35 *. Float.max 0. turn))
       else 0.
     in
@@ -443,29 +404,29 @@ include (struct
     in
     (* Everything is clean at first, except for a few stains. They spread as time goes by, and
        so does dirt. *)
-    let time_gone = Scene.time_gone scene
-    and level = float (level_of scene) +. 0.5 in
-    let stain ?(bleeds = true) ~x ~y ~dx ~dy color =
+    let time_gone = Scene.time_gone scene in
+    let decor = Scene.decor scene in
+    let cell_of ~x ~y =
       let #(x, y) = Scene.place scene ~x ~y in
-      let x = float x +. (float dx /. float cell_width)
-      and y = float y +. (float dy /. float cell_height) in
-      let start = 0.83 -. (0.22 *. time_gone) in
+      Decor.cell ~x ~y
+    in
+    let stain ?(bleeds = true) cell ~dx ~dy color =
       let color =
         if time_gone = 0.
         then color
         else (
-          let dirt = noise (0.4 *. x) (0.4 *. y) (level +. 2.) in
-          scale (1. -. (0.4 *. time_gone *. rise dirt ~low:0.4 ~high:0.75)) color)
+          let dirt = rise (Decor.dirt decor cell ~dx ~dy) ~low:0.4 ~high:0.75 in
+          scale (1. -. (0.4 *. time_gone *. dirt)) color)
       in
-      let blood = noise (0.55 *. x) (0.55 *. y) level in
-      (* Most places are clean whatever the details. *)
-      if (not bleeds) || (0.75 *. blood) +. 0.25 <= start
+      let blood = if bleeds then Decor.blood decor cell ~dx ~dy else 0. in
+      let start = 0.83 -. (0.22 *. time_gone) in
+      if blood <= start
       then color
-      else (
-        let blood = with_details blood (0.55 *. x) (0.55 *. y) level in
-        mix color dried_blood ~amount:(0.88 *. rise blood ~low:start ~high:(start +. 0.05)))
+      else
+        mix color dried_blood ~amount:(0.88 *. rise blood ~low:start ~high:(start +. 0.05))
     in
     let draw_ground ~x ~y =
+      let cell = cell_of ~x ~y in
       let wall_behind = solid ~x ~y:(y - 1)
       and wall_on_the_left = solid ~x:(x - 1) ~y in
       across ~from_dy:0 ~to_dy:(cell_height - 1) (fun ~dx ~dy ->
@@ -475,7 +436,7 @@ include (struct
         let shade =
           if wall_on_the_left then shade *. Float.min 1. (0.7 +. (0.1 *. float dx)) else shade
         in
-        let color = stain ~x ~y ~dx ~dy (scale shade ground_color) in
+        let color = stain cell ~dx ~dy (scale shade ground_color) in
         paint t ~x ~y ~dx ~dy (shine ~x ~y ~dx ~dy color))
     in
     let draw_stairs ~x ~y pattern =
@@ -535,6 +496,7 @@ include (struct
         ~brightness pattern
     in
     let draw_wall ~x ~y =
+      let cell = cell_of ~x ~y in
       let height = if is_open (known ~x ~y:(y - 1)) then low_wall_height else wall_height in
       across ~from_dy:(-height) ~to_dy:(cell_height - 1 - height) (fun ~dx ~dy ->
         let is_edge =
@@ -542,7 +504,7 @@ include (struct
           || (dx = 0 && not (solid ~x:(x - 1) ~y))
         in
         let shade = if is_edge then 1.2 else 1. in
-        let color = stain ~bleeds:false ~x ~y ~dx ~dy (scale shade top_color) in
+        let color = stain ~bleeds:false cell ~dx ~dy (scale shade top_color) in
         paint t ~x ~y ~dx ~dy (shine ~x ~y ~dx ~dy color));
       (* The face of a wall is hidden if there is another one in front. *)
       across ~from_dy:(cell_height - height) ~to_dy:(cell_height - 1) (fun ~dx ~dy ->
@@ -553,7 +515,7 @@ include (struct
           | 3 -> scale 0.5 face_color
           | _ -> if dx = cell_width - 1 then scale 0.84 face_color else face_color
         in
-        paint t ~x ~y ~dx ~dy (shine ~x ~y ~dx ~dy (stain ~x ~y ~dx ~dy color)))
+        paint t ~x ~y ~dx ~dy (shine ~x ~y ~dx ~dy (stain cell ~dx ~dy color)))
     in
     let draw_glass ~x ~y =
       draw_ground ~x ~y;
