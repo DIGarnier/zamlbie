@@ -25,7 +25,7 @@ let decode phase message =
 let is_update message =
   let length = String.length message in
   let rec tiles_are_known at =
-    at >= length || (Char.code message.[at] <= 15 && tiles_are_known (at + 3))
+    at >= length || (Char.code message.[at] <= 16 && tiles_are_known (at + 3))
   in
   length >= 12
   && message.[0] = 'U'
@@ -90,11 +90,11 @@ let random_view () =
   let builder = View.Builder.create ~max_cells:count in
   let tiles =
     [| View.Floor; Wall; Glass; Stairs_up; Stairs_down; Human; Zombie; Exit_closed; Exit_open;
-       Generator { lamps = int 7 }
+       Daylight;       Generator { lamps = int 7 }
     |]
   in
   let cells =
-    List.init count (fun _ -> (int 21 - 10, int 21 - 10, tiles.(int 10)))
+    List.init count (fun _ -> (int 21 - 10, int 21 - 10, tiles.(int 11)))
   in
   let floor = int 50 in
   View.Builder.start builder ~floor;

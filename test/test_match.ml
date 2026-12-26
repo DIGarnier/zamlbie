@@ -39,7 +39,7 @@ let choose_move view : Game.move option =
   | None, None, Some (way, dx, dy) ->
     let is_free (_, place) =
       match Hashtbl.find_opt around place with
-      | Some (Floor | Human) -> true
+      | Some (Floor | Daylight | Human) -> true
       | Some Stairs_up -> way = By_stairs_up
       | Some Stairs_down -> way = By_stairs_down
       | _ -> false

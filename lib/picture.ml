@@ -38,6 +38,8 @@ open struct
   let lamp_on = rgb 255 214 96
   let lamp_off = rgb 34 32 42
   let daylight = rgb 236 248 255
+  let sky = rgb 160 226 255
+  let sunlight = rgb 255 232 150
   let warning = rgb 255 44 36
 
   (* One letter per pixel. A dot is transparent, ['t'] is the shirt. *)
@@ -63,13 +65,13 @@ open struct
 
   let is_solid = function
     | Some (Scene.Wall | Glass) -> true
-    | Some (Floor | Stairs_up | Stairs_down | Generator _ | Exit_closed | Exit_open) | None ->
-      false
+    | Some (Floor | Stairs_up | Stairs_down | Generator _ | Exit_closed | Exit_open | Daylight)
+    | None -> false
   ;;
 
   let is_open = function
-    | Some (Scene.Floor | Stairs_up | Stairs_down | Generator _ | Exit_closed | Exit_open) ->
-      true
+    | Some (Scene.Floor | Stairs_up | Stairs_down | Generator _ | Exit_closed | Exit_open
+          | Daylight) -> true
     | Some (Wall | Glass) | None -> false
   ;;
 
@@ -151,8 +153,8 @@ include (struct
     every_cell (fun ~x ~y ->
       match Scene.ground scene ~x ~y with
       | Some (Generator { lamps = lit }) when lit = View.lamps ->
-        lamps := (float x, float y, lamp_on) :: !lamps
-      | Some Exit_open -> lamps := (float x, float y, daylight) :: !lamps
+        lamps := (float x, float y, lamp_on, 0.3) :: !lamps
+      | Some Exit_open -> lamps := (float x, float y, daylight, 0.15) :: !lamps
       | _ -> ());
     let lamps = !lamps in
     let brightness x y =
@@ -167,8 +169,8 @@ include (struct
       (* Only the strongest lamp counts: together they would hide everything. *)
       let color, amount =
         List.fold_left
-          (fun (best, most) (from_x, from_y, color) ->
-            let amount = 0.3 -. (0.09 *. Float.hypot (x -. from_x) (y -. from_y)) in
+          (fun (best, most) (from_x, from_y, color, strength) ->
+            let amount = strength -. (0.09 *. Float.hypot (x -. from_x) (y -. from_y)) in
             if amount > most then (color, amount) else (best, most))
           (black, 0.)
           lamps
@@ -264,7 +266,7 @@ include (struct
         let is_frame = dx = 0 || dx = cell_width - 1 || dy = 0 || dy = cell_height - 1 in
         let color =
           if is_open
-          then if is_frame then daylight else scale 0.9 (rgb 160 226 255)
+          then if is_frame then daylight else scale 0.9 sky
           else if is_frame || (dx + dy) mod 2 = 0
           then warning
           else scale 0.25 warning
@@ -336,6 +338,10 @@ include (struct
       | Some (Floor | Generator _) -> draw_ground ~x ~y
       | Some Exit_closed -> draw_exit ~x ~y ~is_open:false
       | Some Exit_open -> draw_exit ~x ~y ~is_open:true
+      | Some Daylight ->
+        draw_ground ~x ~y;
+        across ~from_dy:0 ~to_dy:(cell_height - 1) (fun ~dx ~dy ->
+          paint t ~x ~y ~dx ~dy ~opacity:0.5 sunlight)
       | Some Stairs_up ->
         draw_ground ~x ~y;
         draw_stairs ~x ~y stairs_up
@@ -355,7 +361,7 @@ include (struct
         | Some Wall -> draw_wall ~x ~y
         | Some Glass -> draw_glass ~x ~y
         | Some (Generator { lamps }) -> draw_generator ~x ~y ~lamps
-        | Some (Floor | Stairs_up | Stairs_down | Exit_closed | Exit_open) | None -> ()
+        | Some (Floor | Stairs_up | Stairs_down | Exit_closed | Exit_open | Daylight) | None -> ()
       done;
       List.iter draw_character characters.(y + Scene.reach)
     done;

@@ -58,6 +58,43 @@ include (struct
     { width; height; floors; tiles }
   ;;
 
+  (* One byte per cell, in the same order: the steps, or [far]. *)
+  type distances = string
+
+  let far = 255
+
+  let distances t starts ~up_to =
+    let all = Bytes.make (String.length t.tiles) (Char.chr far) in
+    let at { x; y; z } = (((z * t.height) + y) * t.width) + x in
+    let sides { x; y; z } =
+      [ { x = x - 1; y; z }; { x = x + 1; y; z }; { x; y = y - 1; z }; { x; y = y + 1; z } ]
+    in
+    let is_new { x; y; z } =
+      x >= 0 && x < t.width && y >= 0 && y < t.height
+      && Bytes.get all (at { x; y; z }) = Char.chr far
+      &&
+      match of_char t.tiles.[at { x; y; z }] with
+      | Empty | Stairs_up | Stairs_down -> true
+      | Wall | Glass | Generator | Exit | Outside -> false
+    in
+    let rec spread places steps =
+      List.iter (fun place -> Bytes.set all (at place) (Char.chr steps)) places;
+      if places <> [] && steps < up_to
+      then
+        spread
+          (List.sort_uniq compare (List.filter is_new (List.concat_map sides places)))
+          (steps + 1)
+    in
+    spread starts 0;
+    Bytes.unsafe_to_string all
+  ;;
+
+  let[@zero_alloc] distance t distances ~x ~y ~z =
+    if x >= 0 && x < t.width && y >= 0 && y < t.height && z >= 0 && z < t.floors
+    then Char.code distances.[(((z * t.height) + y) * t.width) + x]
+    else far
+  ;;
+
   let[@inline] [@zero_alloc] get t ~x ~y ~z =
     if x >= 0 && x < t.width && y >= 0 && y < t.height && z >= 0 && z < t.floors
     then of_char t.tiles.[(((z * t.height) + y) * t.width) + x]
@@ -79,6 +116,19 @@ sig
   (** Defined everywhere: [Outside] if there is no such cell. *)
   val get : t -> x:int -> y:int -> z:int -> tile
   [@@zero_alloc]
+
+  (** From each cell to the nearest of some. *)
+  type distances
+
+  (** Counts the steps it takes to walk there, without staircases, as far as [up_to], which
+      is less than [far]. *)
+  val distances : t -> pos list -> up_to:int -> distances
+
+  (** [far] if there is no such cell, or if it is further than was counted. *)
+  val distance : t -> distances -> x:int -> y:int -> z:int -> int
+  [@@zero_alloc]
+
+  val far : int
 end)
 
 let tile t { x; y; z } = get t ~x ~y ~z

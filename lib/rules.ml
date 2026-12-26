@@ -62,17 +62,22 @@ let load t =
   int_of_float (Float.ceil (float max_player_count /. tick_delta))
 ;;
 
-(* These were chosen by letting simulated players play thousands of games: when humans
-   hesitate a quarter of the time they see a zombie, about 4 in 10 escape in games of 2 to 4
-   players, and half in larger ones. *)
+(* These were chosen by letting simulated players play thousands of games, with zombies who
+   chase and others who wait at the exits: when humans hesitate a quarter of the time they
+   see a zombie, between 4 and 6 in 10 escape, from 2 players to 20. *)
 
 (** How many generators must work for the exits to open. *)
-let generators_needed = 2
+let generators_needed t = if (config t).max_player_count < 10 then 2 else 3
 
 (** There are more, or else zombies would only have to guard the last ones. *)
-let generators = 4
+let generators t = generators_needed t + 2
 
-let exits = 2
+(** Enough for zombies not to be able to guard them all. *)
+let exits = 4
+
+(** How far the light of the day comes in by an open exit, in steps. Zombies can't stand it,
+    or else they would only have to wait in front of the exits. *)
+let daylight = 2
 
 (** How far zombies hear someone repair a generator on their floor, in cells. *)
 let hearing = 7

@@ -117,7 +117,7 @@ open struct
       | Some (way, dx, dy) ->
         let what =
           match (needed, role) with
-          | 0, _ -> "exit"
+          | 0, Human -> "exit"
           | _, Human -> "generator"
           | _, Zombie -> "noise"
         in

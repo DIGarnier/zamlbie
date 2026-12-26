@@ -7,6 +7,7 @@
     + staircases, exits and generators go far from each other, then {e connect} again as
       they are in the way;
     + {e shorten_ways} opens more doors, so that there is another way out of most places;
+    + {e connect_without_light} does for zombies, who can't go near open exits;
     + windows let players see each other through walls that they must walk around. *)
 
 open struct
@@ -396,6 +397,26 @@ open struct
     add_object rng on places Exit
   ;;
 
+  (* Zombies can't go through the light by the open exits. Opens doors for them to have
+     another way, or else those behind it could be locked in. *)
+  let connect_without_light rng floor =
+    let level =
+      Level.init ~width:floor.width ~height:floor.height ~floors:1 (fun { x; y; _ } ->
+        floor.tiles.((y * floor.width) + x))
+    in
+    let exits = Iarray.to_list (Level.find_all level Exit) in
+    let from_exits = Level.distances level exits ~up_to:Rules.daylight in
+    let is_lit i =
+      let x = i mod floor.width
+      and y = i / floor.width in
+      floor.tiles.(i) = Empty && Level.distance level from_exits ~x ~y ~z:0 < Level.far
+    in
+    let lit = List.filter is_lit (List.init (area floor) Fun.id) in
+    List.iter (fun i -> floor.tiles.(i) <- Level.Outside) lit;
+    if Array.mem Level.Empty floor.tiles then connect rng floor;
+    List.iter (fun i -> floor.tiles.(i) <- Level.Empty) lit
+  ;;
+
   let add_generator rng ((floor, _) as on) =
     let places = Array.init (area floor) (fun i -> (i mod floor.width, i / floor.width)) in
     add_object rng on places Generator
@@ -444,7 +465,7 @@ let generate ~rng rules =
   done;
   let reachable = if staircases_per_floor = 0 then 1 else number_of_floor in
   let first = Random.State.int rng reachable in
-  for i = 1 to Rules.generators do
+  for i = 1 to Rules.generators rules do
     add_generator rng floors.((first + i) mod reachable)
   done;
   add_staircases (staircases_per_floor - 1);
@@ -452,7 +473,14 @@ let generate ~rng rules =
     (fun z (floor, _) ->
       connect rng floor;
       shorten_ways rng ~far floor;
-      if z = 0 then make_room floor ~count:config.max_player_count;
+      if z = 0
+      then (
+        make_room floor ~count:config.max_player_count;
+        (* Each can make the other necessary: a door lets light in, and leaves thin walls. *)
+        for _ = 1 to 3 do
+          connect_without_light rng floor;
+          shorten_ways rng ~far floor
+        done);
       match style z with
       | `Cave -> ()
       | `Rooms | `Maze | `Warehouse | `Open ->

@@ -10,7 +10,7 @@ let generator lamps = View.Generator { lamps }
 
 let tiles =
   [ View.Floor; Wall; Glass; Stairs_up; Stairs_down; Human; Zombie; Exit_closed; Exit_open;
-    generator 0; generator View.lamps
+    Daylight;    generator 0; generator View.lamps
   ]
 ;;
 
@@ -84,7 +84,7 @@ let test_nothing_is_hidden () =
           Hashtbl.replace least pair (min before n)))
       tiles
   done;
-  check "all pairs of tiles were compared" (Hashtbl.length least = 55);
+  check "all pairs of tiles were compared" (Hashtbl.length least = 66);
   (* Someone in front of a cell already hides half of its 24 pixels, and a few others look
      alike by chance. *)
   Hashtbl.iter

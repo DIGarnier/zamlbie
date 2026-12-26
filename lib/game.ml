@@ -88,6 +88,7 @@ include (struct
       escaped : int list;
       generators : generator iarray;
       exits : Level.pos iarray;
+      from_exits : Level.distances;
       stairs_up : Level.pos iarray;
       stairs_down : Level.pos iarray;
       repair_work : int;
@@ -102,17 +103,19 @@ include (struct
         (Level.find_all level Generator)
     in
     let is_zombie player = player.role = Zombie in
+    let exits = Level.find_all level Exit in
     { rules;
       level;
       players;
       first_zombies = List.map (fun player -> player.id) (List.filter is_zombie players);
       escaped = [];
       generators;
-      exits = Level.find_all level Exit;
+      exits;
+      from_exits = Level.distances level (Iarray.to_list exits) ~up_to:Rules.daylight;
       stairs_up = Level.find_all level Stairs_up;
       stairs_down = Level.find_all level Stairs_down;
       repair_work = Rules.repair_work rules;
-      still_needed = Int.min Rules.generators_needed (Iarray.length generators);
+      still_needed = Int.min (Rules.generators_needed rules) (Iarray.length generators);
       elapsed = 0.
     }
   ;;
@@ -171,6 +174,20 @@ include (struct
       else generator)
   ;;
 
+  (* How many steps into the dark it is, or [Level.far] if there is no light. *)
+  let[@zero_alloc] from_light t (({ x; y; z } : Level.pos) @ local) =
+    if t.still_needed = 0 then Level.distance t.level t.from_exits ~x ~y ~z else Level.far
+  ;;
+
+  let[@zero_alloc] in_daylight t (pos @ local) = from_light t pos < Level.far
+
+  (* Zombies don't go into the light. Those who were there when it came can only leave. *)
+  let can_stand t player pos =
+    player.role = Human
+    || (not (in_daylight t pos))
+    || from_light t pos > from_light t player.pos
+  ;;
+
   let step t ~moves ~elapsed =
     let exits_are_open = t.still_needed = 0 in
     (* Where each player comes from, goes to, and is taken by the stairs. *)
@@ -182,7 +199,10 @@ include (struct
             | None -> player.pos
             | Some direction -> move t.level ~exits_are_open player direction
           in
-          (player, target, Level.follow_stairs t.level target))
+          let pos = Level.follow_stairs t.level target in
+          if can_stand t player pos
+          then (player, target, pos)
+          else (player, player.pos, player.pos))
         t.players
     in
     let infected, crossed =
@@ -196,7 +216,9 @@ include (struct
     in
     let finish (player, target, pos) =
       match player.role with
-      | Human when Pos_set.mem pos infected || Way_set.mem (player.pos, target) crossed ->
+      | Human
+        when (not (in_daylight t pos))
+             && (Pos_set.mem pos infected || Way_set.mem (player.pos, target) crossed) ->
         { player with role = Zombie; pos }
       | Human | Zombie -> { player with pos }
     in
@@ -212,15 +234,12 @@ include (struct
         elapsed
       }
     in
-    if exits_are_open
-    then t
-    else (
-      let generators = Iarray.map (repair t) t.generators in
-      let count generators =
-        Iarray.fold_left (fun n g -> if is_repaired t g then n + 1 else n) 0 generators
-      in
-      let repaired = count generators - count t.generators in
-      { t with generators; still_needed = Int.max 0 (t.still_needed - repaired) })
+    let generators = Iarray.map (repair t) t.generators in
+    let count generators =
+      Iarray.fold_left (fun n g -> if is_repaired t g then n + 1 else n) 0 generators
+    in
+    let repaired = count generators - count t.generators in
+    { t with generators; still_needed = Int.max 0 (t.still_needed - repaired) }
   ;;
 end :
 sig
@@ -233,6 +252,7 @@ sig
       escaped : int list;
       generators : generator iarray;
       exits : Level.pos iarray;
+      from_exits : Level.distances;  (** As far as the light of the day comes. *)
       stairs_up : Level.pos iarray;
       stairs_down : Level.pos iarray;
       repair_work : int;  (** What it takes to repair a generator. *)
@@ -249,8 +269,12 @@ sig
   (** One tick, [elapsed] seconds after the start: every player makes their move, if they
       have one, then takes the staircase they stand on. The zombies infect the humans they
       share a cell with, or have just swapped cells with. The other humans get out if they
-      are on an exit, or repair the generators next to them. *)
+      are on an exit, or repair the generators next to them. Once the exits are open, there
+      is daylight near them: humans in it are safe, and zombies can't go there. *)
   val step : t -> moves:(int -> move option) -> elapsed:float -> t
+
+  val in_daylight : t -> Level.pos @ local -> bool
+  [@@zero_alloc]
 
   (** Trusts that the level fits the rules and the players the level. For tests. *)
   val make_unsafe : Rules.t -> Level.t -> player list -> t
@@ -366,6 +390,8 @@ open struct
        | Exit ->
          let is_open = t.still_needed = 0 in
          View.Builder.add builder ~x:dx ~y:dy (if is_open then Exit_open else Exit_closed)
+       | Empty when in_daylight t (stack_ { x; y; z }) ->
+         View.Builder.add builder ~x:dx ~y:dy Daylight
        | tile -> View.Builder.add builder ~x:dx ~y:dy (tile_of_cell tile));
       draw_cells canvas t ~from (i + 1))
   ;;
@@ -473,13 +499,13 @@ open struct
     let needed = t.still_needed in
     let danger =
       match viewer.role with
-      | Human -> danger viewer.pos t.players 0
-      | Zombie -> 0
+      | Human when not (in_daylight t viewer.pos) -> danger viewer.pos t.players 0
+      | Human | Zombie -> 0
     in
     let time_limit = (Rules.config t.rules).time_limit in
     let seconds_left = time_limit - Float.to_int t.elapsed in
     View.Builder.set_status builder stage ~needed ~danger ~seconds_left;
-    if needed = 0
+    if needed = 0 && viewer.role = Human
     then (
       let exit = nearest_place t.exits viewer 0 ~best:(-1) in
       if exit >= 0 then point_to builder t viewer (Iarray.get t.exits exit))

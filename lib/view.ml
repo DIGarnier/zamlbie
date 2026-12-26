@@ -12,6 +12,7 @@ type tile =
   (** Its lamps are lit one by one as it is repaired. With all [View.lamps] it works. *)
   | Exit_closed
   | Exit_open
+  | Daylight  (** The floor near an open exit, where humans are safe. *)
 
 (** How many lamps a generator has. *)
 let lamps = 6
@@ -35,8 +36,8 @@ type status =
     danger : int;  (** From 0 to [max_danger], as zombies come closer to a human. *)
     hint : (way * int * int) option;
     (** Where to go, as the direction of a step: both numbers are from -1 to 1. For a human
-        it is to repair a generator, for a zombie where noise comes from, and for all the
-        exits, once open. *)
+        it is to repair a generator, then to an exit. For a zombie it is where noise comes
+        from. *)
     seconds_left : int  (** Before the time is up. *)
   }
 
@@ -71,7 +72,7 @@ include (struct
   let at_seconds = 9
   let header = 11
   let cell_size = 3
-  let first_lamp = 9
+  let first_lamp = 10
 
   let[@zero_alloc] int_of_tile = function
     | Floor -> 0
@@ -83,6 +84,7 @@ include (struct
     | Zombie -> 6
     | Exit_closed -> 7
     | Exit_open -> 8
+    | Daylight -> 9
     | Generator { lamps } -> first_lamp + lamps
   ;;
 
@@ -96,6 +98,7 @@ include (struct
     | 6 -> Some Zombie
     | 7 -> Some Exit_closed
     | 8 -> Some Exit_open
+    | 9 -> Some Daylight
     | i when i >= first_lamp && i <= first_lamp + lamps ->
       Some (Generator { lamps = i - first_lamp })
     | _ -> None

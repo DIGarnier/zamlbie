@@ -289,16 +289,18 @@ dune exec client -- join 123
 ```
 
 ## Game Rules
-![A generator being repaired, a zombie coming, a closed exit and an open one](img/objectives.png)
+![A generator being repaired, a zombie coming, a closed exit, and daylight by an open one](img/objectives.png)
 
 Everyone wins or loses for themselves: humans must get out, and the zombie that starts the
 game must not let them.
 
-1. There are 4 **generators** in the building. Two must be repaired to open the exits
+1. Two **generators** must be repaired to open the exits, or three in games of 10 players or
+   more. There are always two more than that in the building
 2. A human **repairs** the generator they stand next to, in 6 seconds. Two or three together
    are faster. What was done is kept if they leave. Its lamps show how far it is
-3. The 2 **exits** are at the edges of the ground floor. Once they are open, a human who walks
-   into one is out, and watches the others
+3. The 4 **exits** are at the edges of the ground floor. Once they are open, a human who walks
+   into one is out, and watches the others. **Daylight** comes in, 2 steps far: humans are
+   safe in it, and zombies can't go there. They can't just wait in front of the exits
 4. **Time runs against humans**: those who are still inside at the end have lost
 5. A human who ends up on the same cell as a zombie is **infected**, and becomes one. So is
    one who swaps places with a zombie: there is no slipping past
@@ -307,13 +309,14 @@ game must not let them.
 7. Humans feel their **heart** beat when a zombie is near on their floor, even behind a wall:
    the edges of the screen turn red. It doesn't tell where the zombie is
 
-The last line of the screen tells which way the next generator, noise or exit is, in a
+The last line of the screen tells humans which way the next generator or exit is, and
+zombies which way noise comes from. They have to find the exits themselves. It is in a
 straight line: walls are for the player to find a way around. If it is on another floor, the
 arrow points to a staircase.
 
 How many generators there are and how long they take is in `Rules`. Simulated players chose
-the numbers: when humans hesitate a quarter of the time they see a zombie, about 4 in 10
-escape in games of 2 to 4 players, and half in larger ones.
+the numbers, some with zombies that wait near the exits: when humans hesitate a quarter of
+the time they see a zombie, between 4 and 6 in 10 escape, from 2 players to 20.
 
 ### Maps
 
@@ -326,7 +329,8 @@ escape in games of 2 to 4 players, and half in larger ones.
    in the way.
 4. More doors are opened, so that no wall takes more than 14 steps to walk around. This makes
    loops to escape through, though there are still dead ends to avoid.
-5. Windows are added, which let players see each other through walls that they must walk
+5. Doors are opened again, so that zombies never have to go through the light of the exits.
+6. Windows are added, which let players see each other through walls that they must walk
    around.
 
 `test/test_core.ml` checks all of this on thousands of random maps.
