@@ -75,9 +75,9 @@ let max_offset = 10
 
 include (struct
   (* The floor, the motion as two signed 16 bit numbers, and the status: a byte for each of
-     the stage, what is needed, the danger and the hint, then the time as 16 bits, what
-     is under the player, and their catches. Then 3 bytes per visible cell: its position relative to the player, as two signed bytes, and
-     its tile. *)
+     the stage, what is needed, the danger and the hint, then the time as 16 bits, and a byte
+     for each of what is under the player and their catches. Then 3 bytes per visible cell:
+     its position relative to the player, as two signed bytes, and its tile. *)
   type t = string
 
   let at_stage = 5

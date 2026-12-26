@@ -156,7 +156,9 @@ open struct
 
   (* Over the picture, near the top. *)
   let banner ~columns text =
-    let text = I.string A.(fg (rgb_888 ~r:24 ~g:18 ~b:0) ++ bg (rgb_888 ~r:250 ~g:206 ~b:70) ++ st bold) ("  " ^ text ^ "  ") in
+    let ink = A.(fg (rgb_888 ~r:24 ~g:18 ~b:0) ++ st bold)
+    and paper = A.(bg (rgb_888 ~r:250 ~g:206 ~b:70)) in
+    let text = I.string A.(ink ++ paper) ("  " ^ text ^ "  ") in
     I.(void 0 1 <-> hsnap columns text)
   ;;
 
