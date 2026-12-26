@@ -70,7 +70,7 @@ let distances (level : Level.t) (start : Level.pos) =
   let distances = Hashtbl.create 64
   and queue = Queue.create () in
   let reach distance pos =
-    if Level.tile level pos = Empty && not (Hashtbl.mem distances pos)
+    if List.mem (Level.tile level pos) [ Empty; Shelf ] && not (Hashtbl.mem distances pos)
     then (
       Hashtbl.add distances pos distance;
       Queue.push pos queue)
@@ -89,6 +89,8 @@ let distances (level : Level.t) (start : Level.pos) =
 (* Nobody is ever locked in, nor cut off from a staircase. *)
 let test_ways () =
   let things = ref 0
+  and shelves = ref 0
+  and doorways = ref 0
   and loops = ref 0 in
   for _ = 1 to 1500 do
     let config = random_config () in
@@ -99,6 +101,11 @@ let test_ways () =
     check "exits" (count Exit = 4);
     check "exits are downstairs" (Iarray.for_all (fun (p : Level.pos) -> p.z = 0) (all Exit));
     let most = Rules.generators (rules config) in
+    let light = Level.distances level (Iarray.to_list (all Exit)) ~up_to:Rules.daylight in
+    let is_lit { Level.x; y; z } = z = 0 && Level.distance level light ~x ~y ~z < Level.far in
+    check "shelves" (count Shelf <= Rules.shelves (rules config) * level.floors);
+    shelves := !shelves + count Shelf;
+    check "of use" (not (Iarray.exists is_lit (all Shelf)));
     check "generators" (count Generator <= most && count Generator >= 2);
     for z = 0 to level.floors - 1 do
       let is_here (p : Level.pos) = p.z = z in
@@ -109,10 +116,10 @@ let test_ways () =
       then
         check "no generator out of reach" (not (Iarray.exists is_here (all Generator)));
       let cells = List.filter (fun (pos : Level.pos) -> pos.z = z) (positions level) in
-      let empty = List.filter (fun pos -> Level.tile level pos = Empty) cells in
+      let is_empty pos = List.mem (Level.tile level pos) [ Empty; Shelf ] in
+      let empty = List.filter is_empty cells in
       let from_first = distances level (List.hd empty) in
       check "a floor is in one piece" (Hashtbl.length from_first = List.length empty);
-      let is_empty pos = Level.tile level pos = Empty in
       List.iter
         (fun ({ Level.x; y; _ } as pos) ->
           let left = { pos with x = x - 1 }
@@ -123,6 +130,16 @@ let test_ways () =
           | Stairs_up | Stairs_down | Generator | Exit ->
             incr things;
             check "things can be used" (List.exists is_empty [ left; right; above; below ])
+          | Shelf ->
+            let is_open pos = Level.walkable (Level.tile level pos) in
+            (match List.map is_open [ left; right; above; below ] with
+             | [ true; true; false; false ] | [ false; false; true; true ] -> incr doorways
+             | sides -> check "shelves are on the way" (List.mem true sides));
+            check
+              "nothing else is there"
+              (List.for_all
+                 (fun pos -> List.mem (Level.tile level pos) [ Empty; Wall; Glass; Outside ])
+                 [ left; right; above; below ])
           | Wall | Glass ->
             let check_way a b =
               if is_empty a && is_empty b
@@ -136,7 +153,10 @@ let test_ways () =
         cells
     done
   done;
-  check "ways were varied" (!things > 5000 && !loops > 5000)
+  check "ways were varied" (!things > 5000 && !loops > 5000);
+  check
+    (Printf.sprintf "%d of %d shelves in doorways" !doorways !shelves)
+    (!shelves > 3000 && 2 * !doorways > !shelves)
 ;;
 
 let test_levels () =
@@ -158,7 +178,7 @@ let test_levels () =
           let arrival = Level.follow_stairs level pos in
           check "stairs change floor" (abs (arrival.z - pos.z) = 1);
           check "stairs lead to an empty cell" (Level.tile level arrival = Empty)
-        | Empty | Wall | Glass | Generator | Exit | Outside ->
+        | Empty | Shelf | Wall | Glass | Generator | Exit | Outside ->
           check "no stairs, no move" (Level.follow_stairs level pos = pos))
       (positions level)
   done
@@ -166,7 +186,7 @@ let test_levels () =
 
 (* Cells are found where they were put, and nowhere else. *)
 let test_get () =
-  let tiles = [| Level.Empty; Wall; Glass; Stairs_up; Stairs_down; Generator; Exit |] in
+  let tiles = [| Level.Empty; Wall; Glass; Stairs_up; Stairs_down; Generator; Shelf; Exit |] in
   for _ = 1 to 200 do
     let width = 1 + int 5
     and height = 1 + int 5
@@ -207,7 +227,7 @@ let naive_visible (level : Level.t) ~(from : Level.pos) ~radius =
         | Wall -> -1
         | Glass when energy <= 1 -> -1
         | Glass -> energy - 2
-        | Empty | Stairs_up | Stairs_down | Generator | Exit | Outside -> energy - 1
+        | Empty | Shelf | Stairs_up | Stairs_down | Generator | Exit | Outside -> energy - 1
       in
       cast angle (step + 1) energy ((x, y) :: seen))
   in
@@ -271,6 +291,7 @@ let test_views () =
                 | Stairs_up -> Stairs_up
                 | Stairs_down -> Stairs_down
                 | Exit -> Exit_closed
+                | Shelf -> Shelf
                 | Generator -> Generator { lamps = 0 })
             in
             check "tile shown" (tile = expected))
@@ -364,7 +385,7 @@ let test_steps () =
       in
       match Level.get level ~x ~y ~z with
       | Wall | Glass | Generator | Exit | Outside -> p.pos
-      | Empty | Stairs_up | Stairs_down -> { x; y; z }
+      | Empty | Shelf | Stairs_up | Stairs_down -> { x; y; z }
     in
     let arrive p =
       let pos : Level.pos = target p in
@@ -462,19 +483,20 @@ let test_game () =
   let late = step game [] ~elapsed:10. in
   check "over in time" (Game.is_over late);
   check "zombies don't infect neighbours" (role late 2 = Human);
-  let result fate escaped infected left_behind =
-    { Game.fate; escaped; infected; left_behind }
+  let result ?(catches = 0) fate escaped infected left_behind =
+    { Game.fate; escaped; infected; left_behind; catches }
   in
   check "too late" (Game.result late 2 = result Left_behind 0 0 1);
   let moved = step game [ (1, `Right) ] in
   check "zombies infect humans they reach" (role moved 2 = Zombie);
   let swapped = step game [ (1, `Right); (2, `Left) ] in
   check "swapping places infects" (role swapped 2 = Zombie);
+  check "and counts" (Game.result swapped 1 = result First_zombie 0 1 0 ~catches:1);
   let followed = step game [ (1, `Right); (2, `Right) ] in
   check "following doesn't" (role followed 2 = Human);
   check "over when nobody is left to catch" (Game.is_over moved);
   check "caught" (Game.result moved 2 = result Infected 0 1 0);
-  check "the first zombie" (Game.result moved 1 = result First_zombie 0 1 0);
+  check "the first zombie" (Game.result moved 1 = result First_zombie 0 1 0 ~catches:1);
   check "a game is immutable" (role game 2 = Human);
   let alone = Game.remove_player game 1 in
   check "over if no zombie is left" (Game.is_over alone);
@@ -603,7 +625,7 @@ let test_escape () =
   check "someone to watch" (Option.is_some (Game.to_watch game));
   let end_ = step game [] ~elapsed:(float default.time_limit) in
   check "over" (Game.is_over end_);
-  let result fate = { Game.fate; escaped = 1; infected = 0; left_behind = 5 } in
+  let result fate = { Game.fate; escaped = 1; infected = 0; left_behind = 5; catches = 0 } in
   check "each their own result"
     (Game.result end_ 6 = result Escaped
      && Game.result end_ 1 = result Left_behind
@@ -622,6 +644,73 @@ let test_escape () =
 ;;
 
 (* Light goes around walls, and zombies always have another way than through it. *)
+let test_barricades () =
+  let rules tick_delta = rules { default with width = 9; height = 8; tick_delta } in
+  (* A corridor with a shelf in the middle. *)
+  let level =
+    Level.init ~width:9 ~height:8 ~floors:1 (fun { x; y; _ } ->
+      match (x, y) with
+      | 4, 0 -> Shelf
+      | _, 0 -> Empty
+      | _ -> Wall)
+  in
+  let make ?(tick_delta = 1.) = Game.make_unsafe (rules tick_delta) level in
+  let canvas = Game.canvas () in
+  let step ?(drops = []) game moves =
+    Game.step
+      game
+      ~moves:(fun id -> List.assoc_opt id moves)
+      ~drops:(fun id -> List.mem id drops)
+      ~elapsed:1.
+  in
+  let x game id = (Option.get (find game id)).pos.x in
+  let shelf game =
+    let from = x game 1 in
+    let found = ref None in
+    View.iter (Option.get (Game.view game canvas 1)) ~f:(fun ~x ~y tile ->
+      if (from + x, y) = (4, 0) then found := Some tile);
+    Option.get !found
+  in
+  let planks planks = View.Barricade { planks } in
+  let zombie = player 2 Zombie
+  and human = player 1 Human in
+  let chase = make [ human 4 0; zombie 2 0 ] in
+  check "standing" (shelf (step (make [ human 5 0; zombie 2 0 ]) []) = Shelf);
+  let past = step (make [ human 7 0; zombie 3 0 ]) [ (2, `Right) ] in
+  check "anyone walks past it" (x past 2 = 4 && x (step past [ (2, `Right) ]) 2 = 5);
+  (* It falls before anyone moves. *)
+  let dropped = step chase ~drops:[ 1 ] [ (1, `Right); (2, `Right) ] in
+  check "falls" (x dropped 1 = 5 && x dropped 2 = 3 && shelf dropped = planks 2);
+  let once = step dropped [ (2, `Right) ] in
+  check "in the way" (x once 2 = 3 && shelf once = planks 1);
+  let twice = step once ~drops:[ 1 ] [ (2, `Right) ] in
+  check "broken" (x twice 2 = 3 && shelf twice = Floor);
+  let through = step twice [ (2, `Right) ] in
+  check "not in the way any more" (x through 2 = 4);
+  let late = step twice ~drops:[ 1 ] [] in
+  check "falls only once" (shelf late = Floor);
+  let climbs = step dropped [ (1, `Left) ] in
+  check "humans climb it, and are safe there" (x climbs 1 = 4 && role climbs 1 = Human);
+  let jumps = step (step climbs [ (2, `Right) ]) [ (2, `Right) ] in
+  check "until it is broken" (role jumps 1 = Zombie);
+  check "one catch" ((Game.result jumps 2).catches = 1);
+  let far = step (make [ human 6 0; zombie 2 0 ]) ~drops:[ 1; 2 ] [] in
+  check "only from near" (shelf far = Shelf);
+  let near = step (make [ human 5 0; zombie 3 0 ]) ~drops:[ 2 ] [] in
+  check "only by humans" (shelf near = Shelf);
+  let on_it = step (make [ human 5 0; zombie 4 0 ]) ~drops:[ 1 ] [ (1, `Right) ] in
+  check "not on a zombie" (role on_it 1 = Human && Iarray.for_all (fun (s : Game.shelf) -> s.state = Standing) on_it.shelves);
+  let alone = step (make [ human 5 0; zombie 0 0 ]) ~drops:[ 1 ] [] in
+  let waited = step (step alone []) [] in
+  check "it holds when nobody breaks it" (shelf waited = planks 3);
+  let fast = step (make ~tick_delta:0.5 [ human 5 0; zombie 3 0 ]) ~drops:[ 1 ] [] in
+  let rec see n game = if n = 0 then [] else shelf game :: see (n - 1) (step game []) in
+  check "three seconds"
+    (see 6 fast = [ planks 3; planks 2; planks 2; planks 1; planks 1; Floor ]);
+  let crowd = make [ human 5 0; zombie 3 0; { (zombie 3 0) with id = 3 }; { (zombie 3 0) with id = 4 } ] in
+  check "faster together" (shelf (step crowd ~drops:[ 1 ] []) = Floor)
+;;
+
 let test_daylight () =
   let level =
     Level.init ~width:8 ~height:8 ~floors:1 (fun { x; y; _ } ->
@@ -679,7 +768,10 @@ let test_objectives () =
   and hints = ref 0
   and refused = ref 0
   and lit = ref 0
-  and beats = ref 0 in
+  and beats = ref 0
+  and drops = ref 0
+  and climbed = ref 0
+  and broken = ref 0 in
   let canvas = Game.canvas () in
   for _ = 1 to 150 do
     let config =
@@ -699,6 +791,11 @@ let test_objectives () =
     let work = Hashtbl.create 4 in
     let work_on place = Option.value (Hashtbl.find_opt work place) ~default:0 in
     let ended = Hashtbl.create 4 in
+    let shelves = Iarray.to_list (Level.find_all level Shelf) in
+    (* The work to break those that fell. *)
+    let fallen = Hashtbl.create 4 in
+    let is_blocked place = Option.fold (Hashtbl.find_opt fallen place) ~none:false ~some:(( < ) 0) in
+    let catches = Array.make 9 0 in
     let ticks = ref 0 in
     while (not (Game.is_over !game)) && !ticks < 200 do
       incr ticks;
@@ -715,7 +812,53 @@ let test_objectives () =
         let all = List.init 9 moves in
         List.nth all
       in
-      game := Game.step before ~moves ~elapsed:(float !ticks);
+      let wants = List.init 9 (fun _ -> int 8 = 0) in
+      let is_near place (p : Game.player) =
+        p.pos.z = place.Level.z && abs (p.pos.x - place.x) + abs (p.pos.y - place.y) <= 1
+      in
+      List.iter
+        (fun place ->
+          let is_dropper (p : Game.player) =
+            p.role = Human && is_near place p && List.nth wants p.id
+          and is_on (p : Game.player) = p.role = Zombie && p.pos = place in
+          if List.exists is_dropper before.players
+             && (not (List.exists is_on before.players))
+             && not (Hashtbl.mem fallen place)
+          then (
+            incr drops;
+            Hashtbl.add fallen place 3))
+        shelves;
+      game := Game.step before ~moves ~drops:(List.nth wants) ~elapsed:(float !ticks);
+      let new_zombies =
+        List.filter
+          (fun (p : Game.player) ->
+            p.role = Zombie && (Option.get (find before p.id)).role = Human)
+          !game.players
+      in
+      let touches (h : Game.player) (z : Game.player) =
+        let before = Option.get (find before z.id) in
+        before.role = Zombie
+        && (z.pos = h.pos
+            || (before.pos <> z.pos
+                && abs (h.pos.x - before.pos.x) + abs (h.pos.y - before.pos.y) <= 1))
+      in
+      List.iter
+        (fun h ->
+          let count = List.length (List.filter (touches h) !game.players) in
+          check "someone did it" (count > 0))
+        new_zombies;
+      List.iter
+        (fun (z : Game.player) ->
+          let certain =
+            List.length (List.filter (fun (h : Game.player) -> h.pos = z.pos) new_zombies)
+          and most = List.length (List.filter (fun h -> touches h z) new_zombies) in
+          let all = (Game.result !game z.id).catches in
+          let news = all - catches.(z.id) in
+          let was_zombie = (Option.get (find before z.id)).role = Zombie in
+          check "catches" (news <= most && (news >= certain || not was_zombie));
+          check "newcomers catch nobody" (was_zombie || news = 0);
+          catches.(z.id) <- all)
+        !game.players;
       (* How deep in the light: 1 next to an exit, 2 a step further. *)
       let depth (q : Level.pos) =
         let sides (q : Level.pos) =
@@ -743,6 +886,26 @@ let test_objectives () =
             check "safe in the light" (depth p.pos > 2)
           | _ -> ())
         !game.players;
+      List.iter
+        (fun (p : Game.player) ->
+          if is_blocked p.pos
+          then (
+            incr climbed;
+            check "zombies don't climb" (p.role = Human)))
+        !game.players;
+      List.iter
+        (fun place ->
+          let breakers =
+            List.filter
+              (fun (p : Game.player) -> p.role = Zombie && p.pos <> place && is_near place p)
+              !game.players
+          in
+          if is_blocked place
+          then (
+            let left = max 0 (Hashtbl.find fallen place - min 3 (List.length breakers)) in
+            if left = 0 then incr broken;
+            Hashtbl.replace fallen place left))
+        shelves;
       let next_to place (p : Game.player) =
         let near a b = abs (a - b) in
         p.pos.z = place.Level.z && near p.pos.x place.x + near p.pos.y place.y = 1
@@ -760,7 +923,7 @@ let test_objectives () =
             else Hashtbl.replace busy place ()))
         generators;
       let repaired = List.length (List.filter (fun place -> work_on place >= 6) generators) in
-      check "needed" (!game.still_needed = max 0 (2 - repaired));
+      check "needed" (!game.still_needed = max 0 (3 - repaired));
       if !game.still_needed = 0 && not were_open then incr opened;
       if List.length !game.escaped > List.length before.escaped
       then (
@@ -780,7 +943,12 @@ let test_objectives () =
             | Daylight ->
               incr lit;
               check "light" is_lit
-            | Floor -> check "dark" (not is_lit)
+            | Shelf ->
+              check "standing" (List.mem q shelves && not (Hashtbl.mem fallen q))
+            | Barricade { planks } -> check "planks" (Hashtbl.find fallen q = planks)
+            | Floor ->
+              check "dark" (not is_lit);
+              check "broken" (Level.tile level q = Empty || Hashtbl.find fallen q = 0)
             | _ -> ());
           let distance (q : Level.pos) =
             Float.hypot (float (q.x - p.pos.x)) (float (q.y - p.pos.y))
@@ -860,81 +1028,131 @@ let test_objectives () =
   done;
   check
     (Printf.sprintf
-       "all was explored: %d %d %d %d %d %d"
+       "all was explored: %d %d %d %d %d %d %d %d %d"
        !opened
        !escaped
        !hints
        !beats
        !refused
-       !lit)
-    (List.for_all (fun count -> !count > 50) [ opened; escaped; refused ]
+       !lit
+       !drops
+       !climbed
+       !broken)
+    (List.for_all (fun count -> !count > 50) [ opened; escaped; refused; drops; climbed ]
+     && !broken > 5
      && List.for_all (fun count -> !count > 1000) [ hints; beats; lit ])
 ;;
 
 (* Random walks through the lifecycle, checked against what each state promises. *)
 let test_lifecycle () =
-  let won = ref 0
-  and abandoned = ref 0 in
-  for _ = 1 to 5000 do
-    let config = { (random_config ()) with max_player_count = 1 + int 4; time_limit = 20 } in
+  let abandoned = ref 0
+  and rounds = ref 0
+  and left_out = ref 0
+  and turns = ref 0 in
+  for _ = 1 to 3000 do
+    let config = { (random_config ()) with max_player_count = 2 + int 3; time_limit = 6 } in
     let seats = config.max_player_count in
-    let random_id () = int 6 in
-    let players (type state) (t : state Lifecycle.t) =
-      match t.phase with
-      | Lobby players -> players
-      | Running game -> List.map (fun (p : Game.player) -> p.id) game.players
-    in
+    let players = Lifecycle.players in
     let check_state (type state) (t : state Lifecycle.t) =
-      let count = List.length (players t) in
-      check "no duplicates" (List.length (List.sort_uniq compare (players t)) = count);
+      let here = players t in
+      let count = List.length here in
+      check "no duplicates" (List.length (List.sort_uniq compare here) = count);
+      check "seats" (count <= seats);
       match t.phase with
-      | Lobby _ -> check "lobbies have a free seat" (count < seats)
-      | Running _ -> check "running games have players" (count > 0 && count <= seats)
+      | Lobby { ready; resting; needed } ->
+        check "who is there" (List.sort compare here = List.sort compare (ready @ resting));
+        check "needed" (needed = if t.round = 0 then seats else 2);
+        check "waits for something" (resting <> [] || List.length ready < needed);
+        check "abandoned when empty" (count > 0 || t.round = 0);
+        check "full" (Lifecycle.is_full t = (count = seats));
+        check "can start" (Lifecycle.can_start t = (List.length ready >= needed))
+      | Running { game; here } ->
+        check "someone is there" (count > 0);
+        check
+          "who is inside is there"
+          (List.for_all (fun (p : Game.player) -> List.mem p.id here) game.players)
     in
-    let rec go : type state. state Lifecycle.t -> int -> unit =
-      fun t elapsed ->
+    (* [last] is who was the first zombie of the last game. *)
+    let rec go : type state. state Lifecycle.t -> last:int list -> int -> unit =
+      fun t ~last steps ->
       check_state t;
-      if elapsed <= 40
+      if steps > 0
       then (
-        let id = random_id () in
+        let id = int 6 in
         let continue : type state. state Lifecycle.next -> unit = function
-          | Stay t -> go t (elapsed + 1)
-          | Start t ->
-            check "started when full" (List.length (players t) = seats);
-            go t (elapsed + 1)
-          | End game ->
+          | Stay next ->
+            check "same round" (next.round = t.round);
+            go next ~last (steps - 1)
+          | Start ({ phase = Running { game; here }; _ } as next) ->
+            incr rounds;
+            check "next round" (next.round = t.round + 1);
+            check "starts" (List.length here >= 2 && List.length game.players = List.length here);
+            check "one zombie" (List.length game.first_zombies = 1);
+            check "another one" (game.first_zombies <> last);
+            (* Nobody gets a second turn before everyone had their first. *)
+            let first = List.hd game.first_zombies in
+            let waiting = List.filter (fun id -> not (List.mem id t.were_first)) here in
+            check "in turn" (waiting = [] || List.mem first waiting);
+            if waiting = [] then incr turns;
+            go next ~last:game.first_zombies (steps - 1)
+          | End (game, ({ phase = Lobby { ready; resting; _ }; _ } as next)) ->
             check "over, or everyone left" (Game.is_over game);
-            incr won
+            check "all rest" (ready = [] && resting <> []);
+            check "rounds go on" (next.round = t.round);
+            go next ~last (steps - 1)
           | Abandon -> incr abandoned
         in
-        match (int 6, t.phase) with
+        match (int 8, t.phase) with
         | (0 | 1), Lobby _ ->
           let next = Lifecycle.join ~rng t id in
           (match next with
-           | Stay t -> check "joined" (List.mem id (players t))
-           | Start t -> check "joined and started" (List.mem id (players t))
+           | Stay next ->
+             check "joined" (List.mem id (players next) || Lifecycle.is_full t)
+           | Start next ->
+             check "joined and started" (List.mem id (players next));
+             check "with everyone" (List.length (players next) = 1 + List.length (players t))
            | Abandon -> failwith "abandoned by joining");
           continue next
         | 2, _ ->
-          let next = Lifecycle.leave t id in
+          let next = Lifecycle.leave ~rng t id in
           (match next with
-           | Stay t -> check "left" (not (List.mem id (players t)))
-           | Start _ -> failwith "wrong result of leaving"
-           | End game -> check "someone had escaped" (game.players = [] && game.escaped <> [])
-           | Abandon -> ());
+           | Stay next -> check "left" (not (List.mem id (players next)))
+           | Start next -> check "left, and started" (not (List.mem id (players next)))
+           | End (_, next) -> check "left, and ended" (not (List.mem id (players next)))
+           | Abandon -> check "the last one" (players t = [ id ] || players t = []));
           continue next
-        | 3, Lobby players when int 20 = 0 ->
+        | 3, Lobby _ when int 20 = 0 ->
           let next = Lifecycle.expire t in
-          check "expires when empty" ((next = Abandon) = (players = []));
+          check "expires" ((next = Abandon) = (players t = [] || t.round > 0));
           continue next
-        | _, Lobby _ -> go t (elapsed + 1)
+        | 3, Lobby { ready; _ } when int 3 = 0 ->
+          let next = Lifecycle.start_without_resting ~rng t in
+          (match next with
+           | Start next ->
+             incr left_out;
+             check "only those" (List.sort compare (players next) = List.sort compare ready)
+           | Stay _ -> check "too few" (not (Lifecycle.can_start t))
+           | Abandon -> failwith "abandoned by starting");
+          continue next
+        | _, Lobby { ready; resting; _ } ->
+          let next = Lifecycle.play_again ~rng t id in
+          (match next with
+           | Stay { phase = Lobby lobby; _ } ->
+             let is_ready = List.mem id lobby.ready in
+             check "ready" (is_ready = (List.mem id ready || List.mem id resting))
+           | Start _ -> check "the last to be ready" (resting = [ id ])
+           | Abandon -> failwith "abandoned by playing");
+          continue next
         | _, Running _ ->
           let moves _ = Some (List.nth [ `Up; `Down; `Left; `Right ] (int 4)) in
-          continue (Lifecycle.tick t ~moves ~elapsed:(float elapsed)))
+          let elapsed = float (int 8) in
+          continue (Lifecycle.tick t ~moves ~drops:(fun _ -> int 2 = 0) ~elapsed))
     in
-    go (Lifecycle.create (rules config)) 0
+    go (Lifecycle.create (rules config)) ~last:[] 100
   done;
-  check "both ends were explored" (!won > 100 && !abandoned > 100)
+  check
+    (Printf.sprintf "explored: %d %d %d %d" !abandoned !rounds !left_out !turns)
+    (List.for_all (fun count -> !count > 100) [ abandoned; rounds; left_out; turns ])
 ;;
 
 let test_protocol () =
@@ -944,20 +1162,29 @@ let test_protocol () =
   let same phase event =
     check "decoded as encoded" (decode phase (encode event) = Ok event)
   in
+  let result =
+    { Game.fate = Escaped; escaped = 0; infected = 999; left_behind = 256; catches = 3 }
+  in
+  let standing =
+    { Standing.result; round = 2; points = 5; best = 700; here = 1000; ready = 999;
+      is_ready = true; starts_in = Some 0 }
+  in
   same Joining (Joined 7);
   same Joining (Rejected "Game not found!");
   same Joining (Rejected "");
   same Playing (Update view);
   List.iter
     (fun fate ->
-      same Playing (Game_over { fate; escaped = 0; infected = 999; left_behind = 256 }))
+      let result = { result with fate } in
+      same Playing (Game_over { standing with result });
+      same Playing (Game_over { standing with result; is_ready = false; starts_in = None }))
     [ Escaped; Infected; Left_behind; First_zombie ];
   let refused phase message = check message (Result.is_error (decode phase message)) in
   refused Joining (encode (Update view));
-  let result = { Game.fate = Escaped; escaped = 1; infected = 2; left_behind = 3 } in
-  let over = encode (Game_over result) in
+  let over = encode (Game_over standing) in
   refused Joining over;
   refused Playing (over ^ "\000");
+  refused Playing "GEx\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000";
   refused Playing (encode (Joined 7));
   refused Playing (encode (Rejected "no"));
   List.iter (refused Joining) [ ""; "J"; "Jx"; "?" ];
@@ -965,7 +1192,7 @@ let test_protocol () =
   List.iter
     (fun command ->
       check "command" (decode_command (encode_command command) = Some command))
-    [ Move `Up; Move `Down; Move `Left; Move `Right; Quit ];
+    [ Move `Up; Move `Down; Move `Left; Move `Right; Drop; Play_again; Quit ];
   List.iter (fun text -> check "not a command" (decode_command text = None)) [ ""; "x"; "uu" ];
   (* Random bytes never raise. *)
   for _ = 1 to 20_000 do
@@ -1014,8 +1241,18 @@ let test_scheduler () =
   check "room again" (tell (Report (0, ended 1)) = [] && create () = (Some 4, [ Tell (0, host 4) ]));
   check "unknown" (fst (ask (Join 1)) = Error No_such_game);
   check "known" (fst (ask (Join 3)) = Ok 1);
+  let listed game =
+    let #(lobbies, _, _) = Scheduler.handle !scheduler List_lobbies in
+    List.exists (fun (lobby : Game_t.lobby_info) -> lobby.game_id = game) lobbies
+  in
+  let waiting players = tell (Report (1, Game { game = 3; status = Waiting { players } })) in
+  check "listed" (listed 3);
+  check "full" (waiting 1 = [] && not (listed 3));
+  check "a free seat" (waiting 0 = [] && listed 3);
   check "started" (tell (Report (1, Game { game = 3; status = Started })) = []);
-  check "too late" (fst (ask (Join 3)) = Error Already_started);
+  check "too late" (fst (ask (Join 3)) = Error Already_started && not (listed 3));
+  check "between two games" (waiting 0 = [] && fst (ask (Join 3)) = Ok 1);
+  check "started again" (tell (Report (1, Game { game = 3; status = Started })) = []);
   (* One that can't keep up gets no more games until it can. *)
   check "ended" (tell (Report (0, ended 4)) = []);
   check "strained" (tell (Report (0, Health Strained)) = []);
@@ -1168,6 +1405,7 @@ let () =
   test_largest_view ();
   test_game ();
   test_escape ();
+  test_barricades ();
   test_daylight ();
   test_objectives ();
   test_symmetry ();

@@ -224,6 +224,7 @@ include (struct
     let info id game acc =
       match game.status with
       | Giving_up | Started -> acc
+      | Lobby { players } when players >= (Rules.config game.rules).max_player_count -> acc
       | Lobby { players } ->
         let config = Rules.config game.rules in
         { Game_t.game_id = id;

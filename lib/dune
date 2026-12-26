@@ -91,6 +91,7 @@
   scheduler
   session
   socket
+  standing
   view
   visibility
   worker)

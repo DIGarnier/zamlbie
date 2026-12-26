@@ -45,6 +45,8 @@ include (struct
     let* () = float "window probability" config.window_probability ~min:0. ~max:1. in
     Ok config
   ;;
+
+  let for_players (t : t) count = { t with max_player_count = Int.min count t.max_player_count }
 end :
 sig
   type t = private Game_t.config
@@ -52,6 +54,9 @@ sig
   (** The only way to get a [t]. Explains the first problem found, in words fit for
       the player. *)
   val validate : Game_t.config -> (t, string) result
+
+  (** The same, for a game that not everybody plays. *)
+  val for_players : t -> int -> t
 end)
 
 let[@zero_alloc] config (t : t) = (t :> Game_t.config)
@@ -67,10 +72,17 @@ let load t =
    see a zombie, between 4 and 6 in 10 escape, from 2 players to 20. *)
 
 (** How many generators must work for the exits to open. *)
-let generators_needed t = if (config t).max_player_count < 10 then 2 else 3
+let generators_needed t = if (config t).max_player_count < 8 then 2 else 3
 
 (** There are more, or else zombies would only have to guard the last ones. *)
 let generators t = generators_needed t + 2
+
+(** How many shelves there are on a floor. A human can make each of them fall once, for it
+    to be in the way of zombies until they have broken it. *)
+let shelves t =
+  let { Game_t.width; height; _ } = config t in
+  Int.max 1 (width * height / 60)
+;;
 
 (** Enough for zombies not to be able to guard them all. *)
 let exits = 4
@@ -89,3 +101,6 @@ let ticks t ~seconds =
 
 (** The work to repair a generator, in ticks for one human. *)
 let repair_work t = ticks t ~seconds:6.
+
+(** The work to break a barricade, in ticks for one zombie. *)
+let barricade_work t = ticks t ~seconds:3.

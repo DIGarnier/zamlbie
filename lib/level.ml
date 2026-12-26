@@ -7,6 +7,7 @@ type tile =
   | Stairs_up
   | Stairs_down
   | Generator  (** Humans repair them, from the cells next to them. *)
+  | Shelf  (** Anybody can walk past it, until a human makes it fall, see {!Game}. *)
   | Exit  (** Closed until enough generators work, see {!Game}. *)
   | Outside  (** Anywhere that is not on the map. *)
 
@@ -35,6 +36,7 @@ include (struct
     | Stairs_up -> '<'
     | Stairs_down -> '>'
     | Generator -> 'G'
+    | Shelf -> 'S'
     | Exit -> 'E'
     | Outside -> ' '
   ;;
@@ -46,6 +48,7 @@ include (struct
     | '<' -> Stairs_up
     | '>' -> Stairs_down
     | 'G' -> Generator
+    | 'S' -> Shelf
     | 'E' -> Exit
     | _ -> Outside
   ;;
@@ -74,7 +77,7 @@ include (struct
       && Bytes.get all (at { x; y; z }) = Char.chr far
       &&
       match of_char t.tiles.[at { x; y; z }] with
-      | Empty | Stairs_up | Stairs_down -> true
+      | Empty | Shelf | Stairs_up | Stairs_down -> true
       | Wall | Glass | Generator | Exit | Outside -> false
     in
     let rec spread places steps =
@@ -135,7 +138,7 @@ let tile t { x; y; z } = get t ~x ~y ~z
 
 (** Where anybody can go. *)
 let walkable = function
-  | Empty | Stairs_up | Stairs_down -> true
+  | Empty | Shelf | Stairs_up | Stairs_down -> true
   | Wall | Glass | Generator | Exit | Outside -> false
 ;;
 
@@ -159,7 +162,7 @@ let follow_stairs t pos =
   match tile t pos with
   | Stairs_up -> { pos with z = pos.z + 1 }
   | Stairs_down -> { pos with z = pos.z - 1 }
-  | Empty | Wall | Glass | Generator | Exit | Outside -> pos
+  | Empty | Shelf | Wall | Glass | Generator | Exit | Outside -> pos
 ;;
 
 (** A map without any wall or staircase. *)

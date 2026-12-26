@@ -8,7 +8,7 @@ open Eio.Std
 
 (** What the scheduler is told of a match, each time it changes. *)
 type status =
-  | Waiting of { players : int }
+  | Waiting of { players : int }  (** For others, or for the next game to start. *)
   | Started
   | Ended
 
@@ -16,12 +16,14 @@ include (struct
   module Seat = struct
     type screen =
       | View of View.t
-      | Game_over of Game.result
+      | Game_over of Standing.t
       | Aborted
 
     type t =
       { id : int;
+        mutable points : int;
         mutable move : Game.move or_null;
+        mutable drops : bool;
         (* With the position of the player, in a view of the game. *)
         screens : (screen * Level.pos or_null) Latest.t;
         mutable send_now : (View.Builder.t -> bool) or_null;
@@ -34,7 +36,9 @@ include (struct
 
     let create id =
       { id;
+        points = 0;
         move = Null;
+        drops = false;
         screens = Latest.create ();
         send_now = Null;
         last_seen_from = Null;
@@ -44,6 +48,13 @@ include (struct
 
     let id t = t.id
     let move t move = t.move <- This move
+    let drop_shelf t = t.drops <- true
+
+    (* Keys pressed while waiting don't count. *)
+    let forget_keys t =
+      t.move <- Null;
+      t.drops <- false
+    ;;
 
     let next_screen t =
       let screen, pos = Latest.await t.screens in
@@ -81,6 +92,12 @@ include (struct
         t.move <- Null;
         Some move
     ;;
+
+    let take_drop t =
+      let drops = t.drops in
+      t.drops <- false;
+      drops
+    ;;
   end
 
   type state =
@@ -95,22 +112,34 @@ include (struct
       seats : (int, Seat.t) Hashtbl.t;
       mutable state : state;
       mutable next_seat : int;
-      (* When the last player left the lobby. *)
-      mutable empty_since : Mtime.t;
+      (* When a lobby is given up on, or starts without those who are not ready, unless
+         something changes before. *)
+      mutable deadline : Mtime.t option;
+      mutable last_game : Game.t option;
       now : unit -> Mtime.t;
-      (* Resolved when it stops being a lobby, and when it ends. *)
-      left_lobby : unit Promise.t * unit Promise.u;
-      over : unit Promise.t * unit Promise.u
+      (* It started, stopped, or has another deadline. *)
+      changed : Eio.Condition.t
     }
 
   type refusal =
     | Already_started
+    | Full
     | Finished
 
   let refusal_to_string = function
     | Already_started -> "Game already started!"
+    | Full -> "Game is full!"
     | Finished -> "Game already finished!"
   ;;
+
+  let after time span = Option.value (Mtime.add_span time span) ~default:time
+
+  (* How long a lobby lasts that nobody is in, and players who don't start another game. *)
+  let empty_lobby_span = Mtime.Span.(1 * min)
+  let rest_span = Mtime.Span.(5 * min)
+
+  (* How long those who want to play again wait for the others. *)
+  let patience = Mtime.Span.(20 * s)
 
   let create ~clock ~canvas ~notify rules =
     let now () = Eio.Time.Mono.now clock in
@@ -121,26 +150,20 @@ include (struct
       seats = Hashtbl.create 8;
       state = State (Lifecycle.create rules);
       next_seat = 0;
-      empty_since = now ();
+      deadline = Some (after (now ()) empty_lobby_span);
+      last_game = None;
       now;
-      left_lobby = Promise.create ();
-      over = Promise.create ()
+      changed = Eio.Condition.create ()
     }
   ;;
 
-  let resolve (promise, resolver) =
-    if not (Promise.is_resolved promise) then Promise.resolve resolver ()
-  ;;
-
-  (* [last_screen] is for the player with this id. *)
-  let finish t last_screen =
+  let finish t =
     match t.state with
     | Over -> ()
     | State _ ->
       t.state <- Over;
-      Hashtbl.iter (fun id seat -> Seat.show seat (last_screen id)) t.seats;
-      resolve t.left_lobby;
-      resolve t.over;
+      Hashtbl.iter (fun _ seat -> Seat.show seat Aborted) t.seats;
+      Eio.Condition.broadcast t.changed;
       t.notify Ended
   ;;
 
@@ -161,32 +184,106 @@ include (struct
         (Game.to_watch game)
   ;;
 
-  let enter (type state) t (lifecycle : state Lifecycle.t) =
-    t.state <- State lifecycle;
-    match lifecycle.phase with
-    | Lobby players ->
-      if players = [] then t.empty_since <- t.now ();
-      t.notify (Waiting { players = List.length players })
-    | Running game -> show_game t game
+  let show_standings t (lobby : Lifecycle.lobby Lifecycle.t) game =
+    let (Lobby { ready; resting; _ }) = lobby.phase in
+    let points =
+      Hashtbl.fold (fun _ (seat : Seat.t) best -> Int.max best seat.points) t.seats 0
+    in
+    let starts_in =
+      match t.deadline with
+      | Some deadline when Lifecycle.can_start lobby ->
+        let left = Mtime.span deadline (t.now ()) in
+        Some (Float.to_int (Float.round (Mtime.Span.to_float_ns left /. 1e9)))
+      | Some _ | None -> None
+    in
+    let show id =
+      match Hashtbl.find t.seats id with
+      | exception Not_found -> ()
+      | seat ->
+        Seat.show
+          seat
+          (Game_over
+             { result = Game.result game id;
+               round = lobby.round;
+               points = seat.points;
+               best = points;
+               here = List.length ready + List.length resting;
+               ready = List.length ready;
+               is_ready = List.mem id ready;
+               starts_in
+             })
+    in
+    (* Those who came later have seen no game. *)
+    List.iter
+      (fun id -> if Game.has_played game id then show id)
+      (Lifecycle.players lobby)
+  ;;
+
+  let enter_lobby t (lobby : Lifecycle.lobby Lifecycle.t) =
+    let could_start =
+      match t.state with
+      | State ({ phase = Lobby _; _ } as before) -> Lifecycle.can_start before
+      | State { phase = Running _; _ } | Over -> false
+    in
+    t.state <- State lobby;
+    let players = Lifecycle.players lobby in
+    let from_now span = Some (after (t.now ()) span) in
+    if Lifecycle.can_start lobby
+    then (if not could_start then t.deadline <- from_now patience)
+    else if lobby.round > 0
+    then t.deadline <- from_now rest_span
+    else t.deadline <- (if players = [] then from_now empty_lobby_span else None);
+    Option.iter (show_standings t lobby) t.last_game;
+    Eio.Condition.broadcast t.changed;
+    t.notify (Waiting { players = List.length players })
+  ;;
+
+  let start t (running : Lifecycle.running Lifecycle.t) =
+    let (Running { game; here }) = running.phase in
+    t.state <- State running;
+    Hashtbl.iter
+      (fun id seat ->
+        Seat.forget_keys seat;
+        seat.last_seen_from <- Null;
+        if not (List.mem id here) then Seat.show seat Aborted)
+      t.seats;
+    show_game t game;
+    Eio.Condition.broadcast t.changed;
+    t.notify Started
+  ;;
+
+  let end_game t game lobby =
+    Hashtbl.iter
+      (fun id (seat : Seat.t) ->
+        seat.points <- seat.points + Game.points (Game.result game id))
+      t.seats;
+    t.last_game <- Some game;
+    enter_lobby t lobby
   ;;
 
   let apply (type state) t (next : state Lifecycle.next) =
     match next with
-    | Stay lifecycle -> enter t lifecycle
-    | Start lifecycle ->
-      (* Keys pressed while waiting don't count. *)
-      Hashtbl.iter (fun _ (seat : Seat.t) -> seat.move <- Null) t.seats;
-      enter t lifecycle;
-      resolve t.left_lobby;
-      t.notify Started
-    | End game -> finish t (fun id -> Seat.Game_over (Game.result game id))
-    | Abandon -> finish t (fun _ -> Aborted)
+    | Stay ({ phase = Lobby _; _ } as lobby) -> enter_lobby t lobby
+    | Stay ({ phase = Running { game; _ }; _ } as running) ->
+      t.state <- State running;
+      show_game t game
+    | Start running -> start t running
+    | End (game, lobby) -> end_game t game lobby
+    | Abandon -> finish t
   ;;
 
   let expire t =
     match t.state with
-    | State ({ phase = Lobby _; _ } as lobby) -> apply t (Lifecycle.expire lobby)
-    | State { phase = Running _; _ } | Over -> ()
+    | State ({ phase = Lobby _; round = 0; _ } as lobby) ->
+      apply t (Lifecycle.expire lobby)
+    | State _ | Over -> ()
+  ;;
+
+  let play_again t (seat : Seat.t) =
+    match t.state with
+    | State ({ phase = Lobby { resting; _ }; _ } as lobby) when List.mem seat.id resting ->
+      apply t (Lifecycle.play_again ~rng:t.rng lobby seat.id)
+    | State _ | Over -> ()
   ;;
 
   (* Ticks fall on whole multiples of this, common to all matches, so that a domain
@@ -201,32 +298,30 @@ include (struct
     else Mtime.of_uint64_ns (Int64.add time (Int64.sub grain past_grain))
   ;;
 
-  let after time span = Option.value (Mtime.add_span time span) ~default:time
-
   (* Nobody minds if a match that is over stays around for this long. *)
   let short_wait = Mtime.Span.(100 * ms)
-  let empty_lobby_span = Mtime.Span.(1 * min)
 
-  let sleep_until ~clock time ~unless =
+  (* Or until something changes. *)
+  let sleep_until ~clock t time =
     Fiber.first
       (fun () -> Eio.Time.Mono.sleep_until clock time)
-      (fun () -> Promise.await (fst unless))
+      (fun () -> Eio.Condition.await_no_mutex t.changed)
   ;;
 
   let rec wait_for_players ~clock t =
     match t.state with
-    | State { phase = Lobby players; _ } ->
-      let give_up_at = after t.empty_since empty_lobby_span
-      and now = t.now () in
-      let is_late = not (Mtime.is_later give_up_at ~than:now) in
-      if players = [] && is_late
-      then expire t
-      else (
-        sleep_until
-          ~clock
-          (if is_late then after now empty_lobby_span else give_up_at)
-          ~unless:t.left_lobby;
-        wait_for_players ~clock t)
+    | State ({ phase = Lobby _; _ } as lobby) ->
+      (match t.deadline with
+       | None -> Eio.Condition.await_no_mutex t.changed
+       | Some deadline when Mtime.is_later deadline ~than:(t.now ()) ->
+         sleep_until ~clock t deadline
+       | Some _ ->
+         apply
+           t
+           (if Lifecycle.can_start lobby
+            then Lifecycle.start_without_resting ~rng:t.rng lobby
+            else Lifecycle.expire lobby));
+      wait_for_players ~clock t
     | State { phase = Running _; _ } | Over -> ()
   ;;
 
@@ -238,7 +333,16 @@ include (struct
     let seconds_since time =
       Int64.to_float (Mtime.Span.to_uint64_ns (Mtime.span time (t.now ()))) /. 1e9
     in
-    let moves id = Option.bind (Hashtbl.find_opt t.seats id) Seat.take_move in
+    let ask default take id =
+      match Hashtbl.find t.seats id with
+      | seat -> take seat
+      | exception Not_found -> default
+    in
+    let round =
+      match t.state with
+      | State { round; _ } -> round
+      | Over -> 0
+    in
     let rec loop next_tick =
       (* The last tick comes early if the time is up before. *)
       let tick_at =
@@ -246,41 +350,55 @@ include (struct
       in
       (* Not looking out for the end is much cheaper, which matters at each tick. *)
       if Mtime.is_later tick_at ~than:(after (t.now ()) short_wait)
-      then sleep_until ~clock tick_at ~unless:t.over
+      then sleep_until ~clock t tick_at
       else Eio.Time.Mono.sleep_until clock tick_at;
       match t.state with
-      | State ({ phase = Running _; _ } as running) ->
+      | State ({ phase = Running _; round = now; _ } as running) when now = round ->
         on_tick ~late:(seconds_since tick_at);
-        apply t (Lifecycle.tick running ~moves ~elapsed:(seconds_since start));
+        apply
+          t
+          (Lifecycle.tick
+             running
+             ~moves:(ask None Seat.take_move)
+             ~drops:(ask false Seat.take_drop)
+             ~elapsed:(seconds_since start));
         (* After falling behind, don't catch up. A match that is always late must also
            sleep, or the others on its domain would never run. *)
         let next_tick = after next_tick period
         and now = t.now () in
         loop (if Mtime.is_earlier next_tick ~than:now then after now period else next_tick)
-      | State { phase = Lobby _; _ } | Over -> ()
+      | State _ | Over -> ()
     in
     loop (after start period)
   ;;
 
   let run ~clock ~on_tick t =
-    Fun.protect
-      ~finally:(fun () -> finish t (fun _ -> Aborted))
-      (fun () ->
+    let rec go () =
+      match t.state with
+      | Over -> ()
+      | State { phase = Lobby _; _ } ->
         wait_for_players ~clock t;
-        play ~clock ~on_tick t)
+        go ()
+      | State { phase = Running _; _ } ->
+        play ~clock ~on_tick t;
+        go ()
+    in
+    Fun.protect ~finally:(fun () -> finish t) go
   ;;
 
   let leave t (seat : Seat.t) =
     Hashtbl.remove t.seats seat.id;
     match t.state with
-    | State lifecycle -> apply t (Lifecycle.leave lifecycle seat.id)
-    | Over -> ()
+    | State lifecycle when List.mem seat.id (Lifecycle.players lifecycle) ->
+      apply t (Lifecycle.leave ~rng:t.rng lifecycle seat.id)
+    | State _ | Over -> ()
   ;;
 
   let with_seat t f =
     match t.state with
     | Over -> Error Finished
     | State { phase = Running _; _ } -> Error Already_started
+    | State ({ phase = Lobby _; _ } as lobby) when Lifecycle.is_full lobby -> Error Full
     | State ({ phase = Lobby _; _ } as lobby) ->
       let seat = Seat.create t.next_seat in
       t.next_seat <- t.next_seat + 1;
@@ -300,14 +418,17 @@ sig
     (** What the match shows a player. *)
     type screen =
       | View of View.t
-      | Game_over of Game.result  (** Final. *)
-      | Aborted  (** Final: the match ended before the game did. *)
+      | Game_over of Standing.t  (** Until the next game. *)
+      | Aborted  (** Final: the match ended, or the others play without them. *)
 
     (** Counts the players of a match. *)
     val id : t -> int
 
     (** Only the last move made during a tick counts. *)
     val move : t -> Game.move -> unit
+
+    (** At the next tick. *)
+    val drop_shelf : t -> unit
 
     (** Waits for something new to show. A player too slow to see every view
         misses the older ones, but never the final screen. *)
@@ -322,6 +443,7 @@ sig
 
   type refusal =
     | Already_started
+    | Full
     | Finished
 
   val refusal_to_string : refusal -> string
@@ -334,14 +456,19 @@ sig
     -> Rules.t
     -> t
 
-  (** Runs the match until it is over; a lobby that stays empty for a minute is
-      abandoned. Whatever happens, every player is then told. [on_tick] is told by how
-      many seconds each tick was late. *)
+  (** Runs one game after the other, until no player is left or they stay for 5 minutes
+      without playing; a lobby that stays empty for a minute is abandoned. Whatever
+      happens, every player is then told. [on_tick] is told by how many seconds each tick
+      was late. *)
   val run : clock:_ Eio.Time.Mono.t -> on_tick:(late:float -> unit) -> t -> unit
 
   (** Ends the match, if it is a lobby with nobody in it. Otherwise notifies of its status
       again. *)
   val expire : t -> unit
+
+  (** Someone whose game is over is ready for another one. It starts when everyone is, or 20
+      seconds after two are. *)
+  val play_again : t -> Seat.t -> unit
 
   (** [with_seat t f] joins the match and calls [f] with the seat obtained. The seat is
       given up when [f] returns, raises or is cancelled. *)

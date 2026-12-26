@@ -19,8 +19,8 @@ open struct
   let close_timeout = 5.
 
   (* Shows the match to the player and passes their commands on, until the match
-     is over, they leave, or their connection closes. *)
-  let play ~clock ~wsd ~frames ~fd seat =
+     ends for them, they leave, or their connection closes. *)
+  let play ~clock ~wsd ~frames ~fd game_match seat =
     let sent = ref 0
     and sending = ref false in
     let send event =
@@ -47,7 +47,9 @@ open struct
       | View view ->
         send (Update view);
         show_screens ()
-      | Game_over result -> send (Game_over result)
+      | Game_over standing ->
+        send (Game_over standing);
+        show_screens ()
       | Aborted -> ()
     in
     let rec handle_commands () =
@@ -57,6 +59,12 @@ open struct
         (match Protocol.decode_command text with
          | Some (Move move) ->
            Match.Seat.move seat move;
+           handle_commands ()
+         | Some Drop ->
+           Match.Seat.drop_shelf seat;
+           handle_commands ()
+         | Some Play_again ->
+           Match.play_again game_match seat;
            handle_commands ()
          | Some Quit -> ()
          | None ->
@@ -77,7 +85,7 @@ open struct
     let result =
       match game_match with
       | None -> Error Match.Finished
-      | Some game_match -> Match.with_seat game_match (play ~clock ~wsd ~frames ~fd)
+      | Some game_match -> Match.with_seat game_match (play ~clock ~wsd ~frames ~fd game_match)
     in
     (match result with
      | Ok () -> ()

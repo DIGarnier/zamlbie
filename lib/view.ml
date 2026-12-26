@@ -12,10 +12,17 @@ type tile =
   (** Its lamps are lit one by one as it is repaired. With all [View.lamps] it works. *)
   | Exit_closed
   | Exit_open
+  | Shelf  (** Standing: it can be walked past, and a human can make it fall. *)
+  | Barricade of { planks : int }
+  (** A shelf that fell, which only humans can climb. It has from 1 to [View.planks] left,
+      until zombies have broken it. *)
   | Daylight  (** The floor near an open exit, where humans are safe. *)
 
 (** How many lamps a generator has. *)
 let lamps = 6
+
+(** How many planks a barricade has at first. *)
+let planks = 3
 
 (** What the player is doing. *)
 type stage =
@@ -73,6 +80,7 @@ include (struct
   let header = 11
   let cell_size = 3
   let first_lamp = 10
+  let shelf = first_lamp + lamps + 1
 
   let[@zero_alloc] int_of_tile = function
     | Floor -> 0
@@ -86,6 +94,8 @@ include (struct
     | Exit_open -> 8
     | Daylight -> 9
     | Generator { lamps } -> first_lamp + lamps
+    | Shelf -> shelf
+    | Barricade { planks } -> shelf + planks
   ;;
 
   let tile_of_int = function
@@ -101,6 +111,8 @@ include (struct
     | 9 -> Some Daylight
     | i when i >= first_lamp && i <= first_lamp + lamps ->
       Some (Generator { lamps = i - first_lamp })
+    | i when i = shelf -> Some Shelf
+    | i when i > shelf && i <= shelf + planks -> Some (Barricade { planks = i - shelf })
     | _ -> None
   ;;
 
@@ -250,6 +262,11 @@ include (struct
 
     let[@zero_alloc] add t ~x ~y tile = add_byte t ~x ~y (int_of_tile tile)
 
+    let[@zero_alloc] add_barricade t ~x ~y ~planks:left =
+      if left < 1 || left > planks then invalid_arg "View.Builder.add_barricade";
+      add_byte t ~x ~y (shelf + left)
+    ;;
+
     let[@zero_alloc] add_generator t ~x ~y ~lamps:lit =
       if lit < 0 || lit > lamps then invalid_arg "View.Builder.add_generator";
       add_byte t ~x ~y (first_lamp + lit)
@@ -304,6 +321,9 @@ sig
 
     (** The same as adding a [Generator], without having to make one. *)
     val add_generator : t -> x:int -> y:int -> lamps:int -> unit [@@zero_alloc]
+
+    (** The same for a [Barricade]. *)
+    val add_barricade : t -> x:int -> y:int -> planks:int -> unit [@@zero_alloc]
 
     val finish : t -> view
 

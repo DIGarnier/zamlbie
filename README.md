@@ -75,7 +75,7 @@ separate from the code that does I/O:
 
 | Module | States |
 | ------ | ------ |
-| `Lifecycle` | a match: `Lobby`, then `Running`. A GADT, as are the transitions between the two: ticking a lobby, joining a running game or going back to the lobby don't compile |
+| `Lifecycle` | a match: `Lobby`, then `Running`, then a lobby again for the next game. A GADT, as are the transitions between the two: ticking a lobby or joining a running game don't compile |
 | `Match` | runs a `Lifecycle`: the only place where a match meets clocks and players |
 | `Scheduler` | a worker: `Stopped`, `Running`, `Stopping`. Its events are a GADT, so that each has an answer of its own type: a worker or a refusal for a player who joins, a list for the lobbies |
 | `Protocol` | a connection: `Joining`, then `Playing`. A GADT, so sending an update to someone who hasn't joined doesn't compile |
@@ -124,14 +124,15 @@ Every message is a byte telling what it is, followed by its content
 | `J` id | joined, with this player id (decimal) |
 | `R` text | rejected, with the reason: the game started or ended while the player was connecting. Those who come later get an HTTP error, 409 or 404, instead of a websocket |
 | `U` floor motion status cells | what the player sees: the floor, how far they went in x and y since their last update (two signed 16 bit numbers, both -32768 in the first update of a game), the status, then 3 bytes per visible cell, its x and y relative to the player (signed) and its tile (`lib/view.ml`) |
-| `G` fate counts | game over: what became of the player (`E`scaped, `I`nfected, `L`eft behind, or first `Z`ombie), then how many escaped, were infected and were left behind (16 bits each) |
+| `G` standing | game over: what became of the player (`E`scaped, `I`nfected, `L`eft behind, or first `Z`ombie), whether they are ready for the next game (`R` or `-`), then 10 numbers of 16 bits: how many escaped, were infected and were left behind, how many humans the player caught, the games played, their points, the most points anyone has, how many players are there, how many are ready, and in how many seconds the next game starts (65535 if it waits). Sent again when any of it changes. A `U` means that the next game has started |
 
 The status is what players know besides what they see, in 6 bytes: whether they wait, play or
 watch, the generators to repair, how close danger is, which way to go, and the seconds left
 (16 bits). As the client must never be told where things are, danger is only a number from 0
 to 3, and a way to go is one of 8 directions, sometimes by a staircase.
 
-The client sends `u`, `d`, `l` or `r` to move, and `q` to quit.
+The client sends `u`, `d`, `l` or `r` to move, `b` to drop a shelf, `p` to play again and `q`
+to quit.
 
 `test/test_fuzz.ml` checks that arbitrary bytes are either refused or are the only
 encoding of a valid message.
@@ -193,6 +194,8 @@ dune exec client -- test
 
 ### Game Controls
 - Use arrow keys to move your character
+- Press SPACE to drop the shelf next to you, behind you if you are clever
+- Press ENTER after a game to play again
 - Press ESC or Ctrl-C to exit the game at any time
 
 ### Game Customization
@@ -294,7 +297,7 @@ dune exec client -- join 123
 Everyone wins or loses for themselves: humans must get out, and the zombie that starts the
 game must not let them.
 
-1. Two **generators** must be repaired to open the exits, or three in games of 10 players or
+1. Two **generators** must be repaired to open the exits, or three in games of 8 players or
    more. There are always two more than that in the building
 2. A human **repairs** the generator they stand next to, in 6 seconds. Two or three together
    are faster. What was done is kept if they leave. Its lamps show how far it is
@@ -304,9 +307,12 @@ game must not let them.
 4. **Time runs against humans**: those who are still inside at the end have lost
 5. A human who ends up on the same cell as a zombie is **infected**, and becomes one. So is
    one who swaps places with a zombie: there is no slipping past
-6. Zombies **hear** repairs within 7 cells on their floor, and everywhere when a generator
+6. Humans can drop each **shelf** once, when they are on it or next to it. It blocks the way
+   for zombies, but not for humans, who climb over. A zombie next to it breaks it in 3
+   seconds, and several do it faster
+7. Zombies **hear** repairs within 7 cells on their floor, and everywhere when a generator
    starts to work. An arrow tells them which way
-7. Humans feel their **heart** beat when a zombie is near on their floor, even behind a wall:
+8. Humans feel their **heart** beat when a zombie is near on their floor, even behind a wall:
    the edges of the screen turn red. It doesn't tell where the zombie is
 
 The last line of the screen tells humans which way the next generator or exit is, and
@@ -317,6 +323,16 @@ arrow points to a staircase.
 How many generators there are and how long they take is in `Rules`. Simulated players chose
 the numbers, some with zombies that wait near the exits: when humans hesitate a quarter of
 the time they see a zombie, between 4 and 6 in 10 escape, from 2 players to 20.
+
+### Playing again
+
+After a game everyone stays together, and those who left can come back, or others, with the
+same `join` command. The next game starts when everyone has pressed ENTER, or 20 seconds
+after two players have. It is on a new map, and someone else is the first zombie: everyone
+gets their turn.
+
+Escaping is worth a point, and so is each human caught, for those who were infected too.
+Points add up from game to game.
 
 ### Maps
 
@@ -332,6 +348,7 @@ the time they see a zombie, between 4 and 6 in 10 escape, from 2 players to 20.
 5. Doors are opened again, so that zombies never have to go through the light of the exits.
 6. Windows are added, which let players see each other through walls that they must walk
    around.
+7. Shelves are put in doorways, one for 60 cells, where they block a way once dropped.
 
 `test/test_core.ml` checks all of this on thousands of random maps.
 

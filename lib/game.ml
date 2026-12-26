@@ -31,7 +31,8 @@ type result =
   { fate : fate;
     escaped : int;
     infected : int;
-    left_behind : int
+    left_behind : int;
+    catches : int  (** How many humans this player infected. *)
   }
 
 type generator =
@@ -39,6 +40,16 @@ type generator =
     work : int;  (** Done so far. It is repaired at [Rules.repair_work]. *)
     is_busy : bool;  (** Someone is repairing it. *)
     loud_for : int  (** The ticks during which it is still heard, after it was repaired. *)
+  }
+
+type shelf_state =
+  | Standing
+  | Fallen of { work : int }  (** What it still takes zombies to break it. *)
+  | Broken
+
+type shelf =
+  { shelf_place : Level.pos;
+    state : shelf_state
   }
 
 open struct
@@ -75,7 +86,7 @@ open struct
     a.z = b.z && abs (a.x - b.x) + abs (a.y - b.y) = 1
   ;;
 
-  (* More get in each other's way. *)
+  (* More get in each other's way, to repair as well as to break. *)
   let max_repairers = 3
 end
 
@@ -86,12 +97,15 @@ include (struct
       players : player list;
       first_zombies : int list;
       escaped : int list;
+      catchers : int list;
       generators : generator iarray;
+      shelves : shelf iarray;
       exits : Level.pos iarray;
       from_exits : Level.distances;
       stairs_up : Level.pos iarray;
       stairs_down : Level.pos iarray;
       repair_work : int;
+      barricade_work : int;
       still_needed : int;
       elapsed : float
     }
@@ -109,12 +123,18 @@ include (struct
       players;
       first_zombies = List.map (fun player -> player.id) (List.filter is_zombie players);
       escaped = [];
+      catchers = [];
       generators;
+      shelves =
+        Iarray.map
+          (fun shelf_place -> { shelf_place; state = Standing })
+          (Level.find_all level Shelf);
       exits;
       from_exits = Level.distances level (Iarray.to_list exits) ~up_to:Rules.daylight;
       stairs_up = Level.find_all level Stairs_up;
       stairs_down = Level.find_all level Stairs_down;
       repair_work = Rules.repair_work rules;
+      barricade_work = Rules.barricade_work rules;
       still_needed = Int.min (Rules.generators_needed rules) (Iarray.length generators);
       elapsed = 0.
     }
@@ -135,11 +155,18 @@ include (struct
       places
   ;;
 
-  let start ~rng rules ids =
+  let start ?(first_zombies = []) ~rng rules ids =
+    let rules = Rules.for_players rules (List.length ids) in
+    let candidates = List.filter (fun id -> List.mem id ids) first_zombies in
+    let candidates = if candidates = [] then ids else candidates in
     let level = Building.generate ~rng rules in
     let count = List.length ids in
     (* Someone who plays alone is there to practise. *)
-    let zombies = if count < 2 then [] else [ List.nth ids (Random.State.int rng count) ] in
+    let zombies =
+      if count < 2
+      then []
+      else [ List.nth candidates (Random.State.int rng (List.length candidates)) ]
+    in
     let humans = List.filter (fun id -> not (List.mem id zombies)) ids in
     (* The rules guarantee a spawn per player. The zombie gets a choice. *)
     let spawns = Level.spawns ~rng level (count + 8) in
@@ -158,6 +185,11 @@ include (struct
 
   let is_repaired t generator = generator.work >= t.repair_work
 
+  let workers t place role =
+    let is_there player = player.role = role && is_next_to player.pos place in
+    Int.min max_repairers (List.length (List.filter is_there t.players))
+  ;;
+
   let repair t generator =
     let quieter =
       { generator with is_busy = false; loud_for = Int.max 0 (generator.loud_for - 1) }
@@ -165,13 +197,50 @@ include (struct
     if is_repaired t generator
     then quieter
     else (
-      let repairs player = player.role = Human && is_next_to player.pos generator.place in
-      let repairers = List.length (List.filter repairs t.players) in
-      let work = generator.work + Int.min max_repairers repairers in
+      let repairers = workers t generator.place Human in
+      let work = generator.work + repairers in
       let generator = { quieter with work; is_busy = repairers > 0 } in
       if is_repaired t generator
       then { generator with is_busy = false; loud_for = Rules.ticks t.rules ~seconds:3. }
       else generator)
+  ;;
+
+  (* A shelf falls if a human on it or next to it wants it, unless a zombie is there. *)
+  let drop_shelves t ~drops =
+    let is_dropped shelf =
+      let place = shelf.shelf_place in
+      List.exists
+        (fun player ->
+          player.role = Human
+          && (player.pos = place || is_next_to player.pos place)
+          && drops player.id)
+        t.players
+      && not (List.exists (fun p -> p.role = Zombie && p.pos = place) t.players)
+    in
+    let drop shelf =
+      match shelf.state with
+      | Standing when is_dropped shelf ->
+        { shelf with state = Fallen { work = t.barricade_work } }
+      | Standing | Fallen _ | Broken -> shelf
+    in
+    { t with shelves = Iarray.map drop t.shelves }
+  ;;
+
+  let break t shelf =
+    match shelf.state with
+    | Standing | Broken -> shelf
+    | Fallen { work } ->
+      let work = work - workers t shelf.shelf_place Zombie in
+      { shelf with state = (if work > 0 then Fallen { work } else Broken) }
+  ;;
+
+  let is_blocked t pos =
+    Iarray.exists
+      (fun { shelf_place; state } ->
+        match state with
+        | Fallen _ -> shelf_place = pos
+        | Standing | Broken -> false)
+      t.shelves
   ;;
 
   (* How many steps into the dark it is, or [Level.far] if there is no light. *)
@@ -181,14 +250,16 @@ include (struct
 
   let[@zero_alloc] in_daylight t (pos @ local) = from_light t pos < Level.far
 
-  (* Zombies don't go into the light. Those who were there when it came can only leave. *)
+  (* Zombies don't climb, nor go into the light. Those who were there when it came can only
+     leave. *)
   let can_stand t player pos =
     player.role = Human
-    || (not (in_daylight t pos))
-    || from_light t pos > from_light t player.pos
+    || ((not (is_blocked t pos))
+        && ((not (in_daylight t pos)) || from_light t pos > from_light t player.pos))
   ;;
 
-  let step t ~moves ~elapsed =
+  let step ?(drops = fun _ -> false) t ~moves ~elapsed =
+    let t = drop_shelves t ~drops in
     let exits_are_open = t.still_needed = 0 in
     (* Where each player comes from, goes to, and is taken by the stairs. *)
     let steps =
@@ -222,15 +293,31 @@ include (struct
         { player with role = Zombie; pos }
       | Human | Zombie -> { player with pos }
     in
+    let moved = List.map finish steps in
+    let catchers =
+      List.map2
+        (fun ((before, target, pos) as step) after ->
+          let touches (zombie, zombie_target, zombie_pos) =
+            zombie.role = Zombie
+            && (zombie_pos = pos || (zombie_target = before.pos && zombie.pos = target))
+          in
+          if before.role = after.role
+          then []
+          else List.filter_map
+                 (fun ((zombie, _, _) as other) ->
+                   if other != step && touches other then Some zombie.id else None)
+                 steps)
+        steps
+        moved
+    in
     let escaped, players =
-      List.partition
-        (fun player -> Level.tile t.level player.pos = Exit)
-        (List.map finish steps)
+      List.partition (fun player -> Level.tile t.level player.pos = Exit) moved
     in
     let t =
       { t with
         players;
         escaped = List.map (fun player -> player.id) escaped @ t.escaped;
+        catchers = List.concat (t.catchers :: catchers);
         elapsed
       }
     in
@@ -239,7 +326,11 @@ include (struct
       Iarray.fold_left (fun n g -> if is_repaired t g then n + 1 else n) 0 generators
     in
     let repaired = count generators - count t.generators in
-    { t with generators; still_needed = Int.max 0 (t.still_needed - repaired) }
+    { t with
+      generators;
+      shelves = Iarray.map (break t) t.shelves;
+      still_needed = Int.max 0 (t.still_needed - repaired)
+    }
   ;;
 end :
 sig
@@ -250,19 +341,22 @@ sig
       players : player list;  (** Those who are inside. *)
       first_zombies : int list;
       escaped : int list;
+      catchers : int list;  (** Who infected someone, once for each time. *)
       generators : generator iarray;
+      shelves : shelf iarray;
       exits : Level.pos iarray;
       from_exits : Level.distances;  (** As far as the light of the day comes. *)
       stairs_up : Level.pos iarray;
       stairs_down : Level.pos iarray;
       repair_work : int;  (** What it takes to repair a generator. *)
+      barricade_work : int;  (** What it takes to break a shelf that fell. *)
       still_needed : int;  (** The generators to repair before the exits open. *)
       elapsed : float  (** Seconds since the start. *)
     }
 
-  (** Generates a level, puts the players on it and picks the first zombie among them. One
-      player alone is a human. *)
-  val start : rng:Random.State.t -> Rules.t -> int list -> t
+  (** Generates a level, puts the players on it and picks the first zombie, among
+      [first_zombies] if any of them plays. One player alone is a human. *)
+  val start : ?first_zombies:int list -> rng:Random.State.t -> Rules.t -> int list -> t
 
   val remove_player : t -> int -> t
 
@@ -270,8 +364,16 @@ sig
       have one, then takes the staircase they stand on. The zombies infect the humans they
       share a cell with, or have just swapped cells with. The other humans get out if they
       are on an exit, or repair the generators next to them. Once the exits are open, there
-      is daylight near them: humans in it are safe, and zombies can't go there. *)
-  val step : t -> moves:(int -> move option) -> elapsed:float -> t
+      is daylight near them: humans in it are safe, and zombies can't go there.
+
+      Before all that, the shelves fall that humans next to them want to [drop]. In the end,
+      zombies weaken the barricades next to them. *)
+  val step
+    :  ?drops:(int -> bool)
+    -> t
+    -> moves:(int -> move option)
+    -> elapsed:float
+    -> t
 
   val in_daylight : t -> Level.pos @ local -> bool
   [@@zero_alloc]
@@ -311,8 +413,23 @@ let result t id =
        else Infected);
     escaped = (List.length t.escaped + if free then List.length humans else 0);
     infected = List.length infected;
-    left_behind = (if free then 0 else List.length humans)
+    left_behind = (if free then 0 else List.length humans);
+    catches = List.length (List.filter (( = ) id) t.catchers)
   }
+;;
+
+(** Whether they were in this game when it ended. *)
+let has_played t id =
+  List.mem id t.escaped || List.exists (fun player -> player.id = id) t.players
+;;
+
+(** A point to escape, and one for each human caught. *)
+let points { fate; catches; _ } =
+  catches
+  +
+  match fate with
+  | Escaped -> 1
+  | Infected | Left_behind | First_zombie -> 0
 ;;
 
 (** Through whose eyes those who escaped see the rest of the game. There is someone until
@@ -338,7 +455,7 @@ open struct
   ;;
 
   let[@zero_alloc] tile_of_cell : Level.tile -> View.tile = function
-    | Empty -> Floor
+    | Empty | Shelf -> Floor
     | Wall | Outside -> Wall
     | Glass -> Glass
     | Stairs_up -> Stairs_up
@@ -374,6 +491,22 @@ open struct
       else lamps generators ~work ~x ~y ~z (i + 1))
   ;;
 
+  (* What is left of the shelf there. *)
+  let[@zero_alloc] rec draw_shelf t builder ~dx ~dy ~x ~y ~z i =
+    if i < Iarray.length t.shelves
+    then (
+      let shelf = Iarray.get t.shelves i in
+      if is_at shelf.shelf_place ~x ~y ~z
+      then (
+        match shelf.state with
+        | Standing -> View.Builder.add builder ~x:dx ~y:dy Shelf
+        | Broken -> View.Builder.add builder ~x:dx ~y:dy Floor
+        | Fallen { work } ->
+          let planks = ((work * View.planks) + t.barricade_work - 1) / t.barricade_work in
+          View.Builder.add_barricade builder ~x:dx ~y:dy ~planks)
+      else draw_shelf t builder ~dx ~dy ~x ~y ~z (i + 1))
+  ;;
+
   let[@zero_alloc] rec draw_cells ({ visibility; builder } as canvas) t ~from i =
     let i = Visibility.next_unclaimed visibility i in
     if i >= 0
@@ -387,6 +520,7 @@ open struct
        | Generator ->
          let lamps = lamps t.generators ~work:t.repair_work ~x ~y ~z 0 in
          View.Builder.add_generator builder ~x:dx ~y:dy ~lamps
+       | Shelf -> draw_shelf t builder ~dx ~dy ~x ~y ~z 0
        | Exit ->
          let is_open = t.still_needed = 0 in
          View.Builder.add builder ~x:dx ~y:dy (if is_open then Exit_open else Exit_closed)

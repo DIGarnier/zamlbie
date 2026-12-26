@@ -68,7 +68,7 @@ let rec play conn ~moves_left =
   | Update _ ->
     if moves_left > 0 then Ws_conn.send conn (Move `Up);
     play conn ~moves_left:(moves_left - 1)
-  | Game_over result -> result
+  | Game_over standing -> standing.result
 ;;
 
 let check_playing_alone env server_url =
@@ -273,7 +273,7 @@ let run_test env =
       let result1, result2 =
         Eio.Fiber.pair (fun () -> play p1 ~moves_left:5) (fun () -> play p2 ~moves_left:5)
       in
-      check "the same counts for both" ({ result1 with fate = result2.fate } = result2);
+      check "the same counts for both" ({ result1 with fate = result2.fate; catches = result2.catches } = result2);
       check "one of each" ((result1.fate = First_zombie) <> (result2.fate = First_zombie));
       Ws.Client.close p1;
       Ws.Client.close p2;

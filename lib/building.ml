@@ -8,7 +8,8 @@
       they are in the way;
     + {e shorten_ways} opens more doors, so that there is another way out of most places;
     + {e connect_without_light} does for zombies, who can't go near open exits;
-    + windows let players see each other through walls that they must walk around. *)
+    + windows let players see each other through walls that they must walk around;
+    + shelves go in doorways, for humans to block them. *)
 
 open struct
   (* A floor being made. *)
@@ -397,9 +398,8 @@ open struct
     add_object rng on places Exit
   ;;
 
-  (* Zombies can't go through the light by the open exits. Opens doors for them to have
-     another way, or else those behind it could be locked in. *)
-  let connect_without_light rng floor =
+  (* The cells that daylight reaches when the exits are open. *)
+  let lit_cells floor =
     let level =
       Level.init ~width:floor.width ~height:floor.height ~floors:1 (fun { x; y; _ } ->
         floor.tiles.((y * floor.width) + x))
@@ -411,7 +411,13 @@ open struct
       and y = i / floor.width in
       floor.tiles.(i) = Empty && Level.distance level from_exits ~x ~y ~z:0 < Level.far
     in
-    let lit = List.filter is_lit (List.init (area floor) Fun.id) in
+    List.filter is_lit (List.init (area floor) Fun.id)
+  ;;
+
+  (* Zombies can't go through the light by the open exits. Opens doors for them to have
+     another way, or else those behind it could be locked in. *)
+  let connect_without_light rng floor =
+    let lit = lit_cells floor in
     List.iter (fun i -> floor.tiles.(i) <- Level.Outside) lit;
     if Array.mem Level.Empty floor.tiles then connect rng floor;
     List.iter (fun i -> floor.tiles.(i) <- Level.Empty) lit
@@ -421,13 +427,49 @@ open struct
     let places = Array.init (area floor) (fun i -> (i mod floor.width, i / floor.width)) in
     add_object rng on places Generator
   ;;
+  (* Shelves go where they are the most useful: between two walls, or else anywhere. They
+     don't take the last places that players can start from, and are of no use in the light,
+     where zombies don't go. *)
+  let add_shelves rng (floor, taken) ~count ~leaving =
+    let is_free (x, y) = is_empty floor ~x ~y in
+    let is_doorway (x, y) =
+      let is_open dx dy = is_free (x + dx, y + dy) in
+      match (is_open (-1) 0, is_open 1 0, is_open 0 (-1), is_open 0 1) with
+      | true, true, false, false | false, false, true, true -> true
+      | _ -> false
+    in
+    let lit = lit_cells floor in
+    let places =
+      Seq.init (area floor) Fun.id
+      |> Seq.filter (fun i -> not (List.mem i lit))
+      |> Seq.map (fun i -> (i mod floor.width, i / floor.width))
+      |> Seq.filter is_free
+      |> Array.of_seq
+    in
+    let count = Int.min count (Array.length places + List.length lit - leaving) in
+    let doorways = Array.of_seq (Seq.filter is_doorway (Array.to_seq places)) in
+    let score place = if fits !taken place then Some (score floor !taken place) else None in
+    for _ = 1 to count do
+      let place =
+        match find_place rng doorways ~score with
+        | Some place -> Some place
+        | None -> find_place rng places ~score
+      in
+      Option.iter
+        (fun place ->
+          set floor place Shelf;
+          taken := place :: !taken)
+        place
+    done
+  ;;
 end
 
-(** Always terminates. All the empty cells of a floor are connected, without taking any
-    staircase. Staircases, generators and exits are all next to one, and staircases lead to
-    one. The ground floor has at least [max_player_count] of them, all the exits, and there
-    is at least one generator, on a floor that can be reached. If there is no room for all
-    the staircases and generators asked for, there are fewer. *)
+(** Always terminates. All the cells of a floor that are empty or have a shelf are
+    connected, without taking any staircase. Staircases, generators and exits are all next to
+    an empty cell, and staircases lead to one. The ground floor has at least
+    [max_player_count] of them, all the exits, and there is at least one generator, on a
+    floor that can be reached. If there is no room for all the staircases, generators and
+    shelves asked for, there are fewer. *)
 let generate ~rng rules =
   let far = 14 in
   let config = Rules.config rules in
@@ -470,7 +512,7 @@ let generate ~rng rules =
   done;
   add_staircases (staircases_per_floor - 1);
   Array.iteri
-    (fun z (floor, _) ->
+    (fun z (floor, taken) ->
       connect rng floor;
       shorten_ways rng ~far floor;
       if z = 0
@@ -481,10 +523,12 @@ let generate ~rng rules =
           connect_without_light rng floor;
           shorten_ways rng ~far floor
         done);
-      match style z with
-      | `Cave -> ()
-      | `Rooms | `Maze | `Warehouse | `Open ->
-        add_windows rng ~probability:config.window_probability floor)
+      (match style z with
+       | `Cave -> ()
+       | `Rooms | `Maze | `Warehouse | `Open ->
+         add_windows rng ~probability:config.window_probability floor);
+      let leaving = if z = 0 then config.max_player_count else 0 in
+      add_shelves rng (floor, taken) ~count:(Rules.shelves rules) ~leaving)
     floors;
   Level.init ~width ~height ~floors:number_of_floor (fun { x; y; z } ->
     let floor, _ = floors.(z) in

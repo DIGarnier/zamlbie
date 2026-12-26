@@ -83,7 +83,7 @@ include (struct
            | Wall -> energy := -1
            | Glass -> energy := if !energy > 1 then !energy - 2 else -1
            (* A ray can run along the edge of the map. *)
-           | Empty | Stairs_up | Stairs_down | Generator | Exit | Outside ->
+           | Empty | Shelf | Stairs_up | Stairs_down | Generator | Exit | Outside ->
              energy := !energy - 1);
           incr i)
       done

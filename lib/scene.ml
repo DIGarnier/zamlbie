@@ -12,6 +12,8 @@ type ground =
   | Exit_closed
   | Exit_open
   | Daylight
+  | Shelf
+  | Barricade of { planks : int }
 
 (** Positions are relative to the player, where they are now. *)
 type character =
@@ -133,6 +135,8 @@ include (struct
     | Some Exit_closed -> Some Exit_closed
     | Some Exit_open -> Some Exit_open
     | Some Daylight -> Some Daylight
+    | Some Shelf -> Some Shelf
+    | Some (Barricade { planks }) -> Some (Barricade { planks })
   ;;
 
   let characters t = t.characters

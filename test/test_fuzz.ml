@@ -25,7 +25,7 @@ let decode phase message =
 let is_update message =
   let length = String.length message in
   let rec tiles_are_known at =
-    at >= length || (Char.code message.[at] <= 16 && tiles_are_known (at + 3))
+    at >= length || (Char.code message.[at] <= 20 && tiles_are_known (at + 3))
   in
   length >= 12
   && message.[0] = 'U'
@@ -90,11 +90,11 @@ let random_view () =
   let builder = View.Builder.create ~max_cells:count in
   let tiles =
     [| View.Floor; Wall; Glass; Stairs_up; Stairs_down; Human; Zombie; Exit_closed; Exit_open;
-       Daylight;       Generator { lamps = int 7 }
+       Daylight; Generator { lamps = int 7 }; Shelf; Barricade { planks = 1 + int 3 }
     |]
   in
   let cells =
-    List.init count (fun _ -> (int 21 - 10, int 21 - 10, tiles.(int 11)))
+    List.init count (fun _ -> (int 21 - 10, int 21 - 10, tiles.(int 13)))
   in
   let floor = int 50 in
   View.Builder.start builder ~floor;
@@ -139,7 +139,21 @@ let random_message () =
     let count () = int 65_536 in
     Protocol.encode
       (Game_over
-         { fate; escaped = count (); infected = count (); left_behind = count () })
+         { result =
+             { fate;
+               escaped = count ();
+               infected = count ();
+               left_behind = count ();
+               catches = count ()
+             };
+           round = count ();
+           points = count ();
+           best = count ();
+           here = count ();
+           ready = count ();
+           is_ready = int 2 = 0;
+           starts_in = (if int 2 = 0 then None else Some (int 65_535))
+         })
   | _ -> Protocol.encode (Update (random_view ()))
 ;;
 
