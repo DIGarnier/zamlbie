@@ -11,7 +11,7 @@ Zamlbie is a networked multiplayer TUI (Text-based User Interface) zombie infect
 - **Multi-level Environment**: Navigate through multiple floors with various obstacles and strategies
 - **Customizable Settings**: Configure game parameters like map size, view distances, and time limits
 - **Scalable Architecture**: Designed to host hundreds of players simultaneously
-- **2.5D in the terminal**: Lit rooms, brick walls and see-through windows, drawn with half blocks. Needs a terminal with 24-bit colours; 80×24 shows everything with the default settings
+- **2.5D in the terminal**: An underground lab, spotless at first, that falls apart as time runs out, drawn with half blocks. Needs a terminal with 24-bit colours; 80×24 shows everything with the default settings
 
 ## Technical Stack
 - **Language**: [OxCaml](https://oxcaml.org) 5.4 (Jane Street's OCaml branch; multicore, effects-based concurrency)
@@ -128,7 +128,7 @@ Every message is a byte telling what it is, followed by its content
 |---|---|
 | `J` id | joined, with this player id (decimal) |
 | `R` text | rejected, with the reason: the game started or ended while the player was connecting. Those who come later get an HTTP error, 409 or 404, instead of a websocket |
-| `U` floor motion status cells | what the player sees: the floor, how far they went in x and y since their last update (two signed 16 bit numbers, both -32768 in the first update of a game), the status, then 3 bytes per visible cell, its x and y relative to the player (signed) and its tile, then the same for each visible player, who hides nothing (`lib/view.ml`) |
+| `U` floor motion status cells | what the player sees: the floor, how far they went in x and y since their last update (two signed 16 bit numbers; in the first update of a game, -32768 then the seed of the game), the status, then 3 bytes per visible cell, its x and y relative to the player (signed) and its tile, then the same for each visible player, who hides nothing (`lib/view.ml`) |
 | `G` standing | game over: what became of the player (`E`scaped, `I`nfected, `L`eft behind, or first `Z`ombie), whether they are ready for the next game (`R` or `-`), then 10 numbers of 16 bits: how many escaped, were infected and were left behind, how many humans the player caught, the games played, their points, the most points anyone has, how many players are there, how many are ready, and in how many seconds the next game starts (65535 if it waits). Sent again when any of it changes. A `U` means that the next game has started |
 
 The status is what players know besides what they see, in 10 bytes: whether they wait, play or
@@ -300,7 +300,7 @@ dune exec client -- join 123
 ```
 
 ## Game Rules
-![The same room with its exits closed, then open: generator, shelves, stairs, a zombie coming](img/objectives.png)
+![The same room at the start, later on, and once the exits are open: generator, shelves, stairs, a zombie coming](img/objectives.png)
 
 Everyone wins or loses for themselves: humans must get out, and the zombie that starts the
 game must not let them.
@@ -346,6 +346,12 @@ who arrives and goes on in the same direction stays there.
 Places that were seen stay on the screen, in the dark. What is there may have changed.
 
 ![A human among the places they remember, and a zombie among the tracks of humans](img/memory.png)
+
+The lab is clean and lit at the start. As time runs out its neon tubes flicker and die, and
+blood and dirt spread. More tubes flicker when a zombie is near, and red alarm lights turn once
+the exits are open. The server only sends what each cell is: clients decorate them, always the
+same way for a given place. The seed of the game, which it sends once, makes each game differ.
+Clients only know places from where they started, so that players don't see the same stains.
 
 What happens is announced at the top: who you are, that a generator works, that you caught
 someone.

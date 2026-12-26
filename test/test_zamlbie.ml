@@ -156,7 +156,7 @@ let check_motions env =
       let ((x, y) as pos) = position view in
       (match (View.motion view, !last) with
        (* The waiting view, and the first of the game. *)
-       | Elsewhere, _ ->
+       | Elsewhere _, _ ->
          incr firsts;
          check "the game goes on" (!firsts <= 2)
        | Moved _, None -> failwith "moved from nowhere"

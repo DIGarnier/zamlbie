@@ -21,6 +21,13 @@ include (struct
     Eio.Condition.broadcast t.filled
   ;;
 
+  let rec wait t =
+    if is_empty t
+    then (
+      Eio.Condition.await_no_mutex t.filled;
+      wait t)
+  ;;
+
   let rec await t =
     match t.slot with
     | This value ->
@@ -37,6 +44,9 @@ sig
   val create : unit -> 'a t
   val is_empty : 'a t -> bool [@@zero_alloc]
   val put : 'a t -> 'a -> unit
+
+  (** Until there is a value, and leaves it there. *)
+  val wait : 'a t -> unit
 
   (** Waits for a value. For one reader at a time. *)
   val await : 'a t -> 'a

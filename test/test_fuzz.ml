@@ -20,7 +20,7 @@ let decode phase message =
   | exception exn -> fail ("decoding raised " ^ Printexc.to_string exn) message
 ;;
 
-(* The format of updates, written a second time on purpose: 'U', the floor, the motion, the
+(* The format of updates, written a second time on purpose: 'U', the floor, the motion or the seed, the
    stage, what is needed, the danger, the hint, the time, what is under the player, their
    catches and when they will be out, then the cells. *)
 let is_update message =
@@ -38,7 +38,7 @@ let is_update message =
   && message.[8] <= '\003'
   && Char.code message.[9] <= 27
   && not (List.mem (Char.code message.[9]) [ 5; 14; 23 ])
-  && String.sub message 2 2 = "\x80\x00" = (String.sub message 4 2 = "\x80\x00")
+  && (String.sub message 2 2 = "\x80\x00" || String.sub message 4 2 <> "\x80\x00")
 ;;
 
 let attack (type p) (phase : p Protocol.phase) message =
@@ -104,7 +104,10 @@ let random_view () =
   View.Builder.start builder ~floor;
   let motion =
     if int 4 = 0
-    then View.Elsewhere
+    then (
+      let seed = int 65_536 in
+      View.Builder.set_elsewhere builder ~seed;
+      View.Elsewhere { seed })
     else (
       let dx = int 65_535 - 32_767
       and dy = int 7 - 3 in

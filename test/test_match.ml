@@ -3,6 +3,12 @@
 
 open Zamlbie
 
+let is_first view =
+  match View.motion view with
+  | Elsewhere _ -> true
+  | Moved _ -> false
+;;
+
 let check what ok = if not ok then failwith ("check failed: " ^ what)
 
 let config : Game_t.config =
@@ -103,7 +109,7 @@ let take_part ~stays ~rest game_match seat =
        | None, (Waiting | Playing) | Some Waiting, Waiting | Some Playing, Playing -> ()
        | Some Watching, Watching -> ()
        | Some Waiting, Playing | Some Playing, Watching ->
-         check "it starts anew" (View.motion view = Elsewhere)
+         check "it starts anew" (is_first view)
        | _ -> failwith "stages out of order");
       if stage view = Playing && role view = Human && not stays
       then (
@@ -113,7 +119,7 @@ let take_part ~stays ~rest game_match seat =
       then (
         let is_still =
           match View.motion view with
-          | Elsewhere | Moved { dx = 0; dy = 0 } -> true
+          | Elsewhere _ | Moved { dx = 0; dy = 0 } -> true
           | Moved _ -> false
         in
         check "nobody moves them" is_still)
@@ -136,7 +142,7 @@ let take_part ~stays ~rest game_match seat =
       Match.Seat.move seat `Up;
       wait reports ~is_ready
     | View view ->
-      check "a new game" (is_ready && View.motion view = Elsewhere);
+      check "a new game" (is_ready && is_first view);
       was_lit := false;
       check "from the start" ((View.status view).stage = Playing);
       watch reports (Some view) ~watched:0

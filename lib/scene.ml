@@ -57,7 +57,8 @@ end
 
 include (struct
   type t =
-    { floor : int;
+    { seed : int;
+      floor : int;
       (* Where the player is, from where they were first seen. *)
       at_x : int;
       at_y : int;
@@ -70,6 +71,8 @@ include (struct
       characters : character list;
       scent_before : View.arc option;
       danger_before : int;
+      (* The most seconds that were left since the game started. *)
+      longest : int;
       before : before option
     }
 
@@ -211,17 +214,28 @@ include (struct
         let player, others = List.partition is_player characters in
         List.map (fun player -> { player with from_x = -dx; from_y = -dy }) player
         @ trace ~old others
-      | (Some _ | None), (Moved _ | Elsewhere) -> characters
+      | (Some _ | None), (Moved _ | Elsewhere _) -> characters
     in
     let status = View.status view in
     let #(at_x, at_y, memory) =
       match (before, View.motion view) with
       | Some before, Moved { dx; dy } ->
         #(before.at_x + dx, before.at_y + dy, before.memory)
-      | (Some _ | None), (Moved _ | Elsewhere) -> #(0, 0, Memory.empty)
+      | (Some _ | None), (Moved _ | Elsewhere _) -> #(0, 0, Memory.empty)
+    in
+    let longest =
+      match before with
+      (* Time only goes back when another game starts. *)
+      | Some before when before.status.seconds_left >= status.seconds_left -> before.longest
+      | Some _ | None -> status.seconds_left
     in
     let memory = remember memory ~floor ~at_x ~at_y grounds in
-    let is_moved = View.motion view <> Elsewhere in
+    let #(is_moved, seed) =
+      match (View.motion view, before) with
+      | Elsewhere { seed }, _ -> #(false, seed)
+      | Moved _, Some { seed; _ } -> #(true, seed)
+      | Moved _, None -> #(true, 0)
+    in
     let #(scent_before, danger_before) =
       match before with
       | Some before when is_moved -> #(scent before, before.status.danger)
@@ -231,15 +245,24 @@ include (struct
       match (before, View.motion view) with
       | Some before, Moved { dx; dy } when before.floor = floor && is_short ~dx ~dy ->
         Some { old_grounds = before.grounds; old_memory = before.memory; dx; dy }
-      | (Some _ | None), (Moved _ | Elsewhere) -> None
+      | (Some _ | None), (Moved _ | Elsewhere _) -> None
     in
-    { floor; at_x; at_y; is_moved; memory; status; grounds; characters; scent_before; danger_before; before }
+    { seed; floor; at_x; at_y; is_moved;
+      memory; status; grounds; characters; scent_before; danger_before; longest; before }
   ;;
 
   let is_next ~before t = t.is_moved && before.status.stage = t.status.stage
   ;;
 
+  let seed t = t.seed
   let floor t = t.floor
+  let place t ~x ~y = #(t.at_x + x, t.at_y + y)
+
+  let time_gone t =
+    if t.longest = 0 then 0. else 1. -. (float t.status.seconds_left /. float t.longest)
+  ;;
+
+  let is_alarm_on t = t.status.stage <> Waiting && t.status.needed = 0
   let status t = t.status
 
   let ground t ~x ~y =
@@ -297,10 +320,23 @@ sig
       of what someone else sees. *)
   val is_next : before:t -> t -> bool
 
+  (** To decorate the place, always the same way during a game. *)
+  val seed : t -> int
+
   (** The floor the player is on. *)
   val floor : t -> int
 
   val status : t -> View.status
+
+  (** Where something is from where the player was first seen: it stays the same while they
+      move. *)
+  val place : t -> x:int -> y:int -> #(int * int)
+
+  (** How much of the time of the game is over, from 0 to 1. *)
+  val time_gone : t -> float
+
+  (** The exits are open. *)
+  val is_alarm_on : t -> bool
 
   (** Positions are relative to the player. [None] where the player sees nothing. It is also
       what is under the characters. *)

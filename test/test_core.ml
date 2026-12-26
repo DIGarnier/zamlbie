@@ -1222,6 +1222,32 @@ let test_scent () =
   check "lost again" (scent !game 1 = Some (Straight, Right))
 ;;
 
+(* Everyone gets the seed of the game, in their first view. *)
+let test_seed () =
+  let canvas = Game.canvas () in
+  let games = List.init 20 (fun _ -> Game.start ~rng (rules default) [ 1; 2 ]) in
+  let motion ?last_seen_from game id =
+    View.motion (Option.get (Game.view ?last_seen_from game canvas id))
+  in
+  List.iter
+    (fun (game : Game.t) ->
+      let after = step game [ (1, `Up); (2, `Left) ] in
+      List.iter
+        (fun id ->
+          check "the seed" (motion game id = Elsewhere { seed = game.seed });
+          check "the same later" (motion after id = Elsewhere { seed = game.seed });
+          let last_seen_from = (Option.get (find game id)).pos in
+          check
+            "only at first"
+            (match motion ~last_seen_from after id with
+             | Moved _ -> true
+             | Elsewhere _ -> false))
+        [ 1; 2 ])
+    games;
+  let seeds = List.sort_uniq compare (List.map (fun (game : Game.t) -> game.seed) games) in
+  check "games differ" (List.length seeds > 15)
+;;
+
 let test_ties () =
   let canvas = Game.canvas () in
   let ties = ref 0 in
@@ -2040,6 +2066,7 @@ let () =
   test_objectives ();
   test_arrows ();
   test_ties ();
+  test_seed ();
   test_scent ();
   test_symmetry ();
   test_steps ();

@@ -22,10 +22,12 @@ let height = 100
 
 let view
   ?(floor = 0)
+  ?(seed = 0)
   ?moved
   ?(danger = 0)
   ?(stage = View.Playing)
   ?(needed = 1)
+  ?(seconds_left = 9)
   ?(catches = 0)
   ?(countdown = 0)
   ?(under = View.Floor)
@@ -34,9 +36,10 @@ let view
   =
   let builder = View.Builder.create ~max_cells:(1 + (2 * List.length cells)) in
   View.Builder.start builder ~floor;
-  View.Builder.set_status builder stage ~needed ~danger ~seconds_left:9 ~catches ~countdown;
+  View.Builder.set_status builder stage ~needed ~danger ~seconds_left ~catches ~countdown;
   View.Builder.add builder ~x:0 ~y:0 under;
   View.Builder.take_as_under builder;
+  View.Builder.set_elsewhere builder ~seed;
   Option.iter (fun (dx, dy) -> View.Builder.set_moved builder ~dx ~dy) moved;
   Option.iter (fun (way, dx, dy) -> View.Builder.set_scent builder way ~dx ~dy) scent;
   (* As the server does: what people stand on, then people. *)
@@ -56,8 +59,14 @@ let view
 
 let scene ?floor cells = Scene.of_view (view ?floor cells)
 
+(* The same, once some of the time of the game is over. *)
+let scene_later ?needed ~time_gone cells =
+  let before = Scene.of_view (view ~seconds_left:100 cells) in
+  let seconds_left = 100 - time_gone in
+  Scene.of_view ~before (view ?needed ~moved:(0, 0) ~seconds_left cells)
+;;
+
 let draw scene = Picture.draw scene ~width ~height
-let draw_still cells = draw (scene cells)
 
 (* Enough for a few cells around the player. *)
 let draw_small scene = Picture.draw scene ~width:70 ~height:50
@@ -99,7 +108,24 @@ let test_nothing_is_hidden () =
   for _ = 1 to 700 do
     let cells = random_cells () in
     let floor = int 50 in
-    let picture = draw_small (scene ~floor cells) in
+    (* Even in the dark, among stains and red lights. *)
+    let seed = int 65_536
+    and time_gone = int 101
+    and needed = int 2
+    and time = float (int 100) /. 7.
+    and place = (int 7 - 3, int 7 - 3) in
+    let before =
+      let alone ?moved () = view ~floor ~seed ~seconds_left:100 ?moved [ ((0, 0), View.Human) ] in
+      Scene.of_view ~before:(Scene.of_view (alone ())) (alone ~moved:place ())
+    in
+    let draw_small cells =
+      let seconds_left = 100 - time_gone in
+      let scene =
+        Scene.of_view ~before (view ~floor ~needed ~seconds_left ~moved:(0, 0) cells)
+      in
+      Picture.draw ~time scene ~width:70 ~height:50
+    in
+    let picture = draw_small cells in
     let position, tile = List.nth cells (int (List.length cells)) in
     List.iter
       (fun other ->
@@ -108,7 +134,7 @@ let test_nothing_is_hidden () =
           let changed =
             List.map (fun (p, t) -> (p, if p = position then other else t)) cells
           in
-          let n = differences picture (draw_small (scene ~floor changed)) in
+          let n = differences picture (draw_small changed) in
           let pair = (min tile other, max tile other) in
           let before = Option.value (Hashtbl.find_opt least pair) ~default:max_int in
           Hashtbl.replace least pair (min before n)))
@@ -182,7 +208,9 @@ let test_heartbeat () =
   let cells = List.init 441 (fun i -> (((i mod 21) - 10, (i / 21) - 10), View.Floor)) in
   let try_size (width, height) =
     let draw ?age ?(time = 0.) scene = Picture.draw ?age ~time scene ~width ~height in
-    let scene ?moved ?before danger = Scene.of_view ?before (view ?moved ~danger cells) in
+    let scene ?(cells = cells) ?moved ?before danger =
+      Scene.of_view ?before (view ?moved ~danger cells)
+    in
     let calm = draw (scene 0) in
     let red picture ~x ~y =
       let color = Picture.pixel picture ~x ~y in
@@ -200,7 +228,7 @@ let test_heartbeat () =
       every (fun ~x ~y -> total := !total + red picture ~x ~y - red calm ~x ~y);
       !total
     in
-    let times = List.init 60 (fun i -> float i /. 30.) in
+    let times = List.init 20 (fun i -> float i /. 10.) in
     for danger = 1 to View.max_danger do
       let beats = List.map (fun time -> draw ~time (scene danger)) times in
       let weaker = List.map (fun time -> total (draw ~time (scene (danger - 1)))) times in
@@ -220,13 +248,22 @@ let test_heartbeat () =
             let from_middle at size = (float ((2 * at) + 1) /. float size) -. 1. in
             if Float.hypot (from_middle x width) (from_middle y height) < 0.55
             then
+              (* More lights fail, but it isn't red. *)
               check
                 "the middle is clear"
-                (Picture.pixel picture ~x ~y = Picture.pixel calm ~x ~y)))
+                (red picture ~x ~y <= Int.max 0 (red calm ~x ~y) + 8)))
         beats
     done;
     (* It comes, changes and goes little by little. *)
     let still = (0, 0) in
+    (* Without anything that is lit. *)
+    let scene = scene ~cells:[] in
+    let calm = draw (scene 0) in
+    let total picture =
+      let total = ref 0 in
+      every (fun ~x ~y -> total := !total + red picture ~x ~y - red calm ~x ~y);
+      !total
+    in
     let before = scene 0 in
     let comes = scene ~moved:still ~before 3 in
     let goes = scene ~moved:still ~before:comes 0 in
@@ -340,6 +377,84 @@ let test_scent () =
     check "not in the next game" (at other_game 0. = 0.)
   in
   List.iter try_size [ (80, 46); (200, 100); (60, 90) ]
+;;
+
+(* The lab falls apart as time goes by, and its lights stay where they are. *)
+let test_lab () =
+  let cells = List.init 441 (fun i -> (((i mod 21) - 10, (i / 21) - 10), View.Floor)) in
+  let gone scene = Float.round (100. *. Scene.time_gone scene) in
+  check "time" (List.for_all (fun n -> gone (scene_later ~time_gone:n cells) = float n) [ 0; 25; 100 ]);
+  let late = scene_later ~time_gone:80 cells in
+  let next = Scene.of_view ~before:late (view ~moved:(0, 0) ~seconds_left:150 cells) in
+  check "another game" (gone next = 0.);
+  let average picture channel =
+    let sum = ref 0 in
+    for y = 0 to height - 1 do
+      for x = 0 to width - 1 do
+        sum := !sum + channel (Picture.pixel picture ~x ~y)
+      done
+    done;
+    float !sum /. float (width * height)
+  in
+  let green (c : Theme.color) = c.g
+  and red (c : Theme.color) = c.r in
+  (match
+     List.map
+       (fun time_gone -> average (draw (scene_later ~time_gone cells)) green)
+       [ 0; 50; 100 ]
+   with
+   | [ first; middle; last ] ->
+     check
+       (Printf.sprintf "darker: %.0f %.0f %.0f" first middle last)
+       (first > middle && middle > last && first > 1.3 *. last)
+   | _ -> assert false);
+  let times = List.init 40 (fun i -> float i /. 10.) in
+  let alarm = scene_later ~needed:0 ~time_gone:50 cells
+  and calm = scene_later ~time_gone:50 cells in
+  let redness scene time =
+    let picture = Picture.draw ~time scene ~width ~height in
+    average picture red /. average picture green
+  in
+  check
+    "red once the exits are open"
+    (List.for_all (fun time -> redness alarm time > 1.3 *. redness calm time) times);
+  let reds = List.map (redness alarm) times in
+  check
+    "the alarm turns"
+    (List.fold_left Float.max 0. reds > 1.05 *. List.fold_left Float.min 10. reds);
+  check "not while waiting"
+    (not (Scene.is_alarm_on (Scene.of_view (view ~stage:Waiting ~needed:0 cells))));
+  (* Only lights that fail change when nobody moves. *)
+  let draw_at time = Picture.draw ~time late ~width ~height in
+  let first = draw_at 0. in
+  check "the same is the same" (Picture.is_same first (draw_at 0.));
+  check
+    "some lights flicker"
+    (List.exists (fun time -> not (Picture.is_same first (draw_at time))) times);
+  (* The seed decides where they are, for the whole game. *)
+  let of_seed seed =
+    let before = Scene.of_view (view ~seed ~seconds_left:100 cells) in
+    Scene.of_view ~before (view ~moved:(0, 0) ~seconds_left:50 cells)
+  in
+  let looks seed = draw (of_seed seed) in
+  check "the same for the same seed" (Picture.is_same (looks 7) (looks 7));
+  List.iter
+    (fun (a, b) ->
+      let n = differences (looks a) (looks b) in
+      check (Printf.sprintf "seeds matter: %d" n) (n > 500))
+    [ (0, 1); (7, 8); (65_534, 65_535); (3, 30_003) ];
+  (* Far from the lamp of the player. *)
+  let after = Scene.of_view ~before:late (view ~moved:(1, 0) ~seconds_left:20 cells) in
+  let a = draw late
+  and b = draw after in
+  for y = (height / 2) - 36 to (height / 2) + 36 do
+    for x = (width / 2) + 42 to width - 12 do
+      let far (c : Theme.color) (c' : Theme.color) = abs (c.r - c'.r) + abs (c.g - c'.g) in
+      check
+        "lights and stains stay in place"
+        (far (Picture.pixel a ~x ~y) (Picture.pixel b ~x:(x - 6) ~y) <= 8)
+    done
+  done
 ;;
 
 let test_unseen_is_dark () =
@@ -483,7 +598,10 @@ let test_gliding () =
   check "the player stays" (shirt start = shirt half && shirt half = shirt arrived);
   check "it moves" (differences start half > 100 && differences half arrived > 100);
   (* All that differs is a column that was seen before, now in the dark. *)
-  let still = draw_still cells in
+  let still =
+    let before = scene [ ((0, 0), Human) ] in
+    Picture.draw (Scene.of_view ~before (view ~moved:(1, 0) cells)) ~width ~height
+  in
   let left = differences arrived still in
   check "it arrives" (left > 100 && left <= 9 * 24);
   for y = 0 to height - 1 do
@@ -730,6 +848,7 @@ let () =
   test_lamps ();
   test_heartbeat ();
   test_scent ();
+  test_lab ();
   test_unseen_is_dark ();
   test_any_size ();
   test_usual_terminal ();

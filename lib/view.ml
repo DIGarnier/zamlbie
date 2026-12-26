@@ -95,7 +95,9 @@ type motion =
       }
   (** By so many cells, and maybe to another floor. It is where their moves took them:
       nowhere if a wall was in the way, and further than a cell if they missed some views. *)
-  | Elsewhere  (** Anywhere: it is the first view of a game. *)
+  | Elsewhere of { seed : int }
+      (** Anywhere: it is the first view of a game. The seed, of 16 bits, is the same for all
+          who play it, and tells how to decorate the place. *)
 
 (** The furthest a cell can be from the player, along each axis. It is what the client
     can show: sending more would only help those who cheat. *)
@@ -236,13 +238,15 @@ include (struct
 
   let to_string t = t
 
-  (* Stands for [Elsewhere], in both numbers. *)
+  (* Stands for [Elsewhere], as the first number. The seed is the second. *)
   let elsewhere = -32768
 
   let motion t =
     let dx = String.get_int16_be t 1
     and dy = String.get_int16_be t 3 in
-    if dx = elsewhere then Elsewhere else Moved { dx; dy }
+    if dx = elsewhere
+    then Elsewhere { seed = String.get_uint16_be t 3 }
+    else Moved { dx; dy }
   ;;
 
   let of_string s =
@@ -250,7 +254,7 @@ include (struct
     let is_valid i = Option.is_some (tile_of_int (Char.code s.[header + (i * cell_size) + 2])) in
     if String.length s >= header
        && String.length s = header + (cells * cell_size)
-       && String.get_int16_be s 1 = elsewhere = (String.get_int16_be s 3 = elsewhere)
+       && (String.get_int16_be s 1 = elsewhere || String.get_int16_be s 3 <> elsewhere)
        && Option.is_some (stage_of_int (Char.code s.[at_stage]))
        && Char.code s.[at_danger] <= max_danger
        && Option.is_some (hint_of_int (Char.code s.[at_hint]))
@@ -301,7 +305,7 @@ include (struct
     let[@zero_alloc] start t ~floor =
       Bytes.set t.bytes headroom (Char.unsafe_chr (floor land 255));
       Bytes.set_int16_be t.bytes (headroom + 1) elsewhere;
-      Bytes.set_int16_be t.bytes (headroom + 3) elsewhere;
+      Bytes.set_uint16_be t.bytes (headroom + 3) 0;
       Bytes.fill t.bytes (headroom + at_stage) (header - at_stage) '\000';
       t.at <- headroom + header
     ;;
@@ -329,6 +333,12 @@ include (struct
 
     let[@zero_alloc] set_scent t way ~dx ~dy =
       set_byte t at_scent (int_of_scent way (arc_towards ~dx ~dy)) ~max:255
+    ;;
+
+    let[@zero_alloc] set_elsewhere t ~seed =
+      if seed < 0 || seed > 65535 then invalid_arg "View.Builder.set_elsewhere";
+      Bytes.set_int16_be t.bytes (headroom + 1) elsewhere;
+      Bytes.set_uint16_be t.bytes (headroom + 3) seed
     ;;
 
     let[@zero_alloc] set_moved t ~dx ~dy =
@@ -403,10 +413,11 @@ sig
 
     val create : max_cells:int -> t
 
-    (** Unless set, the motion is [Elsewhere], the status is to be waiting on the floor,
+    (** Unless set, the motion is [Elsewhere] with the seed 0, the status is to be waiting on the floor,
         and there is no hint and no scent. *)
     val start : t -> floor:int -> unit [@@zero_alloc]
 
+    val set_elsewhere : t -> seed:int -> unit [@@zero_alloc]
     val set_moved : t -> dx:int -> dy:int -> unit [@@zero_alloc]
 
     val set_status

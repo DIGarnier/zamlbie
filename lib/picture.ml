@@ -31,31 +31,33 @@ open struct
     { r = channel a.r b.r; g = channel a.g b.g; b = channel a.b b.b }
   ;;
 
-  let unseen = rgb 6 7 11
-  let memory_color = rgb 6 9 20
+  let unseen = rgb 4 7 10
+  let memory_color = rgb 6 12 18
   let black = rgb 0 0 0
-  let glass = rgb 120 190 230
+  let glass = rgb 96 176 236
   let glass_frame = rgb 206 226 238
   let gold = rgb 250 206 70
   let blood = rgb 200 16 24
-  let metal = rgb 128 158 206
+  let steel = rgb 60 124 154
+  let machine = rgb 76 94 124
   let lamp_on = rgb 255 214 96
   let lamp_off = rgb 34 32 42
   let daylight = rgb 236 248 255
   let sunlight = rgb 255 232 150
-  let wood = rgb 206 134 62
-  let bloody = rgb 226 44 44
+  let spilled = rgb 60 200 120
+  let bloody = rgb 236 36 40
+  let dried_blood = rgb 104 8 14
 
   (* One letter per pixel. A dot is transparent, ['t'] is the shirt. *)
   let human = [ ".hh."; ".ss."; "tttt"; "sTTs"; ".bb."; ".bb." ]
-  let zombie = [ ".dd."; ".gy."; "gttg"; "gTTg"; ".kk."; ".k.k" ]
+  let zombie = [ ".dd."; "dede"; "gqtg"; "gtqg"; ".qg."; ".g.g" ]
   let stairs_up = [ "..uu.."; ".uuuu."; "uu..uu"; "u....u" ]
 
   (* A little higher than its cell, to show above the head of who repairs it. *)
   let generator_height = 6
 
-  (* A bookcase, as high. *)
-  let shelf = [ "wwwwww"; "wrcyrw"; "wrcyrw"; "wwwwww"; "wycrcw"; "wycrcw" ]
+  (* A rack of jars, as high. *)
+  let shelf = [ "wwwwww"; "wjjcjw"; "wjjcjw"; "wwwwww"; "wcjojw"; "wcjojw" ]
 
   (* Doors as high as the walls, with a no entry sign or the light of the day behind. *)
   let closed_door =
@@ -76,16 +78,17 @@ open struct
     | 'T' -> Some (scale 0.8 shirt)
     | 'h' -> Some (rgb 70 44 30)
     | 's' -> Some (rgb 238 190 150)
-    | 'b' -> Some (rgb 48 62 110)
-    | 'd' -> Some (rgb 44 74 38)
-    | 'g' -> Some (rgb 126 200 84)
-    | 'y' -> Some (rgb 255 226 90)
-    | 'k' -> Some (rgb 70 66 50)
-    | 'w' -> Some wood
-    | 'r' -> Some (rgb 196 60 60)
-    | 'c' -> Some (rgb 70 160 150)
-    | 'u' -> Some (rgb 120 224 234)
-    | 'v' -> Some (rgb 226 130 234)
+    | 'b' -> Some (rgb 44 54 74)
+    | 'd' -> Some (rgb 38 34 38)
+    | 'g' -> Some (rgb 146 156 136)
+    | 'q' -> Some (rgb 142 10 16)
+    | 'e' -> Some (rgb 255 40 30)
+    | 'w' -> Some steel
+    | 'j' -> Some (rgb 96 244 158)
+    | 'c' -> Some (rgb 40 176 160)
+    | 'o' -> Some (rgb 22 32 38)
+    | 'u' -> Some (rgb 130 236 244)
+    | 'v' -> Some (rgb 255 178 84)
     | 'm' -> Some (rgb 150 156 170)
     | 'i' -> Some (rgb 74 80 96)
     | 'R' -> Some (rgb 230 36 32)
@@ -95,6 +98,42 @@ open struct
     | 'l' -> Some sunlight
     | _ -> None
   ;;
+
+  let smooth k = k *. k *. (3. -. (2. *. k))
+
+  (* From 0 to 1, as [k] goes from [low] to [high]. *)
+  let rise k ~low ~high = smooth (Float.max 0. (Float.min 1. ((k -. low) /. (high -. low))))
+
+  (* A number from 0 to 1, always the same for a place. *)
+  let chance x y z =
+    let h = (x * 374_761_393) + (y * 668_265_263) + (z * 1_440_662_683) in
+    let h = (h lxor ((h land 0xffff_ffff) lsr 13)) * 1_274_126_177 in
+    float ((h lxor (h lsr 16)) land 0xffff) /. 65_535.
+  ;;
+
+  (* The same, but it changes little by little around it. *)
+  let noise x y z =
+    let x0 = Float.floor x
+    and y0 = Float.floor y
+    and z0 = Float.floor z in
+    let kx = smooth (x -. x0)
+    and ky = smooth (y -. y0)
+    and kz = smooth (z -. z0) in
+    let x = Float.to_int x0
+    and y = Float.to_int y0
+    and z = Float.to_int z0 in
+    let between a b k = a +. ((b -. a) *. k) in
+    let along y z = between (chance x y z) (chance (x + 1) y z) kx in
+    let across z = between (along y z) (along (y + 1) z) ky in
+    between (across z) (across (z + 1)) kz
+  ;;
+
+  (* The same with some smaller details. *)
+  let with_details noise_there x y z =
+    (0.75 *. noise_there) +. (0.25 *. noise (2.1 *. x) (2.1 *. y) (1.7 *. z))
+  ;;
+
+  let cloud x y z = with_details (noise x y z) x y z
 
   let is_solid = function
     | Some (Scene.Wall | Glass) -> true
@@ -114,7 +153,7 @@ open struct
   ;;
 
   (* How solid people are where one of these is behind them, or under their feet. *)
-  let see_through = 0.7
+  let see_through = 0.65
 
   let is_open = function
     | Some (Scene.Floor | Stairs_up | Stairs_down | Generator _ | Exit_closed | Exit_open
@@ -185,18 +224,67 @@ include (struct
       pattern
   ;;
 
-  (* The player carries a lamp. Zombies, generators that work and open exits glow. *)
-  let lighting scene ~progress ~player:#(player_x, player_y) =
-    let zombies =
-      List.filter_map
-        (fun (character : Scene.character) ->
-          match character.role with
-          | Human -> None
-          | Zombie ->
-            let #(x, y) = on_the_way ~progress character in
-            Some (x, y))
-        (Scene.characters scene)
+  (* Neon tubes hang from the ceiling, one for each [tube_width] by [tube_depth] cells. A few
+     are dead from the start. The others follow one after the other as time goes by, and
+     flicker before they do. More of them flicker when zombies are near. *)
+  let tube_width = 6
+  let tube_depth = 5
+
+  (* What to look for in noise, for each floor of each game to have its own lights and
+     stains. *)
+  let level_of scene = 4 * ((256 * Scene.seed scene) + Scene.floor scene)
+
+  let power scene ~time column row =
+    let luck = chance column row (level_of scene) in
+    let dead = 0.05 +. (0.6 *. Scene.time_gone scene) in
+    let failing = dead +. 0.1 +. (0.12 *. float (Scene.status scene).danger) in
+    if luck < dead
+    then 0.
+    else if luck < failing && noise (13. *. time) (100. *. luck) 0.5 < 0.45
+    then 0.15
+    else 1.
+  ;;
+
+  (* How bright the tubes are at a place, from 0 to 1. *)
+  let light_of_tubes scene ~time =
+    let #(at_x, at_y) = Scene.place scene ~x:0 ~y:0 in
+    let down i size = if i >= 0 then i / size else ((i + 1) / size) - 1 in
+    let reach = Scene.reach + 1 in
+    let first_column = down (at_x - reach) tube_width - 1
+    and first_row = down (at_y - reach) tube_depth - 1 in
+    let columns = down (at_x + reach) tube_width + 2 - first_column
+    and rows = down (at_y + reach) tube_depth + 2 - first_row in
+    let powers =
+      Iarray.init (columns * rows) (fun i ->
+        power scene ~time (first_column + (i mod columns)) (first_row + (i / columns)))
     in
+    fun x y ->
+      let x = x +. float (at_x - (first_column * tube_width))
+      and y = y +. float (at_y - (first_row * tube_depth)) in
+      let brightest = ref 0. in
+      let column = Float.to_int (x /. float tube_width)
+      and row = Float.to_int (y /. float tube_depth) in
+      (* The others are too far to be the brightest. *)
+      for row = Int.max 0 (row - 1) to Int.min (rows - 1) (row + 1) do
+        for column = Int.max 0 (column - 1) to Int.min (columns - 1) (column + 1) do
+          let power = Iarray.get powers ((row * columns) + column) in
+          (* They are three cells long. *)
+          let middle_x = float (column * tube_width) +. (float (tube_width - 1) /. 2.)
+          and middle_y = float (row * tube_depth) +. (float (tube_depth - 1) /. 2.) in
+          let dx = Float.max 0. (Float.abs (x -. middle_x) -. 1.5)
+          and dy = y -. middle_y in
+          let far = ((dx *. dx) +. (dy *. dy)) /. 7. in
+          brightest := Float.max !brightest (power /. (1. +. (far *. far)))
+        done
+      done;
+      !brightest
+  ;;
+
+  (* The tubes light the lab, and the player has a weak lamp. Generators that work and open
+     exits glow. *)
+  let lighting scene ~time ~player:#(player_x, player_y) =
+    let light_of_tubes = light_of_tubes scene ~time in
+    let is_alarm_on = Scene.is_alarm_on scene in
     let lamps = ref [] in
     every_cell (fun ~x ~y ->
       match Scene.ground scene ~x ~y with
@@ -206,14 +294,26 @@ include (struct
       | _ -> ());
     let lamps = !lamps in
     let brightness x y =
-      let distance = Float.hypot (x -. player_x) (y -. player_y) in
-      Float.max 0.4 (1.12 /. (1. +. Float.pow (distance /. 5.4) 2.6))
+      let far = Float.hypot (x -. player_x) (y -. player_y) /. 3.2 in
+      let lamp = 0.8 /. (1. +. (far *. far)) in
+      Float.max 0.4 (Float.max lamp (1.1 *. light_of_tubes x y))
     in
+    (* Red lights turn in all the lab. *)
+    let alarm x =
+      if is_alarm_on
+      then (
+        let turn = Float.cos (2. *. Float.pi *. ((time /. 1.7) -. (x /. 15.))) in
+        0.3 +. (0.35 *. Float.max 0. turn))
+      else 0.
+    in
+    let #(at_x, _) = Scene.place scene ~x:0 ~y:0 in
     let shine ~x ~y ~dx ~dy { r; g; b } =
       let x = float x +. ((float dx +. 0.5) /. float cell_width) -. 0.5
       and y = float y +. ((float dy +. 0.5) /. float cell_height) -. 0.5 in
       let k = brightness x y in
-      let lit = { r = r *. k *. 1.06; g = g *. k; b = b *. k *. 0.88 } in
+      let alarm = alarm (x +. float at_x) in
+      let others = k *. (1. -. alarm) in
+      let lit = { r = r *. k *. (0.95 +. (0.5 *. alarm)); g = g *. others; b = b *. others } in
       (* Only the strongest lamp counts: together they would hide everything. *)
       let color, amount =
         List.fold_left
@@ -224,48 +324,9 @@ include (struct
           lamps
       in
       (* What is dark by itself stays darker. *)
-      let lit = mix lit (scale (0.3 +. (0.7 *. k)) color) ~amount in
-      let green = { r = 20. +. (50. *. k); g = 20. +. (190. *. k); b = 50. *. k } in
-      List.fold_left
-        (fun color (zx, zy) ->
-          let amount = 0.3 -. (0.13 *. Float.hypot (x -. zx) (y -. zy)) in
-          if amount > 0. then mix color green ~amount else color)
-        lit
-        zombies
+      mix lit (scale (0.3 +. (0.7 *. k)) color) ~amount
     in
     #(brightness, shine)
-  ;;
-
-  let smooth k = k *. k *. (3. -. (2. *. k))
-
-  (* From 0 to 1, as [k] goes from [low] to [high]. *)
-  let rise k ~low ~high = smooth (Float.max 0. (Float.min 1. ((k -. low) /. (high -. low))))
-
-  (* Something between 0 and 1 for any place, that changes little by little around it. *)
-  let noise x y z =
-    let at_corner x y z =
-      let h = (x * 374_761_393) + (y * 668_265_263) + (z * 1_440_662_683) in
-      let h = (h lxor ((h land 0xffff_ffff) lsr 13)) * 1_274_126_177 in
-      float ((h lxor (h lsr 16)) land 0xffff) /. 65_535.
-    in
-    let x0 = Float.floor x
-    and y0 = Float.floor y
-    and z0 = Float.floor z in
-    let kx = smooth (x -. x0)
-    and ky = smooth (y -. y0)
-    and kz = smooth (z -. z0) in
-    let x = Float.to_int x0
-    and y = Float.to_int y0
-    and z = Float.to_int z0 in
-    let between a b k = a +. ((b -. a) *. k) in
-    let along y z = between (at_corner x y z) (at_corner (x + 1) y z) kx in
-    let across z = between (along y z) (along (y + 1) z) ky in
-    between (across z) (across (z + 1)) kz
-  ;;
-
-  (* The same with some smaller details. *)
-  let cloud x y z =
-    (0.75 *. noise x y z) +. (0.25 *. noise (2.1 *. x) (2.1 *. y) (1.7 *. z))
   ;;
 
   (* What a zombie smells drifts in like smoke from a sixth of the edges of the screen, the
@@ -294,7 +355,9 @@ include (struct
           let along = turn /. 20.
           and inwards = (from_middle *. 3.2) +. (0.7 *. time) in
           let curl = cloud along inwards (0.5 *. time) -. 0.5 in
-          let thick = cloud (along +. (0.9 *. curl) +. 40.) (inwards +. (0.6 *. curl)) (0.35 *. time) in
+          let thick =
+            cloud (along +. (0.9 *. curl) +. 40.) (inwards +. (0.6 *. curl)) (0.35 *. time)
+          in
           let sideways = 1. -. rise (Float.abs (turn +. (18. *. curl))) ~low:0. ~high:40.
           and near_edge = rise (from_middle +. (0.35 *. (thick -. 0.5))) ~low:0.62 ~high:1.15 in
           let amount = strength *. sideways *. near_edge *. (0.7 +. (0.6 *. thick)) in
@@ -362,13 +425,14 @@ include (struct
   (* How to draw the things of a cell: first the ground, which hides nothing, then what
      stands on it. The shape of walls depends on what is [known] to be around, seen or not:
      it must not change with the light. [opacity] is for a whole cell. *)
-  let scenery t ~(theme : Theme.t) ~(ground : x:int -> y:int -> Scene.ground option) ~known ~opacity:opacity_of ~brightness ~shine =
+  let scenery t scene ~(theme : Theme.t) ~(ground : x:int -> y:int -> Scene.ground option) ~known ~opacity:opacity_of ~brightness ~shine =
     let paint ?(opacity = 1.) t ~x ~y =
       paint ~opacity:(opacity *. opacity_of ~x ~y) t ~x ~y
     and paint_pattern t ~x ~y = paint_pattern ~opacity:(opacity_of ~x ~y) t ~x ~y in
     let ground_color = light theme.ground
     and top_color = light theme.wall_top
-    and face_color = light theme.wall_face in
+    and face_color = light theme.wall_face
+    and stripe_color = light theme.stripe in
     let solid ~x ~y = is_solid (known ~x ~y) in
     let across f ~from_dy ~to_dy =
       for dy = from_dy to to_dy do
@@ -376,6 +440,30 @@ include (struct
           f ~dx ~dy
         done
       done
+    in
+    (* Everything is clean at first, except for a few stains. They spread as time goes by, and
+       so does dirt. *)
+    let time_gone = Scene.time_gone scene
+    and level = float (level_of scene) +. 0.5 in
+    let stain ?(bleeds = true) ~x ~y ~dx ~dy color =
+      let #(x, y) = Scene.place scene ~x ~y in
+      let x = float x +. (float dx /. float cell_width)
+      and y = float y +. (float dy /. float cell_height) in
+      let start = 0.83 -. (0.22 *. time_gone) in
+      let color =
+        if time_gone = 0.
+        then color
+        else (
+          let dirt = noise (0.4 *. x) (0.4 *. y) (level +. 2.) in
+          scale (1. -. (0.4 *. time_gone *. rise dirt ~low:0.4 ~high:0.75)) color)
+      in
+      let blood = noise (0.55 *. x) (0.55 *. y) level in
+      (* Most places are clean whatever the details. *)
+      if (not bleeds) || (0.75 *. blood) +. 0.25 <= start
+      then color
+      else (
+        let blood = with_details blood (0.55 *. x) (0.55 *. y) level in
+        mix color dried_blood ~amount:(0.88 *. rise blood ~low:start ~high:(start +. 0.05)))
     in
     let draw_ground ~x ~y =
       let wall_behind = solid ~x ~y:(y - 1)
@@ -387,7 +475,8 @@ include (struct
         let shade =
           if wall_on_the_left then shade *. Float.min 1. (0.7 +. (0.1 *. float dx)) else shade
         in
-        paint t ~x ~y ~dx ~dy (shine ~x ~y ~dx ~dy (scale shade ground_color)))
+        let color = stain ~x ~y ~dx ~dy (scale shade ground_color) in
+        paint t ~x ~y ~dx ~dy (shine ~x ~y ~dx ~dy color))
     in
     let draw_stairs ~x ~y pattern =
       across ~from_dy:0 ~to_dy:(cell_height - 1) (fun ~dx ~dy ->
@@ -399,7 +488,7 @@ include (struct
     let draw_generator ~x ~y ~lamps =
       let works = lamps = View.lamps in
       let brightness = Float.max 0.5 (brightness (float x) (float y)) in
-      let body = if works then mix metal lamp_on ~amount:0.4 else metal in
+      let body = if works then mix machine lamp_on ~amount:0.4 else machine in
       let top = cell_height - generator_height in
       across ~from_dy:top ~to_dy:(cell_height - 1) (fun ~dx ~dy ->
         let is_side = dx = 0 || dx = cell_width - 1 in
@@ -420,15 +509,15 @@ include (struct
       paint_pattern t ~x ~y ~dx:0 ~dy:(cell_height - List.length shelf) ~shirt:black
         ~brightness shelf
     in
-    (* One row for each plank that is left, over what fell. *)
+    (* One row for each plank that is left, over what was in the jars. *)
     let draw_barricade ~x ~y ~planks =
-      let brightness = Float.max 0.55 (brightness (float x) (float y)) in
+      let brightness = Float.max 0.75 (brightness (float x) (float y)) in
       across ~from_dy:0 ~to_dy:(cell_height - 1) (fun ~dx ~dy ->
-        paint t ~x ~y ~dx ~dy ~opacity:0.6 black;
+        paint t ~x ~y ~dx ~dy ~opacity:0.8 (scale (0.7 *. brightness) spilled);
         if dy < planks
         then (
           let shade = if (dx + dy) mod 3 = 0 then 0.6 else 1. in
-          paint t ~x ~y ~dx ~dy (scale (shade *. brightness) wood)))
+          paint t ~x ~y ~dx ~dy (scale (shade *. brightness) steel)))
     in
     let draw_exit ~x ~y ~leads_out =
       let is_low = is_open (known ~x ~y:(y - 1)) in
@@ -453,24 +542,31 @@ include (struct
           || (dx = 0 && not (solid ~x:(x - 1) ~y))
         in
         let shade = if is_edge then 1.2 else 1. in
-        paint t ~x ~y ~dx ~dy (shine ~x ~y ~dx ~dy (scale shade top_color)));
+        let color = stain ~bleeds:false ~x ~y ~dx ~dy (scale shade top_color) in
+        paint t ~x ~y ~dx ~dy (shine ~x ~y ~dx ~dy color));
       (* The face of a wall is hidden if there is another one in front. *)
       across ~from_dy:(cell_height - height) ~to_dy:(cell_height - 1) (fun ~dx ~dy ->
-        let row = dy - (cell_height - height) in
-        let is_mortar = row = 2 || dx = if row < 2 then 1 else 4 in
-        let shade = (if is_mortar then 0.6 else 0.95) *. (1.1 -. (0.1 *. float row)) in
-        paint t ~x ~y ~dx ~dy (shine ~x ~y ~dx ~dy (scale shade face_color)))
+        (* Clean panels, with a stripe. *)
+        let color =
+          match dy - (cell_height - height) with
+          | 1 -> stripe_color
+          | 3 -> scale 0.5 face_color
+          | _ -> if dx = cell_width - 1 then scale 0.84 face_color else face_color
+        in
+        paint t ~x ~y ~dx ~dy (shine ~x ~y ~dx ~dy (stain ~x ~y ~dx ~dy color)))
     in
     let draw_glass ~x ~y =
       draw_ground ~x ~y;
       let height = wall_height in
+      (* It reflects what light there is, whatever its colour. *)
+      let shine = scale (Float.max 0.65 (brightness (float x) (float y))) in
       across ~from_dy:(-height) ~to_dy:(cell_height - 1 - height) (fun ~dx ~dy ->
-        paint t ~x ~y ~dx ~dy ~opacity:0.28 (shine ~x ~y ~dx ~dy glass));
+        paint t ~x ~y ~dx ~dy ~opacity:0.42 (shine glass));
       across ~from_dy:(cell_height - height) ~to_dy:(cell_height - 1) (fun ~dx ~dy ->
         let is_glint = dx + dy = 4 in
         let color = if is_glint then glass_frame else glass in
-        let opacity = if is_glint then 0.6 else 0.4 in
-        paint t ~x ~y ~dx ~dy ~opacity (shine ~x ~y ~dx ~dy color))
+        let opacity = if is_glint then 0.7 else 0.5 in
+        paint t ~x ~y ~dx ~dy ~opacity (shine color))
     in
     (* Two feet, brighter as they are fresh. *)
     let draw_tracks ~x ~y ~freshness =
@@ -530,11 +626,14 @@ include (struct
       | Seen | Disappears | Unseen -> Scene.remembered scene ~x ~y
     in
     let brightness _ _ = 0.6
-    and shine ~x:_ ~y:_ ~dx:_ ~dy:_ color = scale 0.6 color
+    (* Without much colour either. *)
+    and shine ~x:_ ~y:_ ~dx:_ ~dy:_ ({ r; g; b } as color) =
+      let grey = (0.3 *. r) +. (0.5 *. g) +. (0.2 *. b) in
+      scale 0.42 (mix color { r = grey; g = grey; b = grey } ~amount:0.35)
     and known = Scene.remembered scene
     and opacity ~x:_ ~y:_ = 1. in
     let #(draw_low, draw_high) =
-      scenery t ~theme ~ground ~known ~opacity ~brightness ~shine
+      scenery t scene ~theme ~ground ~known ~opacity ~brightness ~shine
     in
     let every_place f =
       for y = -(t.top / cell_height) - 1 to ((t.height - t.top) / cell_height) + 1 do
@@ -556,7 +655,7 @@ include (struct
     let t = create ~width:(Int.max 0 width) ~height:(Int.max 0 height) ~player in
     let theme = Theme.of_floor (Scene.floor scene) in
     draw_memories t scene ~theme ~progress;
-    let #(brightness, shine) = lighting scene ~progress ~player in
+    let #(brightness, shine) = lighting scene ~time ~player in
     let known = Scene.remembered scene
     and opacity = presence scene ~progress in
     let ground ~x ~y =
@@ -566,7 +665,7 @@ include (struct
       | Disappears | Unseen -> None
     in
     let #(draw_low, draw_high) =
-      scenery t ~theme ~ground ~known ~opacity ~brightness ~shine
+      scenery t scene ~theme ~ground ~known ~opacity ~brightness ~shine
     in
     (* Pixels from the corner of the cell the player is on. *)
     let is_on_something ~dx ~dy =
@@ -585,8 +684,8 @@ include (struct
       let paint ~dx ~dy ~opacity color = paint t ~x:0 ~y:0 ~dx ~dy ~opacity color in
       let pattern, shirt =
         match role with
-        | Human -> (human, rgb 214 58 52)
-        | Zombie -> (zombie, rgb 104 96 76)
+        | Human -> (human, rgb 58 112 214)
+        | Zombie -> (zombie, rgb 196 206 200)
       in
       let feet = 2 in
       for dx = 0 to cell_width - 1 do
@@ -607,7 +706,10 @@ include (struct
               and dy = top + feet + 1 - List.length pattern + row in
               let opacity = if is_on_something ~dx ~dy then see_through else 1. in
               Option.iter
-                (fun color -> paint ~dx ~dy ~opacity (scale brightness color))
+                (fun color ->
+                  (* Eyes shine in the dark. *)
+                  let brightness = if letter = 'e' then 1. else brightness in
+                  paint ~dx ~dy ~opacity (scale brightness color))
                 (ink ~shirt letter))
             line)
         pattern
@@ -642,6 +744,8 @@ include (struct
     { r = channel r; g = channel g; b = channel b }
   ;;
 
+  let is_same a b = a.width = b.width && a.height = b.height && a.pixels = b.pixels
+
   let shows t scene =
     let all = ref true in
     every_cell (fun ~x ~y ->
@@ -663,8 +767,9 @@ sig
   (** The player is in the middle. What doesn't fit is left out. [progress] goes from 0,
       when everyone is still where they come from and sees what they did there, to 1.
 
-      Scents and heartbeats move for as long as they are there: [age] is for how many seconds the scene has
-      been shown, and [time] is in seconds as well, from anywhere. *)
+      Lights flicker, and scents and heartbeats move for as long as they are there: [age] is
+      for how many seconds the scene has been shown, and [time] is in seconds as well, from
+      anywhere. *)
   val draw
     :  ?progress:float
     -> ?age:float
@@ -676,6 +781,9 @@ sig
 
   (** Whether all that the scene has fits in the picture, except for the furthest walls. *)
   val shows : t -> Scene.t -> bool
+
+  (** Whether they look the same. *)
+  val is_same : t -> t -> bool
 
   val width : t -> int
   val height : t -> int

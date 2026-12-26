@@ -162,22 +162,27 @@ open struct
     I.(void 0 1 <-> hsnap columns text)
   ;;
 
-  let render ~status ~news ~progress ~age ~time terminal scene =
+  (* Nothing is sent if it would look the same as the picture that is [shown]. *)
+  let render ~shown ~status ~news ~progress ~age ~time terminal scene =
     let columns, rows = Notty_eio.Term.size terminal in
     let status = News.status_line scene ^ " | " ^ status in
     (* The last line is for the status. *)
-    let picture = Picture.draw ~progress ~age ~time scene ~width:columns ~height:(2 * (rows - 1)) in
-    let status =
-      if progress < 1. || Picture.shows picture scene
-      then status
-      else "Make the terminal larger to see everything. " ^ status
-    in
-    let image = I.(Picture.to_image picture <-> string A.empty status) in
-    Notty_eio.Term.image
-      terminal
-      (match news with
-       | None -> image
-       | Some text -> I.(banner ~columns text </> image))
+    let height = 2 * (rows - 1) in
+    let picture = Picture.draw ~progress ~age ~time scene ~width:columns ~height in
+    if not (Option.fold shown ~none:false ~some:(Picture.is_same picture))
+    then (
+      let status =
+        if progress < 1. || Picture.shows picture scene
+        then status
+        else "Make the terminal larger to see everything. " ^ status
+      in
+      let image = I.(Picture.to_image picture <-> string A.empty status) in
+      Notty_eio.Term.image
+        terminal
+        (match news with
+         | None -> image
+         | Some text -> I.(banner ~columns text </> image)));
+    picture
   ;;
 
   (* Shows the views it is given. Moves are short enough to be over before most ticks: what
@@ -185,6 +190,9 @@ open struct
   module Screen = struct
     let move_duration = 0.2
     let frame_duration = 1. /. 30.
+
+    (* When only the lights can change. *)
+    let slow_frame_duration = 1. /. 15.
 
     let news_duration = Mtime.Span.(4 * s)
 
@@ -258,7 +266,8 @@ open struct
         (Scene.characters scene)
     ;;
 
-    let rec animate t scene ~(news : news option) ~elapsed =
+    (* Until there is something else to show. *)
+    let rec animate ?shown t scene ~(news : news option) ~elapsed =
       let progress =
         if is_still scene then 1. else Float.min 1. (elapsed () /. move_duration)
       in
@@ -268,17 +277,22 @@ open struct
         let now = Eio.Time.Mono.now t.clock in
         Mtime.Span.to_float_ns (Mtime.span Mtime.min_stamp now) /. 1e9
       in
-      render ~status:t.status ~news:text ~progress ~age ~time t.terminal scene;
+      let shown =
+        render ~shown ~status:t.status ~news:text ~progress ~age ~time t.terminal scene
+      in
       let glows =
         Option.is_some (Scene.scent scene)
         || (Scene.status scene).danger > 0
         || (age < Picture.glow_fades
             && (Option.is_some (Scene.scent_before scene) || Scene.danger_before scene > 0))
       in
-      if progress < 1. || glows
-      then (
-        Eio.Time.Mono.sleep t.clock frame_duration;
-        if Latest.is_empty t.latest then animate t scene ~news ~elapsed)
+      let duration =
+        if progress < 1. || glows then frame_duration else slow_frame_duration
+      in
+      Eio.Fiber.first
+        (fun () -> Eio.Time.Mono.sleep t.clock duration)
+        (fun () -> Latest.wait t.latest);
+      if Latest.is_empty t.latest then animate ~shown t scene ~news ~elapsed
     ;;
 
     let show_wait t (standing : Standing.t) ~elapsed =
