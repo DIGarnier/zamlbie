@@ -116,7 +116,8 @@ open struct
              Http1.reply reqd `OK (`GameCreated game))
        | `Fixed _ -> refuse `Payload_too_large "Request too large"
        | `Chunked | `Error _ -> refuse `Length_required "Content-Length is required")
-    | `GET, "/lobbies" -> Http1.reply reqd `OK (`Lobbies (ask t List_lobbies))
+    (* HEAD is how most uptime checkers ask. *)
+    | (`GET | `HEAD), "/lobbies" -> Http1.reply reqd `OK (`Lobbies (ask t List_lobbies))
     (* Well-formed ones don't come here. *)
     | `GET, target when String.starts_with ~prefix:"/join/" target ->
       refuse `Bad_request "Invalid game id"

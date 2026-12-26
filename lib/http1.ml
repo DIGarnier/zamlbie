@@ -10,6 +10,12 @@ let reply reqd status response =
         ("connection", "close")
       ]
   in
+  (* HEAD asks for what GET would answer, without the body. *)
+  let body =
+    match (Httpun.Reqd.request reqd).meth with
+    | `HEAD -> ""
+    | _ -> body
+  in
   Httpun.Reqd.respond_with_string reqd (Httpun.Response.create ~headers status) body
 ;;
 
