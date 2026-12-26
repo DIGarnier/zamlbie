@@ -31,13 +31,24 @@ let view
   ?(under = View.Floor)
   cells
   =
-  let builder = View.Builder.create ~max_cells:(1 + List.length cells) in
+  let builder = View.Builder.create ~max_cells:(1 + (2 * List.length cells)) in
   View.Builder.start builder ~floor;
   View.Builder.set_status builder stage ~needed ~danger ~seconds_left:9 ~catches ~countdown;
   View.Builder.add builder ~x:0 ~y:0 under;
   View.Builder.take_as_under builder;
   Option.iter (fun (dx, dy) -> View.Builder.set_moved builder ~dx ~dy) moved;
-  List.iter (fun ((x, y), tile) -> View.Builder.add builder ~x ~y tile) cells;
+  (* As the server does: what people stand on, then people. *)
+  let is_someone (_, tile) = tile = View.Human || tile = Zombie in
+  let people, grounds = List.partition is_someone cells in
+  let under_people =
+    List.filter_map
+      (fun (cell, _) ->
+        if cell = (0, 0) || List.mem_assoc cell grounds then None else Some (cell, View.Floor))
+      people
+  in
+  List.iter
+    (fun ((x, y), tile) -> View.Builder.add builder ~x ~y tile)
+    (under_people @ grounds @ people);
   View.Builder.finish builder
 ;;
 
@@ -115,6 +126,36 @@ let test_nothing_is_hidden () =
       in
       check (Printf.sprintf "a tile can hardly be seen: %d pixels" n) (n >= enough))
     least
+;;
+
+(* People are in front of things without hiding them, enemy or friend. *)
+let test_see_through () =
+  (* How many of its pixels make a difference, at least. *)
+  let things =
+    [ (generator 0, 32); (generator View.lamps, 32); (Stairs_up, 20); (Stairs_down, 20);
+      (Shelf, 32); (Barricade { planks = View.planks }, 20)
+    ]
+  in
+  List.iter
+    (fun someone ->
+      List.iter
+        (fun (thing, least) ->
+          let picture place tile =
+            let floors =
+              List.init 25 (fun i -> ((i mod 5, (i / 5) - 2), View.Floor))
+              |> List.filter (fun (cell, _) -> cell <> place && cell <> (0, 0))
+            in
+            draw_small (scene (((0, 0), Human) :: ((2, 0), someone) :: (place, tile) :: floors))
+          in
+          let changed place = differences (picture place Floor) (picture place thing) in
+          let compare what place =
+            let n = changed place in
+            check (Printf.sprintf "seen %s someone: %d of %d" what n least) (n >= least)
+          in
+          compare "under" (2, 0);
+          compare "behind" (2, -1))
+        things)
+    [ View.Human; Zombie ]
 ;;
 
 (* Each lamp counts: it tells how the repair goes. *)
@@ -373,7 +414,7 @@ let test_memory () =
         match tile with
         | (Human | Zombie) when (x, y) = (0, 0) ->
           Hashtbl.replace known key (View.status view).under
-        | Human | Zombie -> if not (Hashtbl.mem known key) then Hashtbl.add known key Floor
+        | Human | Zombie -> ()
         | Tracks _ -> Hashtbl.replace known key Floor
         | tile -> Hashtbl.replace known key tile);
       for y = -30 to 30 do
@@ -532,6 +573,7 @@ let () =
   test_gliding ();
   test_fading ();
   test_nothing_is_hidden ();
+  test_see_through ();
   test_lamps ();
   test_heartbeat ();
   test_unseen_is_dark ();

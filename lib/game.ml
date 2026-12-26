@@ -595,7 +595,8 @@ type canvas =
 
 let canvas () =
   { visibility = Visibility.create ();
-    builder = View.Builder.create ~max_cells:Visibility.max_cells
+    (* There can be someone on each. *)
+    builder = View.Builder.create ~max_cells:(2 * Visibility.max_cells)
   }
 ;;
 
@@ -617,7 +618,7 @@ open struct
 
   let[@zero_alloc] draw_player { visibility; builder } ~(from : Level.pos) player =
     let ({ x; y; z } : Level.pos) = player.pos in
-    if z = from.z && Visibility.claim visibility ~x ~y
+    if z = from.z && Visibility.occupy visibility ~x ~y
     then
       View.Builder.add builder ~x:(x - from.x) ~y:(y - from.y) (tile_of_role player.role)
   ;;
@@ -711,16 +712,17 @@ open struct
     let from = viewer.pos in
     Visibility.scan canvas.visibility t.level ~from ~radius;
     View.Builder.start canvas.builder ~floor:from.z;
+    let _ : bool = Visibility.claim canvas.visibility ~x:from.x ~y:from.y in
     draw_cell t canvas.builder ~from ~x:from.x ~y:from.y;
     View.Builder.take_as_under canvas.builder;
-    (* On a shared cell players see themselves first, then zombies: the first to
-       claim a cell is the one shown. *)
-    draw_player canvas ~from viewer;
-    draw_players canvas ~from Zombie t.players;
-    draw_players canvas ~from Human t.players;
     if viewer.role = Zombie
     then draw_tracks canvas t ~from ~max_age:t.max_age_of_tracks t.tracks;
-    draw_cells canvas t ~from 0
+    draw_cells canvas t ~from 0;
+    (* People hide nothing. On a shared cell players see themselves first, then zombies: the
+       first to occupy a cell is the one shown. *)
+    draw_player canvas ~from viewer;
+    draw_players canvas ~from Zombie t.players;
+    draw_players canvas ~from Human t.players
   ;;
 
   (* Humans hear their heart when a zombie is near, even behind a wall. *)

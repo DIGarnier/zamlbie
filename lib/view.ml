@@ -81,7 +81,7 @@ include (struct
      the stage, what is needed, the danger and the hint, then the time as 16 bits, and a byte
      for each of what is under the player, their catches and their countdown. Then 3
      bytes per visible cell: its position relative to the player, as two signed bytes, and
-     its tile. *)
+     its tile. Then the same for everyone who stands on one, starting with the player. *)
   type t = string
 
   let at_stage = 5
@@ -323,7 +323,9 @@ sig
   val motion : t -> motion
   val status : t -> status
 
-  (** Goes through the visible cells, with positions relative to the player. *)
+  (** Goes through the visible cells, with positions relative to the player, then through
+      those with someone again, for who it is. The cell of the player only comes for them:
+      what is under them is in the status. *)
   val iter : t -> f:(x:int -> y:int -> tile -> unit) -> unit
 
   val to_string : t -> string

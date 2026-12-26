@@ -340,11 +340,19 @@ let test_views () =
           | Human -> config.human_view_radius
           | Zombie -> config.zombie_view_radius
         in
-        let cells = ref [] in
+        let cells = ref []
+        and people = ref [] in
         View.iter view ~f:(fun ~x ~y tile ->
-          cells := ((x + pos.x, y + pos.y), tile) :: !cells);
+          let cell = ((x + pos.x, y + pos.y), tile) in
+          match tile with
+          | Human | Zombie -> people := cell :: !people
+          | _ ->
+            check "people come last" (!people = []);
+            cells := cell :: !cells);
+        let me = (pos.x, pos.y) in
+        check "not what is under them" (not (List.mem_assoc me !cells));
         let compare_cells (a, _) (b, _) = compare a b in
-        let positions = List.map fst (List.sort compare_cells !cells) in
+        let positions = me :: List.map fst !cells |> List.sort compare in
         check "each visible cell once" (positions = List.sort_uniq compare positions);
         test_sight level ~from:pos ~radius positions;
         check "floor" (View.floor view = pos.z);
@@ -366,25 +374,32 @@ let test_views () =
         List.iter
           (fun ((x, y), tile) ->
             let expected : View.tile =
-              if (x, y) = (pos.x, pos.y)
-              then (match role with Human -> Human | Zombie -> Zombie)
-              else if has Zombie (x, y)
-              then Zombie
-              else if has Human (x, y)
-              then Human
-              else (
-                match Level.get level ~x ~y ~z:pos.z with
-                | Empty -> Floor
-                | Wall | Outside -> Wall
-                | Glass -> Glass
-                | Stairs_up -> Stairs_up
-                | Stairs_down -> Stairs_down
-                | Exit -> Exit_closed
-                | Shelf -> Shelf
-                | Generator -> Generator { lamps = 0 })
+              match Level.get level ~x ~y ~z:pos.z with
+              | Empty -> Floor
+              | Wall | Outside -> Wall
+              | Glass -> Glass
+              | Stairs_up -> Stairs_up
+              | Stairs_down -> Stairs_down
+              | Exit -> Exit_closed
+              | Shelf -> Shelf
+              | Generator -> Generator { lamps = 0 }
             in
-            check "tile shown" (tile = expected))
-          !cells)
+            check "tile shown, even under someone" (tile = expected))
+          !cells;
+        (* Whoever is on a visible cell, whoever else is in front. *)
+        let expected =
+          List.filter_map
+            (fun cell ->
+              if cell = me
+              then Some (cell, match role with Human -> View.Human | Zombie -> Zombie)
+              else if has Zombie cell
+              then Some (cell, Zombie)
+              else if has Human cell
+              then Some (cell, Human)
+              else None)
+            positions
+        in
+        check "people shown" (List.sort compare_cells !people = expected))
       players;
     check "no view for strangers" (Game.view game canvas 99 = None)
   done

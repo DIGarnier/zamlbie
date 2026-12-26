@@ -66,14 +66,14 @@ include (struct
       memory : ground Memory.t;
       status : View.status;
       (* Row by row, [None] where the player sees nothing. *)
-      tiles : View.tile option iarray;
+      grounds : ground option iarray;
       characters : character list;
       before : before option
     }
 
   (* The scene that this one follows, on the same floor, and the move since. *)
   and before =
-    { old_tiles : View.tile option iarray;
+    { old_grounds : ground option iarray;
       old_memory : ground Memory.t;
       dx : int;
       dy : int
@@ -131,6 +131,7 @@ include (struct
       characters
   ;;
 
+  (* People are not part of the ground. *)
   let ground_of_tile : View.tile -> ground = function
     | Floor | Human | Zombie -> Floor
     | Wall -> Wall
@@ -146,24 +147,42 @@ include (struct
     | Tracks { freshness } -> Tracks { freshness }
   ;;
 
-  (* What is seen replaces what was known, except where someone stands in front. *)
-  let remember memory ~floor ~at_x ~at_y ~(under : View.tile) view =
+  let every_ground grounds ~f =
+    Iarray.iteri
+      (fun i ground ->
+        Option.iter (f ~x:((i mod side) - reach) ~y:((i / side) - reach)) ground)
+      grounds
+  ;;
+
+  (* What is seen replaces what was known. *)
+  let remember memory ~floor ~at_x ~at_y grounds =
     let memory = ref memory in
-    View.iter view ~f:(fun ~x ~y tile ->
-      let key = (floor, at_y + y, at_x + x) in
-      let see ground = memory := Memory.add key ground !memory in
-      match tile with
-      | (Human | Zombie) when x = 0 && y = 0 -> see (ground_of_tile under)
-      | Human | Zombie -> if not (Memory.mem key !memory) then see Floor
-      | Tracks _ -> see Floor
-      | tile -> see (ground_of_tile tile));
+    every_ground grounds ~f:(fun ~x ~y ground ->
+      let ground =
+        match ground with
+        | Tracks _ -> Floor
+        | ground -> ground
+      in
+      memory := Memory.add (floor, at_y + y, at_x + x) ground !memory);
     !memory
   ;;
 
   let of_view ?before view =
-    let tiles = Array.make (side * side) None in
+    let grounds = Array.make (side * side) None
+    and people = Array.make (side * side) None in
     View.iter view ~f:(fun ~x ~y tile ->
-      if is_inside ~x ~y then tiles.(index ~x ~y) <- Some tile);
+      if is_inside ~x ~y
+      then (
+        let i = index ~x ~y in
+        let someone role =
+          people.(i) <- Some role;
+          if x = 0 && y = 0 then grounds.(i) <- Some (ground_of_tile (View.status view).under)
+        in
+        match tile with
+        | Human -> someone Game.Human
+        | Zombie -> someone Zombie
+        | tile -> grounds.(i) <- Some (ground_of_tile tile)));
+    let grounds = Iarray.of_array grounds in
     let floor = View.floor view in
     let characters =
       List.concat
@@ -172,11 +191,9 @@ include (struct
              (List.init side (fun column ->
                 let x = column - reach
                 and y = row - reach in
-                let character role = [ { role; x; y; from_x = x; from_y = y } ] in
-                match tiles.(index ~x ~y) with
-                | Some View.Human -> character Game.Human
-                | Some Zombie -> character Zombie
-                | Some _ | None -> []))))
+                match people.(index ~x ~y) with
+                | Some role -> [ { role; x; y; from_x = x; from_y = y } ]
+                | None -> []))))
     in
     let characters =
       match (before, View.motion view) with
@@ -199,16 +216,15 @@ include (struct
         #(before.at_x + dx, before.at_y + dy, before.memory)
       | (Some _ | None), (Moved _ | Elsewhere) -> #(0, 0, Memory.empty)
     in
-    let memory = remember memory ~floor ~at_x ~at_y ~under:status.under view in
-    let tiles = Iarray.of_array tiles in
+    let memory = remember memory ~floor ~at_x ~at_y grounds in
     let is_moved = View.motion view <> Elsewhere in
     let before =
       match (before, View.motion view) with
       | Some before, Moved { dx; dy } when before.floor = floor && is_short ~dx ~dy ->
-        Some { old_tiles = before.tiles; old_memory = before.memory; dx; dy }
+        Some { old_grounds = before.grounds; old_memory = before.memory; dx; dy }
       | (Some _ | None), (Moved _ | Elsewhere) -> None
     in
-    { floor; at_x; at_y; is_moved; memory; status; tiles; characters; before }
+    { floor; at_x; at_y; is_moved; memory; status; grounds; characters; before }
   ;;
 
   let is_next ~before t = t.is_moved && before.status.stage = t.status.stage
@@ -218,9 +234,7 @@ include (struct
   let status t = t.status
 
   let ground t ~x ~y =
-    match if is_inside ~x ~y then Iarray.get t.tiles (index ~x ~y) else None with
-    | Some (Human | Zombie) when x = 0 && y = 0 -> Some (ground_of_tile t.status.under)
-    | tile -> Option.map ground_of_tile tile
+    if is_inside ~x ~y then Iarray.get t.grounds (index ~x ~y) else None
   ;;
 
   let find t memory ~x ~y =
@@ -233,13 +247,13 @@ include (struct
   let remembered t ~x ~y = find t t.memory ~x ~y
 
   let sight t ~x ~y =
-    let is_seen tiles ~x ~y =
-      is_inside ~x ~y && Option.is_some (Iarray.get tiles (index ~x ~y))
+    let is_seen grounds ~x ~y =
+      is_inside ~x ~y && Option.is_some (Iarray.get grounds (index ~x ~y))
     in
-    let is_seen_now = is_seen t.tiles ~x ~y in
+    let is_seen_now = is_seen t.grounds ~x ~y in
     let was_seen =
       match t.before with
-      | Some { old_tiles; dx; dy; _ } -> is_seen old_tiles ~x:(x + dx) ~y:(y + dy)
+      | Some { old_grounds; dx; dy; _ } -> is_seen old_grounds ~x:(x + dx) ~y:(y + dy)
       | None -> is_seen_now
     in
     match (was_seen, is_seen_now) with
@@ -277,8 +291,8 @@ sig
 
   val status : t -> View.status
 
-  (** Positions are relative to the player. [None] where the player sees nothing. The other
-      characters stand on [Floor]: the server doesn't say what is under them. *)
+  (** Positions are relative to the player. [None] where the player sees nothing. It is also
+      what is under the characters. *)
   val ground : t -> x:int -> y:int -> ground option
 
   (** What was there when the player last saw it, now or before, however far it is. *)

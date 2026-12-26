@@ -48,7 +48,10 @@ open struct
   let zombie = [ ".dd."; ".gy."; "gttg"; "gTTg"; ".kk."; ".k.k" ]
   let stairs_up = [ "..uu.."; ".uuuu."; "uu..uu"; "u....u" ]
 
-  (* A bookcase, a little higher than its cell. *)
+  (* A little higher than its cell, to show above the head of who repairs it. *)
+  let generator_height = 6
+
+  (* A bookcase, as high. *)
   let shelf = [ "wwwwww"; "wrcyrw"; "wrcyrw"; "wwwwww"; "wycrcw"; "wycrcw" ]
 
   (* Doors as high as the walls, with a no entry sign or the light of the day behind. *)
@@ -96,6 +99,19 @@ open struct
           | Daylight | Shelf | Barricade _ | Tracks _)
     | None -> false
   ;;
+
+  (* How high are the things that nobody should hide, in pixels from the front of their
+     cell. *)
+  let height_of_thing = function
+    | Some (Scene.Stairs_up | Stairs_down | Barricade _ | Tracks _) -> cell_height
+    | Some (Generator _) -> generator_height
+    | Some Shelf -> List.length shelf
+    | Some (Exit_closed | Exit_open) -> List.length open_door
+    | Some (Floor | Daylight | Wall | Glass) | None -> 0
+  ;;
+
+  (* How solid people are where one of these is behind them, or under their feet. *)
+  let see_through = 0.7
 
   let is_open = function
     | Some (Scene.Floor | Stairs_up | Stairs_down | Generator _ | Exit_closed | Exit_open
@@ -276,14 +292,16 @@ include (struct
       let works = lamps = View.lamps in
       let brightness = Float.max 0.5 (brightness (float x) (float y)) in
       let body = if works then mix metal lamp_on ~amount:0.4 else metal in
-      across ~from_dy:0 ~to_dy:(cell_height - 1) (fun ~dx ~dy ->
+      let top = cell_height - generator_height in
+      across ~from_dy:top ~to_dy:(cell_height - 1) (fun ~dx ~dy ->
         let is_side = dx = 0 || dx = cell_width - 1 in
         let color =
-          match dy with
+          match dy - top with
           | 0 -> if dx < lamps then lamp_on else lamp_off
-          | 1 -> scale (if is_side then 0.8 else 1.) body
+          | 1 | 3 -> scale (if is_side then 0.8 else 1.) body
           (* An engine behind a grid. *)
-          | 2 -> if is_side then scale 0.8 body else if dx mod 2 = 1 then lamp_off else body
+          | 2 | 4 ->
+            if is_side then scale 0.8 body else if dx mod 2 = 1 then lamp_off else body
           | _ -> scale 0.45 body
         in
         paint t ~x ~y ~dx ~dy (scale brightness color))
@@ -442,6 +460,15 @@ include (struct
     let #(draw_low, draw_high) =
       scenery t ~theme ~ground ~known ~opacity ~brightness ~shine
     in
+    (* Pixels from the corner of the cell the player is on. *)
+    let is_on_something ~dx ~dy =
+      let down i size = if i >= 0 then i / size else ((i + 1) / size) - 1 in
+      let x = down dx cell_width
+      and y = down dy cell_height in
+      let from_front = ((y + 1) * cell_height) - dy in
+      height_of_thing (ground ~x ~y) >= from_front
+      || height_of_thing (ground ~x ~y:(y + 1)) >= from_front + cell_height
+    in
     let draw_character ({ role; x; y; _ } as character : Scene.character) =
       let is_player = x = 0 && y = 0 in
       let #(at_x, at_y) = on_the_way ~progress character in
@@ -462,15 +489,19 @@ include (struct
         if is_player && not is_end
         then paint ~dx:(left + dx) ~dy:(top + feet + 1) ~opacity:0.8 gold
       done;
-      let brightness = Float.max 0.5 (brightness at_x at_y) in
-      paint_pattern
-        t
-        ~x:0
-        ~y:0
-        ~dx:(left + 1)
-        ~dy:(top + feet + 1 - List.length pattern)
-        ~shirt:(if is_player then gold else shirt)
-        ~brightness
+      let brightness = Float.max 0.5 (brightness at_x at_y)
+      and shirt = if is_player then gold else shirt in
+      List.iteri
+        (fun row line ->
+          String.iteri
+            (fun column letter ->
+              let dx = left + 1 + column
+              and dy = top + feet + 1 - List.length pattern + row in
+              let opacity = if is_on_something ~dx ~dy then see_through else 1. in
+              Option.iter
+                (fun color -> paint ~dx ~dy ~opacity (scale brightness color))
+                (ink ~shirt letter))
+            line)
         pattern
     in
     (* From the back to the front. *)

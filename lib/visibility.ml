@@ -26,8 +26,9 @@ include (struct
   let stride = (2 * reach) + 1
 
   type t =
-    { (* [marks.(cell)] is [seen] if the cell is visible in the current scan and
-         [seen + 1] if it was also claimed; anything lower is from older scans. *)
+    { (* [marks.(cell)] is [seen] if the cell is visible in the current scan, [seen + 1] if
+         it was also claimed, and [seen + 2] if it was also occupied; anything lower is from
+         older scans. *)
       marks : int array;
       mutable seen : int;
       (* The visible cells are [cells.(0) .. cells.(count - 1)]. *)
@@ -191,7 +192,7 @@ include (struct
   ;;
 
   let[@zero_alloc] scan t level ~(from : Level.pos) ~radius =
-    t.seen <- t.seen + 2;
+    t.seen <- t.seen + 3;
     t.count <- 0;
     t.from_x <- from.x;
     t.from_y <- from.y;
@@ -202,7 +203,8 @@ include (struct
     forget_lone_walls t level ~z:from.z
   ;;
 
-  let[@zero_alloc] claim t ~x ~y =
+  (* Raises the mark of a cell if it is visible and has a lower one. *)
+  let[@inline] [@zero_alloc] raise_mark t ~x ~y mark =
     let dx = x - t.from_x
     and dy = y - t.from_y in
     dx >= -reach
@@ -211,10 +213,14 @@ include (struct
     && dy <= reach
     &&
     let cell = ((dy + reach) * stride) + dx + reach in
-    t.marks.(cell) = t.seen
-    && (t.marks.(cell) <- t.seen + 1;
+    t.marks.(cell) >= t.seen
+    && t.marks.(cell) < mark
+    && (t.marks.(cell) <- mark;
         true)
   ;;
+
+  let[@zero_alloc] claim t ~x ~y = raise_mark t ~x ~y (t.seen + 1)
+  let[@zero_alloc] occupy t ~x ~y = raise_mark t ~x ~y (t.seen + 2)
 
   let max_cells = stride * stride
 
@@ -244,9 +250,14 @@ sig
   [@@zero_alloc]
 
   (** [claim t ~x ~y] is true if the cell is visible and is being claimed for the
-      first time since the last scan. It lets several things standing on one cell
-      settle which of them is shown. *)
+      first time since the last scan. It lets several things that are on the ground of one
+      cell settle which of them is shown. *)
   val claim : t -> x:int -> y:int -> bool
+  [@@zero_alloc]
+
+  (** The same for those who stand there, whatever is under them. All the claims must be made
+      before. *)
+  val occupy : t -> x:int -> y:int -> bool
   [@@zero_alloc]
 
   (** The most cells a scan can find. *)

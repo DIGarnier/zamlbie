@@ -30,8 +30,9 @@ The client draws what the server sends, and what it remembers:
 - `News` compares two scenes to tell what just happened: who the player is when the game
   starts, that they were caught, that the exits are open.
 - `Picture` turns a scene into pixels, two per terminal cell. A wall is drawn low when the
-  player sees what is behind it, so nothing that was sent is ever hidden. Remembered places
-  are dim and colder: they may have changed since.
+  player sees what is behind it, so nothing that was sent is ever hidden. People are partly
+  transparent in front of things that matter, such as generators and stairs. Remembered
+  places are dim and colder: they may have changed since.
   `test/test_picture.ml` checks that, whatever the tiles.
 
 The client is never told where on the map it is. An update says how far the player went
@@ -127,7 +128,7 @@ Every message is a byte telling what it is, followed by its content
 |---|---|
 | `J` id | joined, with this player id (decimal) |
 | `R` text | rejected, with the reason: the game started or ended while the player was connecting. Those who come later get an HTTP error, 409 or 404, instead of a websocket |
-| `U` floor motion status cells | what the player sees: the floor, how far they went in x and y since their last update (two signed 16 bit numbers, both -32768 in the first update of a game), the status, then 3 bytes per visible cell, its x and y relative to the player (signed) and its tile (`lib/view.ml`) |
+| `U` floor motion status cells | what the player sees: the floor, how far they went in x and y since their last update (two signed 16 bit numbers, both -32768 in the first update of a game), the status, then 3 bytes per visible cell, its x and y relative to the player (signed) and its tile, then the same for each visible player, who hides nothing (`lib/view.ml`) |
 | `G` standing | game over: what became of the player (`E`scaped, `I`nfected, `L`eft behind, or first `Z`ombie), whether they are ready for the next game (`R` or `-`), then 10 numbers of 16 bits: how many escaped, were infected and were left behind, how many humans the player caught, the games played, their points, the most points anyone has, how many players are there, how many are ready, and in how many seconds the next game starts (65535 if it waits). Sent again when any of it changes. A `U` means that the next game has started |
 
 The status is what players know besides what they see, in 9 bytes: whether they wait, play or
