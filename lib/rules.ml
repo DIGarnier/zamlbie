@@ -68,11 +68,15 @@ let load t =
 ;;
 
 (* These were chosen by letting simulated players play thousands of games, with zombies who
-   chase and others who wait at the exits: when humans hesitate a quarter of the time they
-   see a zombie, between 4 and 6 in 10 escape, from 2 players to 20. *)
+   chase, or follow tracks, and others who wait at the exits: when humans hesitate a quarter
+   of the time they see a zombie, about half of them escape, from 2 players (a little less) to
+   20 (a little more). *)
 
 (** How many generators must work for the exits to open. *)
-let generators_needed t = if (config t).max_player_count < 8 then 2 else 3
+let generators_needed t =
+  let count = (config t).max_player_count in
+  if count < 4 then 2 else if count < 8 then 3 else 4
+;;
 
 (** There are more, or else zombies would only have to guard the last ones. *)
 let generators t = generators_needed t + 2
@@ -81,7 +85,7 @@ let generators t = generators_needed t + 2
     to be in the way of zombies until they have broken it. *)
 let shelves t =
   let { Game_t.width; height; _ } = config t in
-  Int.max 1 (width * height / 60)
+  Int.max 1 (width * height / 35)
 ;;
 
 (** Enough for zombies not to be able to guard them all. *)
@@ -91,16 +95,23 @@ let exits = 4
     or else they would only have to wait in front of the exits. *)
 let daylight = 2
 
-(** How far zombies hear someone repair a generator on their floor, in cells. *)
-let hearing = 7
-
 (** How many ticks something that takes so many [seconds] lasts. *)
 let ticks t ~seconds =
   Int.max 1 (Float.to_int (Float.ceil (seconds /. (config t).tick_delta)))
 ;;
 
+(** How long humans can stay in it in all, before they count as out: nobody should have to
+    wait for those who are safe already. *)
+let max_ticks_in_light t = ticks t ~seconds:5.
+
+(** For how long zombies can follow the tracks of a human. *)
+let max_age_of_tracks t = ticks t ~seconds:8.
+
+(** How far zombies hear someone repair a generator on their floor, in cells. *)
+let hearing = 7
+
 (** The work to repair a generator, in ticks for one human. *)
 let repair_work t = ticks t ~seconds:6.
 
 (** The work to break a barricade, in ticks for one zombie. *)
-let barricade_work t = ticks t ~seconds:3.
+let barricade_work t = ticks t ~seconds:4.

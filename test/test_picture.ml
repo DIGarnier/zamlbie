@@ -11,7 +11,8 @@ let generator lamps = View.Generator { lamps }
 let tiles =
   [ View.Floor; Wall; Glass; Stairs_up; Stairs_down; Human; Zombie; Exit_closed; Exit_open;
     Daylight;    generator 0; generator View.lamps; Shelf;
-    Barricade { planks = 1 }; Barricade { planks = View.planks }
+    Barricade { planks = 1 }; Barricade { planks = View.planks };
+    Tracks { freshness = 1 }; Tracks { freshness = View.freshest }
   ]
 ;;
 
@@ -19,10 +20,21 @@ let tiles =
 let width = 140
 let height = 100
 
-let view ?(floor = 0) ?moved ?(danger = 0) cells =
-  let builder = View.Builder.create ~max_cells:(List.length cells) in
+let view
+  ?(floor = 0)
+  ?moved
+  ?(danger = 0)
+  ?(stage = View.Playing)
+  ?(needed = 1)
+  ?(catches = 0)
+  ?(under = View.Floor)
+  cells
+  =
+  let builder = View.Builder.create ~max_cells:(1 + List.length cells) in
   View.Builder.start builder ~floor;
-  View.Builder.set_status builder Playing ~needed:1 ~danger ~seconds_left:9;
+  View.Builder.set_status builder stage ~needed ~danger ~seconds_left:9 ~catches;
+  View.Builder.add builder ~x:0 ~y:0 under;
+  View.Builder.take_as_under builder;
   Option.iter (fun (dx, dy) -> View.Builder.set_moved builder ~dx ~dy) moved;
   List.iter (fun ((x, y), tile) -> View.Builder.add builder ~x ~y tile) cells;
   View.Builder.finish builder
@@ -33,11 +45,14 @@ let scene ?floor cells = Scene.of_view (view ?floor cells)
 let draw scene = Picture.draw scene ~width ~height
 let draw_still cells = draw (scene cells)
 
+(* Enough for a few cells around the player. *)
+let draw_small scene = Picture.draw scene ~width:70 ~height:50
+
 (* How many pixels anyone would say are different. *)
 let differences a b =
   let count = ref 0 in
-  for y = 0 to height - 1 do
-    for x = 0 to width - 1 do
+  for y = 0 to Picture.height a - 1 do
+    for x = 0 to Picture.width a - 1 do
       let a = Picture.pixel a ~x ~y
       and b = Picture.pixel b ~x ~y in
       if abs (a.r - b.r) + abs (a.g - b.g) + abs (a.b - b.b) >= 24 then incr count
@@ -70,7 +85,7 @@ let test_nothing_is_hidden () =
   for _ = 1 to 700 do
     let cells = random_cells () in
     let floor = int 50 in
-    let picture = draw (scene ~floor cells) in
+    let picture = draw_small (scene ~floor cells) in
     let position, tile = List.nth cells (int (List.length cells)) in
     List.iter
       (fun other ->
@@ -79,17 +94,23 @@ let test_nothing_is_hidden () =
           let changed =
             List.map (fun (p, t) -> (p, if p = position then other else t)) cells
           in
-          let n = differences picture (draw (scene ~floor changed)) in
+          let n = differences picture (draw_small (scene ~floor changed)) in
           let pair = (min tile other, max tile other) in
           let before = Option.value (Hashtbl.find_opt least pair) ~default:max_int in
           Hashtbl.replace least pair (min before n)))
       tiles
   done;
-  check "all pairs of tiles were compared" (Hashtbl.length least = 105);
+  check "all pairs of tiles were compared" (Hashtbl.length least = 136);
   (* Someone in front of a cell already hides half of its 24 pixels, and a few others look
-     alike by chance. *)
+     alike by chance. Tracks are only two feet on the floor. *)
   Hashtbl.iter
-    (fun _ n -> check (Printf.sprintf "a tile can hardly be seen: %d pixels" n) (n >= 8))
+    (fun pair n ->
+      let enough =
+        match pair with
+        | View.Floor, View.Tracks _ | Tracks _, Tracks _ -> 2
+        | _ -> 8
+      in
+      check (Printf.sprintf "a tile can hardly be seen: %d pixels" n) (n >= enough))
     least
 ;;
 
@@ -99,8 +120,9 @@ let test_lamps () =
     let cells = random_cells () in
     let position, _ = List.nth cells (int (List.length cells)) in
     let picture lamps =
-      draw_still
-        (List.map (fun (p, t) -> (p, if p = position then generator lamps else t)) cells)
+      List.map (fun (p, t) -> (p, if p = position then generator lamps else t)) cells
+      |> scene
+      |> draw_small
     in
     for lamps = 1 to View.lamps do
       check "a lamp can be seen" (differences (picture (lamps - 1)) (picture lamps) >= 1)
@@ -253,10 +275,195 @@ let test_gliding () =
   let shirt picture = Picture.pixel picture ~x:(width / 2) ~y:(height / 2) in
   check "the player stays" (shirt start = shirt half && shirt half = shirt arrived);
   check "it moves" (differences start half > 100 && differences half arrived > 100);
-  check "it arrives" (differences arrived (draw_still cells) = 0)
+  (* All that differs is a column that was seen before, now in the dark. *)
+  let still = draw_still cells in
+  let left = differences arrived still in
+  check "it arrives" (left > 100 && left <= 9 * 24);
+  for y = 0 to height - 1 do
+    for x = (width / 2) - (4 * 6) to width - 1 do
+      check "nothing else" (Picture.pixel arrived ~x ~y = Picture.pixel still ~x ~y)
+    done
+  done
+;;
+
+(* A walk through real games: what the scene remembers must be what was last seen in each
+   place, found here with the positions that the client is never told. *)
+let test_memory () =
+  let config =
+    { Config.default_game_config with max_player_count = 6; staircases_per_floor = 6 }
+  in
+  let rules = Result.get_ok (Rules.validate config) in
+  let canvas = Game.canvas () in
+  let compared = ref 0
+  and behind = ref 0
+  and climbed = ref 0
+  and opened = ref 0 in
+  for _ = 1 to 30 do
+    let game = ref (Game.start ~rng rules (List.init 6 Fun.id)) in
+    let known = Hashtbl.create 1000 in
+    let scene = ref None
+    and from = ref None in
+    let look (me : Game.player) =
+      let { Level.x = px; y = py; z } = me.pos in
+      let view = Option.get (Game.view ?last_seen_from:!from !game canvas 0) in
+      if Option.fold !from ~none:false ~some:(fun (from : Level.pos) -> from.z <> z)
+      then incr climbed;
+      from := Some me.pos;
+      let now = Scene.of_view ?before:!scene view in
+      scene := Some now;
+      let is_open = (View.status view).needed = 0 in
+      View.iter view ~f:(fun ~x ~y tile ->
+        let key = (px + x, py + y, z) in
+        match tile with
+        | (Human | Zombie) when (x, y) = (0, 0) ->
+          Hashtbl.replace known key (View.status view).under
+        | Human | Zombie -> if not (Hashtbl.mem known key) then Hashtbl.add known key Floor
+        | Tracks _ -> Hashtbl.replace known key Floor
+        | tile -> Hashtbl.replace known key tile);
+      for y = -30 to 30 do
+        for x = -30 to 30 do
+          let expected : Scene.ground option =
+            match Hashtbl.find_opt known (px + x, py + y, z) with
+            | None -> None
+            | Some (Floor | Human | Zombie | Tracks _) -> Some Floor
+            | Some Wall -> Some Wall
+            | Some Glass -> Some Glass
+            | Some Stairs_up -> Some Stairs_up
+            | Some Stairs_down -> Some Stairs_down
+            | Some (Generator { lamps }) -> Some (Generator { lamps })
+            | Some Exit_closed ->
+              if is_open then incr opened;
+              Some (if is_open then Exit_open else Exit_closed)
+            | Some Exit_open -> Some Exit_open
+            | Some Daylight -> Some Daylight
+            | Some Shelf -> Some Shelf
+            | Some (Barricade { planks }) -> Some (Barricade { planks })
+          in
+          let remembered = Scene.remembered now ~x ~y in
+          check "remembers what was seen" (remembered = expected);
+          if expected <> None
+          then (
+            incr compared;
+            if Scene.ground now ~x ~y = None then incr behind)
+        done
+      done
+    in
+    let rec walk count =
+      match List.find_opt (fun (p : Game.player) -> p.id = 0) !game.players with
+      | None -> ()
+      | Some _ when count = 0 -> ()
+      | Some me ->
+        look me;
+        let hint id = (View.status (Option.get (Game.view !game canvas id))).hint in
+        let moves id : Game.move option =
+          match hint id with
+          | _ when int 4 = 0 -> Some (List.nth [ `Up; `Down; `Left; `Right ] (int 4))
+          | None -> None
+          | Some (_, dx, dy) ->
+            if dy = 0 || (dx <> 0 && int 2 = 0)
+            then Some (if dx > 0 then `Right else `Left)
+            else Some (if dy > 0 then `Down else `Up)
+        in
+        game := Game.step !game ~moves ~drops:(fun _ -> int 5 = 0) ~elapsed:0.;
+        walk (count - 1)
+    in
+    walk 100
+  done;
+  check
+    (Printf.sprintf "walks were varied: %d %d %d %d" !compared !behind !climbed !opened)
+    (!behind * 2 > !compared && !climbed > 20 && !opened > 100);
+  (* What is remembered is drawn, but not like what is seen. *)
+  let cells = [ ((-3, 0), View.Floor); ((0, 0), Human); ((3, 0), Wall) ] in
+  let before = scene cells in
+  let after = Scene.of_view ~before (view ~moved:(0, 0) [ ((0, 0), Human) ]) in
+  let again = Scene.of_view ~before (view [ ((0, 0), Human) ]) in
+  let count = differences (draw after) (draw again) in
+  check "remembered" (count >= 40);
+  check "darker" (differences (draw after) (draw before) >= 40);
+  check "a new game" (Scene.remembered again ~x:3 ~y:0 = None)
+;;
+
+(* What is announced, and what is advised. *)
+let test_news () =
+  let cells ?(around = []) role = ((0, 0), role) :: around in
+  let human = cells View.Human
+  and zombie = cells View.Zombie in
+  let between before now = News.between (Some (Scene.of_view before)) (Scene.of_view now) in
+  let first now = News.between None (Scene.of_view now) in
+  let still = (0, 0) in
+  let has word text =
+    let text = Option.value text ~default:"" in
+    let length = String.length word in
+    List.exists
+      (fun i -> String.sub text i length = word)
+      (List.init (Int.max 0 (String.length text - length + 1)) Fun.id)
+  in
+  check "human" (has "HUMAN" (first (view human)));
+  check "zombie" (has "ZOMBIE" (first (view zombie)));
+  check "not in the lobby" (first (view ~stage:Waiting human) = None);
+  check "when it starts" (has "HUMAN" (between (view ~stage:Waiting human) (view human)));
+  check "nothing new" (between (view human) (view ~moved:still human) = None);
+  check "caught" (has "caught!" (between (view human) (view ~moved:still zombie)));
+  check
+    "a catch"
+    (has "You caught" (between (view zombie) (view ~moved:still ~catches:1 zombie)));
+  check
+    "not the same twice"
+    (between (view ~catches:1 zombie) (view ~moved:still ~catches:1 zombie) = None);
+  check
+    "one more"
+    (has "1 generator to go" (between (view ~needed:2 human) (view ~moved:still human)));
+  check
+    "open"
+    (has "open" (between (view human) (view ~moved:still ~needed:0 human))
+     && has "Stop" (between (view zombie) (view ~moved:still ~needed:0 zombie)));
+  let out = view ~stage:Watching human in
+  check "out" (has "escaped" (between (view human) out));
+  check "someone else to watch" (between out out = None);
+  let advice ?under (role : View.tile) around = News.advice (Scene.of_view (view ?under (cells ~around role))) in
+  let at_side (tile : View.tile) = [ ((0, 1), tile) ] in
+  check "repairing" (has "Repairing" (advice Human (at_side (generator 2))));
+  check "repaired" (advice Human (at_side (generator View.lamps)) = None);
+  check "not on the corner" (advice Human [ ((1, 1), generator 2) ] = None);
+  check "zombies don't repair" (advice Zombie (at_side (generator 2)) = None);
+  check "shelf" (has "SPACE" (advice Human (at_side Shelf)));
+  check "on it" (has "SPACE" (advice ~under:Shelf Human []));
+  check "not for zombies" (advice ~under:Shelf Zombie [] = None);
+  let barricade = at_side (Barricade { planks = 1 }) in
+  check "breaking" (has "Breaking" (advice Zombie barricade) && advice Human barricade = None);
+  check "light" (has "Safe" (advice ~under:Daylight Human []));
+  (* The line and what matters in it fit in 80 columns. *)
+  let line ?under ?(needed = 4) ~hint role around =
+    let builder = View.Builder.create ~max_cells:10 in
+    View.Builder.start builder ~floor:0;
+    View.Builder.add builder ~x:0 ~y:0 (Option.value under ~default:View.Floor);
+    View.Builder.take_as_under builder;
+    View.Builder.set_status builder Playing ~needed ~danger:0 ~seconds_left:754 ~catches:0;
+    (let way, dx, dy = hint in
+     View.Builder.set_hint builder way ~dx ~dy);
+    List.iter (fun ((x, y), tile) -> View.Builder.add builder ~x ~y tile) (cells ~around role);
+    News.status_line (Scene.of_view (View.Builder.finish builder))
+  in
+  let is what expected line =
+    check (Printf.sprintf "%s: %s" what line) (line = expected && Notty.I.(width (string Notty.A.empty line)) < 80)
+  in
+  is
+    "human"
+    "12:34 HUMAN | Repair 4 generators: ↗ stairs down | SPACE drops the shelf"
+    (line ~hint:(By_stairs_down, 1, -1) Human (at_side Shelf));
+  is
+    "zombie"
+    "12:34 ZOMBIE | They need 1 generator | Noise: ← stairs up | Breaking the shelf"
+    (line ~needed:1 ~hint:(By_stairs_up, -1, 0) Zombie barricade);
+  is
+    "way out"
+    "12:34 HUMAN | Get out: ↓ | Safe in the daylight, and soon out"
+    (line ~needed:0 ~under:Daylight ~hint:(Straight, 0, 1) Human [])
 ;;
 
 let () =
+  test_memory ();
+  test_news ();
   test_moves ();
   test_gliding ();
   test_nothing_is_hidden ();

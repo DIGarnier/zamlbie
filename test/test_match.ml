@@ -55,7 +55,9 @@ let choose_move view : Game.move option =
 type report =
   { standing : Standing.t;
     last_view : View.t;
-    watched : int
+    watched : int;
+    (* Whether they were seen in the light of an open exit. *)
+    was_lit : bool
   }
 
 let cells view =
@@ -79,13 +81,14 @@ type rest =
 (* Plays until they are sent away or leave, and reports on every game. Some won't leave the
    building, for the others to have someone to watch. *)
 let take_part ~stays ~rest game_match seat =
+  let was_lit = ref false in
   let rec watch reports (last : View.t option) ~watched =
     match Match.Seat.next_screen seat with
     | Aborted -> (`Sent_away, List.rev reports)
     | Game_over standing ->
       check "not ready yet" (not standing.is_ready);
       let last_view = Option.get last in
-      let reports = { standing; last_view; watched } :: reports in
+      let reports = { standing; last_view; watched; was_lit = !was_lit } :: reports in
       (match rest standing with
        | Leave -> (`Left, List.rev reports)
        | Again ->
@@ -94,6 +97,7 @@ let take_part ~stays ~rest game_match seat =
        | Sleep -> wait reports ~is_ready:false)
     | View view ->
       let stage view = (View.status view).stage in
+      if stage view = Playing && (View.status view).under = Daylight then was_lit := true;
       (match (Option.map stage last, stage view) with
        (* The last to join may not have had to wait. *)
        | None, (Waiting | Playing) | Some Waiting, Waiting | Some Playing, Playing -> ()
@@ -133,6 +137,7 @@ let take_part ~stays ~rest game_match seat =
       wait reports ~is_ready
     | View view ->
       check "a new game" (is_ready && View.motion view = Elsewhere);
+      was_lit := false;
       check "from the start" ((View.status view).stage = Playing);
       watch reports (Some view) ~watched:0
   in
@@ -279,7 +284,7 @@ let () =
           check "all were caught by someone" (catches >= count Infected);
           check
             "who stays doesn't escape"
-            (List.for_all (fun r -> fate r <> Escaped) first_two);
+            (List.for_all (fun r -> fate r <> Escaped || r.was_lit) first_two);
           (* All who watch see what one who is inside sees. *)
           let inside = List.filter (fun r -> fate r = Left_behind) there in
           List.iter

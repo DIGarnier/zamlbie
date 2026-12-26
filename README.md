@@ -22,18 +22,22 @@ Zamlbie is a networked multiplayer TUI (Text-based User Interface) zombie infect
 
 ## Client Rendering
 
-The client draws what the server sends, no more and no less:
+The client draws what the server sends, and what it remembers:
 
-- `Scene` holds what there is around the player, and where everyone came from. Each update
-  makes the next scene from the one before, in the order they came: it is the place to
-  add more later, such as cells that were seen before.
+- `Scene` holds what there is around the player, where everyone came from, and the places
+  that were seen before in this game. Each update makes the next scene from the one before,
+  in the order they came. Characters and their tracks are never remembered.
+- `News` compares two scenes to tell what just happened: who the player is when the game
+  starts, that they were caught, that the exits are open.
 - `Picture` turns a scene into pixels, two per terminal cell. A wall is drawn low when the
-  player sees what is behind it, so nothing that was sent is ever hidden.
+  player sees what is behind it, so nothing that was sent is ever hidden. Remembered places
+  are dim and colder: they may have changed since.
   `test/test_picture.ml` checks that, whatever the tiles.
 
 The client is never told where on the map it is. An update says how far the player went
 since the last one they got: nowhere if they walked into a wall, and further than a cell if
-the server skipped updates because the connection was slow. That makes the ground scroll.
+the server skipped updates because the connection was slow. That makes the ground scroll,
+and tells how remembered places are now placed around the player.
 Nor is it told who is who: other characters glide from a cell where there was someone.
 
 ## Server Architecture
@@ -126,9 +130,9 @@ Every message is a byte telling what it is, followed by its content
 | `U` floor motion status cells | what the player sees: the floor, how far they went in x and y since their last update (two signed 16 bit numbers, both -32768 in the first update of a game), the status, then 3 bytes per visible cell, its x and y relative to the player (signed) and its tile (`lib/view.ml`) |
 | `G` standing | game over: what became of the player (`E`scaped, `I`nfected, `L`eft behind, or first `Z`ombie), whether they are ready for the next game (`R` or `-`), then 10 numbers of 16 bits: how many escaped, were infected and were left behind, how many humans the player caught, the games played, their points, the most points anyone has, how many players are there, how many are ready, and in how many seconds the next game starts (65535 if it waits). Sent again when any of it changes. A `U` means that the next game has started |
 
-The status is what players know besides what they see, in 6 bytes: whether they wait, play or
-watch, the generators to repair, how close danger is, which way to go, and the seconds left
-(16 bits). As the client must never be told where things are, danger is only a number from 0
+The status is what players know besides what they see, in 8 bytes: whether they wait, play or
+watch, the generators to repair, how close danger is, which way to go, the seconds left
+(16 bits), the tile they stand on, and how many humans they caught. As the client must never be told where things are, danger is only a number from 0
 to 3, and a way to go is one of 8 directions, sometimes by a staircase.
 
 The client sends `u`, `d`, `l` or `r` to move, `b` to drop a shelf, `p` to play again and `q`
@@ -297,32 +301,43 @@ dune exec client -- join 123
 Everyone wins or loses for themselves: humans must get out, and the zombie that starts the
 game must not let them.
 
-1. Two **generators** must be repaired to open the exits, or three in games of 8 players or
-   more. There are always two more than that in the building
+1. Two **generators** must be repaired to open the exits, three from 4 players on, and four
+   from 8 on. There are always two more than that in the building
 2. A human **repairs** the generator they stand next to, in 6 seconds. Two or three together
    are faster. What was done is kept if they leave. Its lamps show how far it is
 3. The 4 **exits** are at the edges of the ground floor. Once they are open, a human who walks
    into one is out, and watches the others. **Daylight** comes in, 2 steps far: humans are
-   safe in it, and zombies can't go there. They can't just wait in front of the exits
+   safe in it, and zombies can't go there. They can't just wait in front of the exits.
+   Nor can humans stay there: after 5 seconds in the light, in all, they count as out
 4. **Time runs against humans**: those who are still inside at the end have lost
 5. A human who ends up on the same cell as a zombie is **infected**, and becomes one. So is
    one who swaps places with a zombie: there is no slipping past
 6. Humans can drop each **shelf** once, when they are on it or next to it. It blocks the way
-   for zombies, but not for humans, who climb over. A zombie next to it breaks it in 3
+   for zombies, but not for humans, who climb over. A zombie next to it breaks it in 4
    seconds, and several do it faster
 7. Zombies **hear** repairs within 7 cells on their floor, and everywhere when a generator
    starts to work. An arrow tells them which way
-8. Humans feel their **heart** beat when a zombie is near on their floor, even behind a wall:
+8. Zombies see the **tracks** of humans, for 8 seconds: red feet on the floor, brighter as
+   they are fresh. Humans don't see them
+9. Humans feel their **heart** beat when a zombie is near on their floor, even behind a wall:
    the edges of the screen turn red. It doesn't tell where the zombie is
 
 The last line of the screen tells humans which way the next generator or exit is, and
-zombies which way noise comes from. They have to find the exits themselves. It is in a
-straight line: walls are for the player to find a way around. If it is on another floor, the
-arrow points to a staircase.
+zombies which way noise comes from. They have to find the exits themselves. The arrow is the
+start of the shortest way to walk there, and says so when it goes by a staircase. Staircases
+can't be entered from behind, so that who arrives by one and goes on isn't taken back.
+
+Places that were seen stay on the screen, in the dark. What is there may have changed.
+
+![A human among the places they remember, and a zombie among the tracks of humans](img/memory.png)
+
+What happens is announced at the top: who you are, that a generator works, that you caught
+someone.
 
 How many generators there are and how long they take is in `Rules`. Simulated players chose
 the numbers, some with zombies that wait near the exits: when humans hesitate a quarter of
-the time they see a zombie, between 4 and 6 in 10 escape, from 2 players to 20.
+the time they see a zombie, about half of them escape, from 2 players (a little less) to 20
+(a little more).
 
 ### Playing again
 
@@ -348,7 +363,7 @@ Points add up from game to game.
 5. Doors are opened again, so that zombies never have to go through the light of the exits.
 6. Windows are added, which let players see each other through walls that they must walk
    around.
-7. Shelves are put in doorways, one for 60 cells, where they block a way once dropped.
+7. Shelves are put in doorways, one for 35 cells, where they block a way once dropped.
 
 `test/test_core.ml` checks all of this on thousands of random maps.
 

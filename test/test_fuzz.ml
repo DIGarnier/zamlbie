@@ -21,16 +21,18 @@ let decode phase message =
 ;;
 
 (* The format of updates, written a second time on purpose: 'U', the floor, the motion, the
-   stage, what is needed, the danger, the hint and the time, then the cells. *)
+   stage, what is needed, the danger, the hint, the time, what is under the player and their
+   catches, then the cells. *)
 let is_update message =
   let length = String.length message in
   let rec tiles_are_known at =
-    at >= length || (Char.code message.[at] <= 20 && tiles_are_known (at + 3))
+    at >= length || (Char.code message.[at] <= 23 && tiles_are_known (at + 3))
   in
-  length >= 12
+  length >= 14
   && message.[0] = 'U'
-  && length mod 3 = 0
-  && tiles_are_known 14
+  && length mod 3 = 2
+  && tiles_are_known 16
+  && message.[12] <= '\023'
   && message.[6] <= '\002'
   && message.[8] <= '\003'
   && Char.code message.[9] <= 27
@@ -51,7 +53,7 @@ let attack (type p) (phase : p Protocol.phase) message =
        View.iter view ~f:(fun ~x ~y _ ->
          if abs x > 128 || abs y > 128 then fail "impossible position" message;
          incr cells);
-       if String.length message <> 12 + (3 * !cells) then fail "cells were lost" message;
+       if String.length message <> 14 + (3 * !cells) then fail "cells were lost" message;
        if int 100 = 0
        then (
          let scene = Scene.of_view ~before:!before view in
@@ -87,14 +89,15 @@ let random_string length = String.init length (fun _ -> Char.chr (int 256))
 
 let random_view () =
   let count = int 100 in
-  let builder = View.Builder.create ~max_cells:count in
+  let builder = View.Builder.create ~max_cells:(count + 1) in
   let tiles =
     [| View.Floor; Wall; Glass; Stairs_up; Stairs_down; Human; Zombie; Exit_closed; Exit_open;
-       Daylight; Generator { lamps = int 7 }; Shelf; Barricade { planks = 1 + int 3 }
+       Daylight; Generator { lamps = int 7 }; Shelf; Barricade { planks = 1 + int 3 };
+       Tracks { freshness = 1 + int 3 }
     |]
   in
   let cells =
-    List.init count (fun _ -> (int 21 - 10, int 21 - 10, tiles.(int 13)))
+    List.init count (fun _ -> (int 21 - 10, int 21 - 10, tiles.(int 14)))
   in
   let floor = int 50 in
   View.Builder.start builder ~floor;
@@ -110,8 +113,12 @@ let random_view () =
   let stage = [| View.Waiting; Playing; Watching |].(int 3)
   and needed = int 256
   and danger = int 4
-  and seconds_left = int 65_536 in
-  View.Builder.set_status builder stage ~needed ~danger ~seconds_left;
+  and seconds_left = int 65_536
+  and catches = int 256
+  and under = tiles.(int 14) in
+  View.Builder.set_status builder stage ~needed ~danger ~seconds_left ~catches;
+  View.Builder.add builder ~x:0 ~y:0 under;
+  View.Builder.take_as_under builder;
   let hint =
     let way = [| View.Straight; By_stairs_up; By_stairs_down |].(int 3) in
     match (int 3 - 1, int 3 - 1) with
@@ -125,7 +132,7 @@ let random_view () =
   let read = ref [] in
   View.iter view ~f:(fun ~x ~y tile -> read := (x, y, tile) :: !read);
   if List.rev !read <> cells || View.floor view <> floor || View.motion view <> motion
-     || View.status view <> { stage; needed; danger; hint; seconds_left }
+     || View.status view <> { stage; needed; danger; hint; seconds_left; under; catches }
   then failwith "view changed";
   view
 ;;

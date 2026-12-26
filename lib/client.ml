@@ -95,61 +95,7 @@ open struct
        | Error reason -> Broken reason)
   ;;
 
-  let arrow ~dx ~dy =
-    match (dx, dy) with
-    | 0, -1 -> "↑"
-    | 1, -1 -> "↗"
-    | 1, 0 -> "→"
-    | 1, 1 -> "↘"
-    | 0, 1 -> "↓"
-    | -1, 1 -> "↙"
-    | -1, 0 -> "←"
-    | _ -> "↖"
-  ;;
-
   (* What the player should know, in a line. *)
-  let describe scene =
-    let ({ stage; needed; hint; seconds_left; _ } : View.status) = Scene.status scene in
-    let role = (Scene.player scene).role in
-    let hint =
-      match hint with
-      | None -> ""
-      | Some (way, dx, dy) ->
-        let what =
-          match (needed, role) with
-          | 0, Human -> "exit"
-          | _, Human -> "generator"
-          | _, Zombie -> "noise"
-        in
-        let way =
-          match way with
-          | Straight -> ""
-          | By_stairs_up -> " upstairs"
-          | By_stairs_down -> " downstairs"
-        in
-        Printf.sprintf " %s%s %s |" what way (arrow ~dx ~dy)
-    in
-    let generators =
-      if needed = 1 then "1 generator" else Printf.sprintf "%d generators" needed
-    in
-    let goal =
-      match (needed, role) with
-      | 0, _ -> "The exits are open!"
-      | _, Human -> generators ^ " to repair"
-      | _, Zombie -> "They need " ^ generators
-    in
-    let shelf =
-      let is_shelf (x, y) = Scene.ground scene ~x ~y = Some Shelf in
-      if role = Human && List.exists is_shelf [ (0, 0); (0, 1); (1, 0); (0, -1); (-1, 0) ]
-      then " SPACE drops the shelf |"
-      else ""
-    in
-    let time = Printf.sprintf "%d:%02d" (seconds_left / 60) (seconds_left mod 60) in
-    match stage with
-    | Waiting -> "Waiting for other players |"
-    | Playing -> Printf.sprintf "%s | %s |%s%s" time goal hint shelf
-    | Watching -> Printf.sprintf "%s | You escaped! Someone is still inside |" time
-  ;;
 
   let count n what = Printf.sprintf "%d %s%s" n what (if n = 1 then "" else "s")
 
@@ -208,9 +154,15 @@ open struct
     Notty_eio.Term.image terminal I.(void 0 above <-> text)
   ;;
 
-  let render ~status ~progress terminal scene =
+  (* Over the picture, near the top. *)
+  let banner ~columns text =
+    let text = I.string A.(fg (rgb_888 ~r:24 ~g:18 ~b:0) ++ bg (rgb_888 ~r:250 ~g:206 ~b:70) ++ st bold) ("  " ^ text ^ "  ") in
+    I.(void 0 1 <-> hsnap columns text)
+  ;;
+
+  let render ~status ~news ~progress terminal scene =
     let columns, rows = Notty_eio.Term.size terminal in
-    let status = describe scene ^ " " ^ status in
+    let status = News.status_line scene ^ " | " ^ status in
     (* The last line is for the status. *)
     let picture = Picture.draw ~progress scene ~width:columns ~height:(2 * (rows - 1)) in
     let status =
@@ -218,7 +170,12 @@ open struct
       then status
       else "Make the terminal larger to see everything. " ^ status
     in
-    Notty_eio.Term.image terminal I.(Picture.to_image picture <-> string A.empty status)
+    let image = I.(Picture.to_image picture <-> string A.empty status) in
+    Notty_eio.Term.image
+      terminal
+      (match news with
+       | None -> image
+       | Some text -> I.(banner ~columns text </> image))
   ;;
 
   (* Shows the views it is given. Moves are short enough to be over before most ticks: what
@@ -227,8 +184,15 @@ open struct
     let move_duration = 0.2
     let frame_duration = 1. /. 30.
 
+    let news_duration = Mtime.Span.(4 * s)
+
+    type news =
+      { text : string;
+        until : Mtime.t
+      }
+
     type shown =
-      | Scene of Scene.t
+      | Scene of Scene.t * news option
       | Standing of Standing.t
 
     type t =
@@ -256,12 +220,21 @@ open struct
     ;;
 
     let show_view t view =
-      let before =
+      let now = Eio.Time.Mono.now t.clock in
+      let before, old_news =
         match t.last with
-        | Some (Scene scene, _) -> Some scene
-        | Some (Standing _, _) | None -> None
+        | Some (Scene (scene, news), _) -> (Some scene, news)
+        | Some (Standing _, _) | None -> (None, None)
       in
-      show t (Scene (Scene.of_view ?before view))
+      let scene = Scene.of_view ?before view in
+      let news =
+        match (News.between before scene, old_news) with
+        | Some text, _ ->
+          Option.map (fun until -> { text; until }) (Mtime.add_span now news_duration)
+        | None, Some { until; _ } when Mtime.is_later now ~than:until -> None
+        | None, old_news -> old_news
+      in
+      show t (Scene (scene, news))
     ;;
 
     let show_standing t standing = show t (Standing standing)
@@ -284,15 +257,16 @@ open struct
            (Scene.characters scene)
     ;;
 
-    let rec animate t scene ~elapsed =
+    let rec animate t scene ~(news : news option) ~elapsed =
       let progress =
         if is_still scene then 1. else Float.min 1. (elapsed () /. move_duration)
       in
-      render ~status:t.status ~progress t.terminal scene;
+      let text = Option.map (fun { text; _ } -> text) news in
+      render ~status:t.status ~news:text ~progress t.terminal scene;
       if progress < 1.
       then (
         Eio.Time.Mono.sleep t.clock frame_duration;
-        if Latest.is_empty t.latest then animate t scene ~elapsed)
+        if Latest.is_empty t.latest then animate t scene ~news ~elapsed)
     ;;
 
     let show_wait t (standing : Standing.t) ~elapsed =
@@ -313,7 +287,7 @@ open struct
         Mtime.Span.to_float_ns elapsed /. 1e9
       in
       (match shown with
-       | Scene scene -> animate t scene ~elapsed
+       | Scene (scene, news) -> animate t scene ~news ~elapsed
        | Standing ({ starts_in = None; _ } as standing) -> show_wait t standing ~elapsed
        | Standing ({ starts_in = Some _; _ } as standing) ->
          show_wait t standing ~elapsed;

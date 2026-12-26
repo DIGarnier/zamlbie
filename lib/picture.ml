@@ -29,6 +29,7 @@ open struct
   ;;
 
   let unseen = rgb 6 7 11
+  let memory_color = rgb 6 9 20
   let black = rgb 0 0 0
   let glass = rgb 120 190 230
   let glass_frame = rgb 206 226 238
@@ -42,6 +43,7 @@ open struct
   let sunlight = rgb 255 232 150
   let warning = rgb 255 44 36
   let wood = rgb 206 134 62
+  let bloody = rgb 226 44 44
 
   (* One letter per pixel. A dot is transparent, ['t'] is the shirt. *)
   let human = [ ".hh."; ".ss."; "tttt"; "sTTs"; ".bb."; ".bb." ]
@@ -71,13 +73,13 @@ open struct
   let is_solid = function
     | Some (Scene.Wall | Glass) -> true
     | Some (Floor | Stairs_up | Stairs_down | Generator _ | Exit_closed | Exit_open
-          | Daylight | Shelf | Barricade _)
+          | Daylight | Shelf | Barricade _ | Tracks _)
     | None -> false
   ;;
 
   let is_open = function
     | Some (Scene.Floor | Stairs_up | Stairs_down | Generator _ | Exit_closed | Exit_open
-          | Daylight | Shelf | Barricade _) -> true
+          | Daylight | Shelf | Barricade _ | Tracks _) -> true
     | Some (Wall | Glass) | None -> false
   ;;
 
@@ -212,16 +214,12 @@ include (struct
         t.pixels)
   ;;
 
-  let draw ?(progress = 1.) scene ~width ~height =
-    let #(player_x, player_y) = on_the_way ~progress (Scene.player scene) in
-    let player = #(player_x, player_y) in
-    let t = create ~width:(Int.max 0 width) ~height:(Int.max 0 height) ~player in
-    let theme = Theme.of_floor (Scene.floor scene) in
+  (* How to draw the things of a cell: first the ground, which hides nothing, then what
+     stands on it. *)
+  let scenery t ~(theme : Theme.t) ~ground ~brightness ~shine =
     let ground_color = light theme.ground
     and top_color = light theme.wall_top
     and face_color = light theme.wall_face in
-    let #(brightness, shine) = lighting scene ~progress ~player in
-    let ground ~x ~y = Scene.ground scene ~x ~y in
     let solid ~x ~y = is_solid (ground ~x ~y) in
     let across f ~from_dy ~to_dy =
       for dy = from_dy to to_dy do
@@ -321,6 +319,77 @@ include (struct
         let opacity = if is_glint then 0.6 else 0.4 in
         paint t ~x ~y ~dx ~dy ~opacity (shine ~x ~y ~dx ~dy color))
     in
+    (* Two feet, brighter as they are fresh. *)
+    let draw_tracks ~x ~y ~freshness =
+      let opacity = 0.25 +. (0.23 *. float freshness) in
+      List.iter
+        (fun (dx, dy) -> paint t ~x ~y ~dx ~dy ~opacity bloody)
+        [ (1, 0); (1, 1); (4, 1); (4, 2) ]
+    in
+    let draw_low ~x ~y =
+      match ground ~x ~y with
+      | None | Some (Wall | Glass) -> ()
+      | Some (Floor | Generator _ | Shelf | Barricade _) -> draw_ground ~x ~y
+      | Some (Tracks { freshness }) ->
+        draw_ground ~x ~y;
+        draw_tracks ~x ~y ~freshness
+      | Some Exit_closed -> draw_exit ~x ~y ~is_open:false
+      | Some Exit_open -> draw_exit ~x ~y ~is_open:true
+      | Some Daylight ->
+        draw_ground ~x ~y;
+        across ~from_dy:0 ~to_dy:(cell_height - 1) (fun ~dx ~dy ->
+          paint t ~x ~y ~dx ~dy ~opacity:0.5 sunlight)
+      | Some Stairs_up ->
+        draw_ground ~x ~y;
+        draw_stairs ~x ~y stairs_up
+      | Some Stairs_down ->
+        draw_ground ~x ~y;
+        draw_stairs ~x ~y stairs_down
+    and draw_high ~x ~y =
+      match ground ~x ~y with
+      | Some Wall -> draw_wall ~x ~y
+      | Some Glass -> draw_glass ~x ~y
+      | Some (Generator { lamps }) -> draw_generator ~x ~y ~lamps
+      | Some Shelf -> draw_shelf ~x ~y
+      | Some (Barricade { planks }) -> draw_barricade ~x ~y ~planks
+      | Some
+          ( Floor | Stairs_up | Stairs_down | Exit_closed | Exit_open | Daylight
+          | Tracks _ )
+      | None -> ()
+    in
+    #(draw_low, draw_high)
+  ;;
+
+  (* What the player has seen before, all in the same dim light: it may have changed since. *)
+  let draw_memories t scene ~theme =
+    let ground ~x ~y = Scene.remembered scene ~x ~y in
+    let brightness _ _ = 0.6
+    and shine ~x:_ ~y:_ ~dx:_ ~dy:_ color = scale 0.6 color in
+    let #(draw_low, draw_high) = scenery t ~theme ~ground ~brightness ~shine in
+    let every_place f =
+      for y = -(t.top / cell_height) - 1 to ((t.height - t.top) / cell_height) + 1 do
+        for x = -(t.left / cell_width) - 1 to ((t.width - t.left) / cell_width) + 1 do
+          if Option.is_none (Scene.ground scene ~x ~y) then f ~x ~y
+        done
+      done
+    in
+    every_place draw_low;
+    every_place draw_high;
+    Array.iteri
+      (fun i color -> t.pixels.(i) <- mix color memory_color ~amount:0.45)
+      t.pixels
+  ;;
+
+  let draw ?(progress = 1.) scene ~width ~height =
+    let #(player_x, player_y) = on_the_way ~progress (Scene.player scene) in
+    let player = #(player_x, player_y) in
+    let t = create ~width:(Int.max 0 width) ~height:(Int.max 0 height) ~player in
+    let theme = Theme.of_floor (Scene.floor scene) in
+    draw_memories t scene ~theme;
+    let #(brightness, shine) = lighting scene ~progress ~player in
+    let #(draw_low, draw_high) =
+      scenery t ~theme ~ground:(Scene.ground scene) ~brightness ~shine
+    in
     let draw_character ({ role; x; y; _ } as character : Scene.character) =
       let is_player = x = 0 && y = 0 in
       let #(at_x, at_y) = on_the_way ~progress character in
@@ -352,23 +421,8 @@ include (struct
         ~brightness
         pattern
     in
-    (* From the back to the front. The ground comes first, as it hides nothing. *)
-    every_cell (fun ~x ~y ->
-      match ground ~x ~y with
-      | None | Some (Wall | Glass) -> ()
-      | Some (Floor | Generator _ | Shelf | Barricade _) -> draw_ground ~x ~y
-      | Some Exit_closed -> draw_exit ~x ~y ~is_open:false
-      | Some Exit_open -> draw_exit ~x ~y ~is_open:true
-      | Some Daylight ->
-        draw_ground ~x ~y;
-        across ~from_dy:0 ~to_dy:(cell_height - 1) (fun ~dx ~dy ->
-          paint t ~x ~y ~dx ~dy ~opacity:0.5 sunlight)
-      | Some Stairs_up ->
-        draw_ground ~x ~y;
-        draw_stairs ~x ~y stairs_up
-      | Some Stairs_down ->
-        draw_ground ~x ~y;
-        draw_stairs ~x ~y stairs_down);
+    (* From the back to the front. *)
+    every_cell draw_low;
     let characters = Array.make ((2 * Scene.reach) + 1) [] in
     List.iter
       (fun (character : Scene.character) ->
@@ -378,14 +432,7 @@ include (struct
       (Scene.characters scene);
     for y = -Scene.reach to Scene.reach do
       for x = -Scene.reach to Scene.reach do
-        match ground ~x ~y with
-        | Some Wall -> draw_wall ~x ~y
-        | Some Glass -> draw_glass ~x ~y
-        | Some (Generator { lamps }) -> draw_generator ~x ~y ~lamps
-        | Some Shelf -> draw_shelf ~x ~y
-        | Some (Barricade { planks }) -> draw_barricade ~x ~y ~planks
-        | Some (Floor | Stairs_up | Stairs_down | Exit_closed | Exit_open | Daylight) | None ->
-          ()
+        draw_high ~x ~y
       done;
       List.iter draw_character characters.(y + Scene.reach)
     done;

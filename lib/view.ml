@@ -17,6 +17,9 @@ type tile =
   (** A shelf that fell, which only humans can climb. It has from 1 to [View.planks] left,
       until zombies have broken it. *)
   | Daylight  (** The floor near an open exit, where humans are safe. *)
+  | Tracks of { freshness : int }
+  (** The floor where a human walked, which only zombies can tell. From 1 to
+      [View.freshest]. *)
 
 (** How many lamps a generator has. *)
 let lamps = 6
@@ -24,13 +27,16 @@ let lamps = 6
 (** How many planks a barricade has at first. *)
 let planks = 3
 
+(** How fresh the tracks are that a human has just left. *)
+let freshest = 3
+
 (** What the player is doing. *)
 type stage =
   | Waiting  (** For the game to start. *)
   | Playing
   | Watching  (** They got out, and see what someone who is still inside sees. *)
 
-(** How to go to what the player is after: straight to it, or by a staircase. *)
+(** How to go to what the player is after: on this floor, or by a staircase first. *)
 type way =
   | Straight
   | By_stairs_up
@@ -44,8 +50,10 @@ type status =
     hint : (way * int * int) option;
     (** Where to go, as the direction of a step: both numbers are from -1 to 1. For a human
         it is to repair a generator, then to an exit. For a zombie it is where noise comes
-        from. *)
-    seconds_left : int  (** Before the time is up. *)
+        from. It is the start of the shortest way, and not through walls. *)
+    seconds_left : int;  (** Before the time is up. *)
+    under : tile;  (** What the player stands on, where the view shows the player. *)
+    catches : int  (** How many humans they have infected in this game. *)
   }
 
 let max_danger = 3
@@ -67,8 +75,8 @@ let max_offset = 10
 
 include (struct
   (* The floor, the motion as two signed 16 bit numbers, and the status: a byte for each of
-     the stage, what is needed, the danger and the hint, then the time as 16 bits. Then 3
-     bytes per visible cell: its position relative to the player, as two signed bytes, and
+     the stage, what is needed, the danger and the hint, then the time as 16 bits, what
+     is under the player, and their catches. Then 3 bytes per visible cell: its position relative to the player, as two signed bytes, and
      its tile. *)
   type t = string
 
@@ -77,10 +85,13 @@ include (struct
   let at_danger = 7
   let at_hint = 8
   let at_seconds = 9
-  let header = 11
+  let at_under = 11
+  let at_catches = 12
+  let header = 13
   let cell_size = 3
   let first_lamp = 10
   let shelf = first_lamp + lamps + 1
+  let tracks = shelf + planks
 
   let[@zero_alloc] int_of_tile = function
     | Floor -> 0
@@ -96,6 +107,7 @@ include (struct
     | Generator { lamps } -> first_lamp + lamps
     | Shelf -> shelf
     | Barricade { planks } -> shelf + planks
+    | Tracks { freshness } -> tracks + freshness
   ;;
 
   let tile_of_int = function
@@ -113,6 +125,8 @@ include (struct
       Some (Generator { lamps = i - first_lamp })
     | i when i = shelf -> Some Shelf
     | i when i > shelf && i <= shelf + planks -> Some (Barricade { planks = i - shelf })
+    | i when i > tracks && i <= tracks + freshest ->
+      Some (Tracks { freshness = i - tracks })
     | _ -> None
   ;;
 
@@ -178,6 +192,7 @@ include (struct
        && Option.is_some (stage_of_int (Char.code s.[at_stage]))
        && Char.code s.[at_danger] <= max_danger
        && Option.is_some (hint_of_int (Char.code s.[at_hint]))
+       && Option.is_some (tile_of_int (Char.code s.[at_under]))
        && Seq.for_all is_valid (Seq.init cells Fun.id)
     then Some s
     else None
@@ -191,7 +206,9 @@ include (struct
       needed = byte at_needed;
       danger = byte at_danger;
       hint = Option.get (hint_of_int (byte at_hint));
-      seconds_left = String.get_uint16_be t at_seconds
+      seconds_left = String.get_uint16_be t at_seconds;
+      under = Option.get (tile_of_int (byte at_under));
+      catches = byte at_catches
     }
   ;;
 
@@ -229,7 +246,8 @@ include (struct
       Bytes.set t.bytes (headroom + at) (Char.unsafe_chr value)
     ;;
 
-    let[@zero_alloc] set_status t stage ~needed ~danger ~seconds_left =
+    let[@zero_alloc] set_status t stage ~needed ~danger ~seconds_left ~catches =
+      set_byte t at_catches (Int.min 255 catches) ~max:255;
       set_byte t at_stage (int_of_stage stage) ~max:255;
       set_byte t at_needed needed ~max:255;
       set_byte t at_danger danger ~max:max_danger;
@@ -250,6 +268,13 @@ include (struct
       Bytes.set_int16_be t.bytes (headroom + 3) dy
     ;;
 
+    (* Where the last cell went is where the player is. *)
+    let[@zero_alloc] take_as_under t =
+      if t.at < headroom + header + cell_size then invalid_arg "View.Builder.take_as_under";
+      t.at <- t.at - cell_size;
+      Bytes.set t.bytes (headroom + at_under) (Bytes.get t.bytes (t.at + 2))
+    ;;
+
     let[@zero_alloc] add_byte t ~x ~y tile =
       if x < -max_offset || x > max_offset || y < -max_offset || y > max_offset
       then invalid_arg "View.Builder.add";
@@ -265,6 +290,11 @@ include (struct
     let[@zero_alloc] add_barricade t ~x ~y ~planks:left =
       if left < 1 || left > planks then invalid_arg "View.Builder.add_barricade";
       add_byte t ~x ~y (shelf + left)
+    ;;
+
+    let[@zero_alloc] add_tracks t ~x ~y ~freshness =
+      if freshness < 1 || freshness > freshest then invalid_arg "View.Builder.add_tracks";
+      add_byte t ~x ~y (tracks + freshness)
     ;;
 
     let[@zero_alloc] add_generator t ~x ~y ~lamps:lit =
@@ -301,8 +331,8 @@ sig
 
     val create : max_cells:int -> t
 
-    (** Unless set, the motion is [Elsewhere], the status is to be waiting, and there is no
-        hint. *)
+    (** Unless set, the motion is [Elsewhere], the status is to be waiting on the floor,
+        and there is no hint. *)
     val start : t -> floor:int -> unit [@@zero_alloc]
 
     val set_moved : t -> dx:int -> dy:int -> unit [@@zero_alloc]
@@ -313,6 +343,7 @@ sig
       -> needed:int
       -> danger:int
       -> seconds_left:int
+      -> catches:int
       -> unit
     [@@zero_alloc]
 
@@ -324,6 +355,12 @@ sig
 
     (** The same for a [Barricade]. *)
     val add_barricade : t -> x:int -> y:int -> planks:int -> unit [@@zero_alloc]
+
+    (** The same for [Tracks]. *)
+    val add_tracks : t -> x:int -> y:int -> freshness:int -> unit [@@zero_alloc]
+
+    (** Takes the cell that was just added away: its tile is what is under the player. *)
+    val take_as_under : t -> unit [@@zero_alloc]
 
     val finish : t -> view
 

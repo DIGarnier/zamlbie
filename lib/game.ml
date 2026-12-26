@@ -5,12 +5,7 @@ type role =
   | Human
   | Zombie
 
-type move =
-  [ `Up
-  | `Down
-  | `Left
-  | `Right
-  ]
+type move = Level.move
 
 type player =
   { id : int;
@@ -37,9 +32,16 @@ type result =
 
 type generator =
   { place : Level.pos;
+    ways : Level.ways;  (** To go there. *)
     work : int;  (** Done so far. It is repaired at [Rules.repair_work]. *)
     is_busy : bool;  (** Someone is repairing it. *)
     loud_for : int  (** The ticks during which it is still heard, after it was repaired. *)
+  }
+
+(** Where a human was, and at which tick. *)
+type track =
+  { from : Level.pos;
+    left_at : int
   }
 
 type shelf_state =
@@ -69,15 +71,9 @@ open struct
   (* Exits, once open, are for humans only. *)
   let move level ~exits_are_open player (move : move) =
     let pos = player.pos in
-    let moved =
-      match move with
-      | `Up -> { pos with y = pos.y - 1 }
-      | `Down -> { pos with y = pos.y + 1 }
-      | `Left -> { pos with x = pos.x - 1 }
-      | `Right -> { pos with x = pos.x + 1 }
-    in
+    let moved = Level.next_to pos move in
     let tile = Level.tile level moved in
-    if Level.walkable tile || (tile = Exit && exits_are_open && player.role = Human)
+    if Level.can_enter tile move || (tile = Exit && exits_are_open && player.role = Human)
     then moved
     else pos
   ;;
@@ -88,6 +84,9 @@ open struct
 
   (* More get in each other's way, to repair as well as to break. *)
   let max_repairers = 3
+
+  (* Looking for more would take long, in games with hundreds of players. *)
+  let max_tracks = 1000
 end
 
 include (struct
@@ -102,8 +101,11 @@ include (struct
       shelves : shelf iarray;
       exits : Level.pos iarray;
       from_exits : Level.distances;
-      stairs_up : Level.pos iarray;
-      stairs_down : Level.pos iarray;
+      to_exits : Level.ways;
+      tracks : track list;
+      in_light : (int * int) list;
+      ticks : int;
+      max_age_of_tracks : int;
       repair_work : int;
       barricade_work : int;
       still_needed : int;
@@ -113,7 +115,9 @@ include (struct
   let make_unsafe rules level players =
     let generators =
       Iarray.map
-        (fun place -> { place; work = 0; is_busy = false; loud_for = 0 })
+        (fun place ->
+          let ways = Level.ways level [ place ] in
+          { place; ways; work = 0; is_busy = false; loud_for = 0 })
         (Level.find_all level Generator)
     in
     let is_zombie player = player.role = Zombie in
@@ -131,8 +135,11 @@ include (struct
           (Level.find_all level Shelf);
       exits;
       from_exits = Level.distances level (Iarray.to_list exits) ~up_to:Rules.daylight;
-      stairs_up = Level.find_all level Stairs_up;
-      stairs_down = Level.find_all level Stairs_down;
+      to_exits = Level.ways level (Iarray.to_list exits);
+      tracks = [];
+      in_light = [];
+      ticks = 0;
+      max_age_of_tracks = Rules.max_age_of_tracks rules;
       repair_work = Rules.repair_work rules;
       barricade_work = Rules.barricade_work rules;
       still_needed = Int.min (Rules.generators_needed rules) (Iarray.length generators);
@@ -310,14 +317,43 @@ include (struct
         steps
         moved
     in
-    let escaped, players =
-      List.partition (fun player -> Level.tile t.level player.pos = Exit) moved
+    let in_light =
+      List.fold_left
+        (fun in_light player ->
+          if player.role = Human && in_daylight t player.pos
+          then (
+            let before = Option.value (List.assoc_opt player.id in_light) ~default:0 in
+            (player.id, before + 1) :: List.remove_assoc player.id in_light)
+          else in_light)
+        t.in_light
+        moved
     in
+    let is_out player =
+      Level.tile t.level player.pos = Exit
+      ||
+      match List.assoc_opt player.id in_light with
+      | None -> false
+      | Some ticks -> ticks >= Rules.max_ticks_in_light t.rules
+    in
+    let escaped, players = List.partition is_out moved in
+    let left_behind =
+      List.filter_map
+        (fun (player, _, pos) ->
+          if player.role = Human && pos <> player.pos
+          then Some { from = player.pos; left_at = t.ticks }
+          else None)
+        steps
+    in
+    let oldest = t.ticks - t.max_age_of_tracks in
+    let is_recent i track = i < max_tracks && track.left_at > oldest in
     let t =
       { t with
         players;
         escaped = List.map (fun player -> player.id) escaped @ t.escaped;
         catchers = List.concat (t.catchers :: catchers);
+        in_light;
+        tracks = List.filteri is_recent (left_behind @ t.tracks);
+        ticks = t.ticks + 1;
         elapsed
       }
     in
@@ -346,8 +382,12 @@ sig
       shelves : shelf iarray;
       exits : Level.pos iarray;
       from_exits : Level.distances;  (** As far as the light of the day comes. *)
-      stairs_up : Level.pos iarray;
-      stairs_down : Level.pos iarray;
+      to_exits : Level.ways;
+      tracks : track list;  (** The last ones first. *)
+      in_light : (int * int) list;
+          (** For how many ticks some humans have been in the light. *)
+      ticks : int;  (** Since the start. *)
+      max_age_of_tracks : int;  (** In ticks. *)
       repair_work : int;  (** What it takes to repair a generator. *)
       barricade_work : int;  (** What it takes to break a shelf that fell. *)
       still_needed : int;  (** The generators to repair before the exits open. *)
@@ -367,7 +407,8 @@ sig
       is daylight near them: humans in it are safe, and zombies can't go there.
 
       Before all that, the shelves fall that humans next to them want to [drop]. In the end,
-      zombies weaken the barricades next to them. *)
+      zombies weaken the barricades next to them. Humans who stay in the light count as out
+      after a while. *)
   val step
     :  ?drops:(int -> bool)
     -> t
@@ -507,26 +548,46 @@ open struct
       else draw_shelf t builder ~dx ~dy ~x ~y ~z (i + 1))
   ;;
 
+  let[@zero_alloc] draw_cell t builder ~(from : Level.pos) ~x ~y =
+    let z = from.z in
+    let dx = x - from.x
+    and dy = y - from.y in
+    match Level.get t.level ~x ~y ~z with
+    | Generator ->
+      let lamps = lamps t.generators ~work:t.repair_work ~x ~y ~z 0 in
+      View.Builder.add_generator builder ~x:dx ~y:dy ~lamps
+    | Shelf -> draw_shelf t builder ~dx ~dy ~x ~y ~z 0
+    | Exit ->
+      let is_open = t.still_needed = 0 in
+      View.Builder.add builder ~x:dx ~y:dy (if is_open then Exit_open else Exit_closed)
+    | Empty when in_daylight t (stack_ { x; y; z }) ->
+      View.Builder.add builder ~x:dx ~y:dy Daylight
+    | tile -> View.Builder.add builder ~x:dx ~y:dy (tile_of_cell tile)
+  ;;
+
+  (* The freshest come first. They don't show on what isn't just the floor. *)
+  let[@zero_alloc] rec draw_tracks { visibility; builder } t ~(from : Level.pos) ~max_age =
+    function
+    | [] -> ()
+    | { from = { x; y; z } as place; left_at } :: tracks ->
+      if z = from.z
+         && Level.get t.level ~x ~y ~z = Empty
+         && (not (in_daylight t place))
+         && Visibility.claim visibility ~x ~y
+      then (
+        let age = Int.min (max_age - 1) (t.ticks - 1 - left_at) in
+        let freshness = View.freshest - (age * View.freshest / max_age) in
+        View.Builder.add_tracks builder ~x:(x - from.x) ~y:(y - from.y) ~freshness);
+      draw_tracks { visibility; builder } t ~from ~max_age tracks
+  ;;
+
   let[@zero_alloc] rec draw_cells ({ visibility; builder } as canvas) t ~from i =
     let i = Visibility.next_unclaimed visibility i in
     if i >= 0
     then (
       let x = Visibility.cell_x visibility i
       and y = Visibility.cell_y visibility i in
-      let ({ x = px; y = py; z } : Level.pos) = from in
-      let dx = x - px
-      and dy = y - py in
-      (match Level.get t.level ~x ~y ~z with
-       | Generator ->
-         let lamps = lamps t.generators ~work:t.repair_work ~x ~y ~z 0 in
-         View.Builder.add_generator builder ~x:dx ~y:dy ~lamps
-       | Shelf -> draw_shelf t builder ~dx ~dy ~x ~y ~z 0
-       | Exit ->
-         let is_open = t.still_needed = 0 in
-         View.Builder.add builder ~x:dx ~y:dy (if is_open then Exit_open else Exit_closed)
-       | Empty when in_daylight t (stack_ { x; y; z }) ->
-         View.Builder.add builder ~x:dx ~y:dy Daylight
-       | tile -> View.Builder.add builder ~x:dx ~y:dy (tile_of_cell tile));
+      draw_cell t builder ~from ~x ~y;
       draw_cells canvas t ~from (i + 1))
   ;;
 
@@ -540,11 +601,15 @@ open struct
     let from = viewer.pos in
     Visibility.scan canvas.visibility t.level ~from ~radius;
     View.Builder.start canvas.builder ~floor:from.z;
+    draw_cell t canvas.builder ~from ~x:from.x ~y:from.y;
+    View.Builder.take_as_under canvas.builder;
     (* On a shared cell players see themselves first, then zombies: the first to
        claim a cell is the one shown. *)
     draw_player canvas ~from viewer;
     draw_players canvas ~from Zombie t.players;
     draw_players canvas ~from Human t.players;
+    if viewer.role = Zombie
+    then draw_tracks canvas t ~from ~max_age:t.max_age_of_tracks t.tracks;
     draw_cells canvas t ~from 0
   ;;
 
@@ -569,64 +634,143 @@ open struct
       danger from players (Int.max worst level)
   ;;
 
-  (* Going to another floor takes long. *)
-  let[@zero_alloc] distance (a : Level.pos) (b : Level.pos) =
-    Int.max (abs (a.x - b.x)) (abs (a.y - b.y)) + (50 * abs (a.z - b.z))
+  let[@zero_alloc] is_heard { place; is_busy; loud_for; _ } (by : Level.pos) =
+    loud_for > 0
+    || (is_busy
+        && place.z = by.z
+        && Int.max (abs (place.x - by.x)) (abs (place.y - by.y)) <= Rules.hearing)
   ;;
 
-  (* Which generator a player would go to, or -1. *)
-  let[@zero_alloc] rec nearest_generator t viewer i ~best =
+  (* Which generator a player would go to, or -1. [least] is how far it is. *)
+  let[@zero_alloc] rec nearest_generator t viewer i ~best ~least =
     if i = Iarray.length t.generators
     then best
     else (
       let generator = Iarray.get t.generators i in
-      let away = distance viewer.pos generator.place in
+      let ({ x; y; z } : Level.pos) = viewer.pos in
+      let steps = Level.steps t.level generator.ways ~x ~y ~z in
       let matters =
         match viewer.role with
         | Human -> generator.work < t.repair_work
-        | Zombie -> generator.loud_for > 0 || (generator.is_busy && away <= Rules.hearing)
+        | Zombie -> is_heard generator viewer.pos
       in
-      let is_better =
-        matters
-        && (best < 0 || away < distance viewer.pos (Iarray.get t.generators best).place)
-      in
-      nearest_generator t viewer (i + 1) ~best:(if is_better then i else best))
+      if matters && steps < least
+      then nearest_generator t viewer (i + 1) ~best:i ~least:steps
+      else nearest_generator t viewer (i + 1) ~best ~least)
   ;;
 
-  (* Which of these places on the floor of the player is the nearest, or -1. *)
-  let[@zero_alloc] rec nearest_place (places : Level.pos iarray) viewer i ~best =
-    if i = Iarray.length places
-    then best
-    else (
-      let away = distance viewer.pos (Iarray.get places i) in
-      let is_better = best < 0 || away < distance viewer.pos (Iarray.get places best) in
-      nearest_place places viewer (i + 1) ~best:(if is_better then i else best))
+  (* Whether one can walk from a cell to the other in a straight line, more or less. *)
+  let[@zero_alloc] is_straight level ~x ~y ~z ~to_x ~to_y =
+    let dx = to_x - x
+    and dy = to_y - y in
+    let count = 2 * Int.max (abs dx) (abs dy) in
+    (* Rounds to the nearest, the same on both sides. *)
+    let[@inline] along d i =
+      let twice = 2 * abs d * i in
+      Int.compare d 0 * ((twice + count) / (2 * count))
+    in
+    let is_free = ref true in
+    for i = 1 to count - 1 do
+      let x' = x + along dx i
+      and y' = y + along dy i in
+      if not (x' = to_x && y' = to_y)
+      then (
+        match Level.get level ~x:x' ~y:y' ~z with
+        | Empty | Shelf -> ()
+        | Stairs_up | Stairs_down | Wall | Glass | Generator | Exit | Outside ->
+          is_free := false)
+    done;
+    !is_free
   ;;
 
   (* The nearest of the eight directions. *)
-  let[@zero_alloc] set_hint builder (from : Level.pos) (goal : Level.pos) way =
-    let dx = goal.x - from.x
-    and dy = goal.y - from.y in
-    let step d ~other = if 2 * abs d <= abs other then 0 else Int.compare d 0 in
-    if dx <> 0 || dy <> 0
-    then View.Builder.set_hint builder way ~dx:(step dx ~other:dy) ~dy:(step dy ~other:dx)
+  let[@inline] [@zero_alloc] to_step d ~other =
+    if 2 * abs d <= abs other then 0 else Int.compare d 0
   ;;
 
-  let[@zero_alloc] point_to builder t viewer (goal : Level.pos) =
-    let from = viewer.pos in
-    if goal.z = from.z
-    then set_hint builder from goal Straight
-    else (
-      let is_above = goal.z > from.z in
-      let stairs = if is_above then t.stairs_up else t.stairs_down in
-      let nearest = nearest_place stairs viewer 0 ~best:(-1) in
-      if nearest >= 0 && (Iarray.get stairs nearest).z = from.z
-      then
-        set_hint
-          builder
-          from
-          (Iarray.get stairs nearest)
-          (if is_above then By_stairs_up else By_stairs_down))
+  (* Follows the shortest way until it leaves the floor or is over. The hint is the direction
+     of the last place on it that is straight ahead. *)
+  let[@zero_alloc] point_to builder t viewer ways =
+    let ({ x = from_x; y = from_y; z } : Level.pos) = viewer.pos in
+    let level = t.level in
+    let from_here = Level.steps level ways ~x:from_x ~y:from_y ~z in
+    let[@inline] steps_from ~x ~y ~dx ~dy =
+      let x = x + dx
+      and y = y + dy in
+      match Level.get level ~x ~y ~z with
+      | Stairs_up when dy <= 0 -> Level.steps level ways ~x ~y ~z:(z + 1)
+      | Stairs_down when dy >= 0 -> Level.steps level ways ~x ~y ~z:(z - 1)
+      | Stairs_up | Stairs_down -> Level.no_way
+      | Empty | Shelf | Generator | Exit -> Level.steps level ways ~x ~y ~z
+      | Wall | Glass | Outside -> Level.no_way
+    in
+    let x = ref from_x
+    and y = ref from_y
+    and hint_x = ref from_x
+    and hint_y = ref from_y
+    and left = ref from_here
+    and first_dx = ref 0
+    and first_dy = ref 0
+    and is_in_line = ref true
+    and way = ref View.Straight in
+    if from_here > 0 && from_here < Level.no_way
+    then (
+      while !left > 0 do
+        let next = !left - 1 in
+        let[@inline] leads ~dx ~dy = steps_from ~x:!x ~y:!y ~dx ~dy = next in
+        if leads ~dx:0 ~dy:(-1)
+        then decr y
+        else if leads ~dx:0 ~dy:1
+        then incr y
+        else if leads ~dx:(-1) ~dy:0
+        then decr x
+        else incr x;
+        left := next;
+        if next = from_here - 1
+        then (
+          first_dx := !x - from_x;
+          first_dy := !y - from_y);
+        (match Level.get level ~x:!x ~y:!y ~z with
+         | Stairs_up ->
+           way := By_stairs_up;
+           left := 0
+         | Stairs_down ->
+           way := By_stairs_down;
+           left := 0
+         | Empty | Shelf | Wall | Glass | Generator | Exit | Outside -> ());
+        if !is_in_line
+        then
+          (* A way that turns back only passes there later. *)
+          if abs (!x - from_x) + abs (!y - from_y) = from_here - next
+             && is_straight level ~x:from_x ~y:from_y ~z ~to_x:!x ~to_y:!y
+          then (
+            hint_x := !x;
+            hint_y := !y)
+          else is_in_line := false
+      done;
+      let dx = !hint_x - from_x
+      and dy = !hint_y - from_y in
+      let step_x = to_step dx ~other:dy
+      and step_y = to_step dy ~other:dx in
+      let[@inline] is_detour ~dx ~dy =
+        match Level.get level ~x:(from_x + dx) ~y:(from_y + dy) ~z with
+        | Empty | Shelf | Stairs_up | Stairs_down ->
+          steps_from ~x:from_x ~y:from_y ~dx ~dy <> from_here - 1
+        | Wall | Glass | Generator | Exit | Outside -> false
+      in
+      (* Nobody walks along a diagonal: either of its sides must do, or there is only one way
+         to start. *)
+      if step_x <> 0
+         && step_y <> 0
+         && (is_detour ~dx:step_x ~dy:0 || is_detour ~dx:0 ~dy:step_y)
+      then View.Builder.set_hint builder !way ~dx:!first_dx ~dy:!first_dy
+      else View.Builder.set_hint builder !way ~dx:step_x ~dy:step_y)
+  ;;
+
+  let[@zero_alloc] rec count_catches id count = function
+    | [] -> count
+    | catcher :: catchers ->
+      count_catches id (if Int.equal catcher id then count + 1 else count) catchers
   ;;
 
   let[@zero_alloc] draw_status builder t viewer (stage : View.stage) =
@@ -638,15 +782,14 @@ open struct
     in
     let time_limit = (Rules.config t.rules).time_limit in
     let seconds_left = time_limit - Float.to_int t.elapsed in
-    View.Builder.set_status builder stage ~needed ~danger ~seconds_left;
+    let catches = count_catches viewer.id 0 t.catchers in
+    View.Builder.set_status builder stage ~needed ~danger ~seconds_left ~catches;
     if needed = 0 && viewer.role = Human
-    then (
-      let exit = nearest_place t.exits viewer 0 ~best:(-1) in
-      if exit >= 0 then point_to builder t viewer (Iarray.get t.exits exit))
+    then point_to builder t viewer t.to_exits
     else (
-      let generator = nearest_generator t viewer 0 ~best:(-1) in
+      let generator = nearest_generator t viewer 0 ~best:(-1) ~least:Level.no_way in
       if generator >= 0
-      then point_to builder t viewer (Iarray.get t.generators generator).place)
+      then point_to builder t viewer (Iarray.get t.generators generator).ways)
   ;;
 end
 

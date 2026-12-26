@@ -1,6 +1,9 @@
 (** What there is to draw around the player, whatever it is made from and however it is
-    drawn. For now it is exactly what the server just sent, and how it differs from what
-    it sent before. *)
+    drawn: what the server just sent, how it differs from what it sent before, and what the
+    player has seen since the game started.
+
+    The server never tells where the player is. It says how far they went, which is enough to
+    remember where things are, compared to where the player was first seen. *)
 
 type ground =
   | Floor
@@ -14,6 +17,7 @@ type ground =
   | Daylight
   | Shelf
   | Barricade of { planks : int }
+  | Tracks of { freshness : int }
 
 (** Positions are relative to the player, where they are now. *)
 type character =
@@ -29,9 +33,31 @@ type character =
 (** How far from the player there can be something. *)
 let reach = View.max_offset
 
+open struct
+  (* Cells, by floor, then by position from where the player was first seen. *)
+  module Memory = Map.Make (struct
+      type t = int * int * int
+
+      let compare (z, y, x) (z', y', x') =
+        match Int.compare z z' with
+        | 0 ->
+          (match Int.compare y y' with
+           | 0 -> Int.compare x x'
+           | order -> order)
+        | order -> order
+      ;;
+    end)
+end
+
 include (struct
   type t =
     { floor : int;
+      (* Where the player is, from where they were first seen. *)
+      at_x : int;
+      at_y : int;
+      (* Unless they were put there, at the start. *)
+      is_moved : bool;
+      memory : ground Memory.t;
       status : View.status;
       (* Row by row, [None] where the player sees nothing. *)
       tiles : View.tile option iarray;
@@ -85,6 +111,35 @@ include (struct
       characters
   ;;
 
+  let ground_of_tile : View.tile -> ground = function
+    | Floor | Human | Zombie -> Floor
+    | Wall -> Wall
+    | Glass -> Glass
+    | Stairs_up -> Stairs_up
+    | Stairs_down -> Stairs_down
+    | Generator { lamps } -> Generator { lamps }
+    | Exit_closed -> Exit_closed
+    | Exit_open -> Exit_open
+    | Daylight -> Daylight
+    | Shelf -> Shelf
+    | Barricade { planks } -> Barricade { planks }
+    | Tracks { freshness } -> Tracks { freshness }
+  ;;
+
+  (* What is seen replaces what was known, except where someone stands in front. *)
+  let remember memory ~floor ~at_x ~at_y ~(under : View.tile) view =
+    let memory = ref memory in
+    View.iter view ~f:(fun ~x ~y tile ->
+      let key = (floor, at_y + y, at_x + x) in
+      let see ground = memory := Memory.add key ground !memory in
+      match tile with
+      | (Human | Zombie) when x = 0 && y = 0 -> see (ground_of_tile under)
+      | Human | Zombie -> if not (Memory.mem key !memory) then see Floor
+      | Tracks _ -> see Floor
+      | tile -> see (ground_of_tile tile));
+    !memory
+  ;;
+
   let of_view ?before view =
     let tiles = Array.make (side * side) None in
     View.iter view ~f:(fun ~x ~y tile ->
@@ -117,7 +172,20 @@ include (struct
         @ trace ~old others
       | (Some _ | None), (Moved _ | Elsewhere) -> characters
     in
-    { floor; status = View.status view; tiles = Iarray.of_array tiles; characters }
+    let status = View.status view in
+    let #(at_x, at_y, memory) =
+      match (before, View.motion view) with
+      | Some before, Moved { dx; dy } ->
+        #(before.at_x + dx, before.at_y + dy, before.memory)
+      | (Some _ | None), (Moved _ | Elsewhere) -> #(0, 0, Memory.empty)
+    in
+    let memory = remember memory ~floor ~at_x ~at_y ~under:status.under view in
+    let tiles = Iarray.of_array tiles in
+    let is_moved = View.motion view <> Elsewhere in
+    { floor; at_x; at_y; is_moved; memory; status; tiles; characters }
+  ;;
+
+  let is_next ~before t = t.is_moved && before.status.stage = t.status.stage
   ;;
 
   let floor t = t.floor
@@ -125,18 +193,15 @@ include (struct
 
   let ground t ~x ~y =
     match if is_inside ~x ~y then Iarray.get t.tiles (index ~x ~y) else None with
-    | None -> None
-    | Some (Floor | Human | Zombie) -> Some Floor
-    | Some Wall -> Some Wall
-    | Some Glass -> Some Glass
-    | Some Stairs_up -> Some Stairs_up
-    | Some Stairs_down -> Some Stairs_down
-    | Some (Generator { lamps }) -> Some (Generator { lamps })
-    | Some Exit_closed -> Some Exit_closed
-    | Some Exit_open -> Some Exit_open
-    | Some Daylight -> Some Daylight
-    | Some Shelf -> Some Shelf
-    | Some (Barricade { planks }) -> Some (Barricade { planks })
+    | Some (Human | Zombie) when x = 0 && y = 0 -> Some (ground_of_tile t.status.under)
+    | tile -> Option.map ground_of_tile tile
+  ;;
+
+  let remembered t ~x ~y =
+    match Memory.find_opt (t.floor, t.at_y + y, t.at_x + x) t.memory with
+    (* They all open at once. *)
+    | Some Exit_closed when t.status.needed = 0 -> Some Exit_open
+    | ground -> ground
   ;;
 
   let characters t = t.characters
@@ -149,19 +214,26 @@ include (struct
   ;;
 end :
 sig
-  type t : immutable_data
+  type t
 
   (** Scenes are made one from the other, from all the views in the order they came. *)
   val of_view : ?before:t -> View.t -> t
+
+  (** Whether this goes on from the scene [before], instead of being the first of a game, or
+      of what someone else sees. *)
+  val is_next : before:t -> t -> bool
 
   (** The floor the player is on. *)
   val floor : t -> int
 
   val status : t -> View.status
 
-  (** Positions are relative to the player. [None] where the player sees nothing. A
-      character stands on [Floor]: the server doesn't say what is under them. *)
+  (** Positions are relative to the player. [None] where the player sees nothing. The other
+      characters stand on [Floor]: the server doesn't say what is under them. *)
   val ground : t -> x:int -> y:int -> ground option
+
+  (** What was there when the player last saw it, now or before, however far it is. *)
+  val remembered : t -> x:int -> y:int -> ground option
 
   (** Everyone the player sees, including the player. *)
   val characters : t -> character list
