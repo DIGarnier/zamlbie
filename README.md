@@ -199,10 +199,10 @@ You can customize various aspects of the game when creating a new session:
 | `--height`               | Height of the game map               | 20      |
 | `--human-view-radius`    | Vision radius for human players (the screen shows 10 cells) | 10      |
 | `--zombie-view-radius`   | Vision radius for zombie players     | 8       |
-| `--max-player-count`     | Maximum number of players            | 2       |
+| `--max-player-count`     | Number of players, at least 2 online | 2       |
 | `--time-limit`           | Game time limit in seconds           | 120     |
 | `--tick-delta`           | Time between game updates in seconds | 0.5     |
-| `--walls-per-floor`      | Number of walls on each floor        | 10      |
+| `--map`                  | What floors look like: `rooms`, `maze`, `cave`, `warehouse`, `open`, or `mixed` for a different one of the first four on each | mixed   |
 | `--staircases-per-floor` | Number of staircases between floors  | 2       |
 | `--number-of-floor`      | Total number of floors in the game   | 3       |
 | `--server-url` / `-u`    | Server to play on                    | The public one, see [below](#moving-the-server) |
@@ -286,8 +286,24 @@ dune exec client -- join 123
 ## Game Rules
 1. Humans must survive until the time limit expires
 2. Zombies must infect all humans before time runs out
-3. Players navigate through multiple floors using staircases
-4. Limited vision requires strategic movement and cooperation
+3. A human who ends up on the same cell as a zombie is infected. So is one who swaps places
+   with a zombie: there is no slipping past
+4. Players navigate through multiple floors using staircases
+5. Limited vision requires strategic movement and cooperation
+
+### Maps
+
+`Building` makes them, in steps:
+
+1. Each floor gets a rough layout: *rooms*, a *maze*, a *cave* or a *warehouse*. Each floor
+   of a mixed map has a different one.
+2. Doors are opened until every place can be reached. Nobody is ever locked in.
+3. More are opened, so that no wall takes more than 14 steps to walk around. This makes
+   loops to escape through, though there are still dead ends to avoid.
+4. Staircases are added far from each other, then windows, which let players see each other
+   through walls that they must walk around.
+
+`test/test_core.ml` checks all of this on thousands of random maps.
 
 ## Contributing
 Contributions are welcome! Follow these steps to contribute:

@@ -14,7 +14,7 @@ open struct
 
   type news =
     | Report of Worker.report @@ aliased
-    | Exited  (** The last one of a domain. *)
+    | Exited of Scheduler.ending  (** The last one of a domain. *)
 
   type t =
     { sw : Switch.t;
@@ -31,14 +31,19 @@ open struct
   let start_worker { sw; clock; domain_mgr; linger; news; orders; _ } id =
     let orders = Iarray.get orders id in
     Fiber.fork_daemon ~sw (fun () ->
-      (try
-         Eio.Domain_manager.run domain_mgr (fun () ->
-           let report report = Mailbox.send news (id, Report report) in
-           Worker.run ~clock ~linger ~orders ~report)
-       with
-       | Eio.Cancel.Cancelled _ as exn -> raise exn
-       | exn -> Log.crash "worker" exn);
-      Mailbox.send news (id, Exited);
+      let ending : Scheduler.ending =
+        match
+          Eio.Domain_manager.run domain_mgr (fun () ->
+            let report report = Mailbox.send news (id, Report report) in
+            Worker.run ~clock ~linger ~orders ~report)
+        with
+        | () -> Finished
+        | exception (Eio.Cancel.Cancelled _ as exn) -> raise exn
+        | exception exn ->
+          Log.crash "worker" exn;
+          Crashed
+      in
+      Mailbox.send news (id, Exited ending);
       `Stop_daemon)
   ;;
 
@@ -61,8 +66,8 @@ open struct
   let rec listen_to_workers t =
     (match Mailbox.receive t.news with
      | id, Report report -> ask t (Report (id, report))
-     | id, Exited ->
-       ask t (Exited id);
+     | id, Exited ending ->
+       ask t (Exited (id, ending));
        (* The memory it leaves behind is for the others to free. That could take forever, as
           the front allocates very little, and nobody else may be there. *)
        Gc.major ());
@@ -95,6 +100,9 @@ open struct
     | `CreateGame config ->
       (match Rules.validate config with
        | Error reason -> Error (`Bad_request, reason)
+       (* It would be over as soon as it starts. *)
+       | Ok _ when config.max_player_count < 2 ->
+         Error (`Bad_request, "it takes at least 2 players to play online")
        | Ok rules ->
          (match ask t (Create_game rules) with
           | Null -> Error (`Service_unavailable, "Too many games, try again later")

@@ -26,7 +26,7 @@ let test_config : Game_t.config =
     width = 10;
     height = 10;
     number_of_floor = 1;
-    walls_per_floor = 2;
+    map = `Mixed;
     staircases_per_floor = 0
   }
 ;;
@@ -71,18 +71,29 @@ let rec play conn ~moves_left =
   | Game_over winner -> winner
 ;;
 
+let check_playing_alone env server_url =
+  let config = { test_config with max_player_count = 1 } in
+  match Network.HttpClient.post ~env (server_url ^ "/create_game") (`CreateGame config) with
+  | Error (`ClientError (400, _)) -> ()
+  | Ok _ | Error _ -> failwith "a game for one player should be refused"
+;;
+
 (* Joining a running game is refused at once, not at its next tick. *)
 let check_slow_tick env server_url =
-  let config = { test_config with max_player_count = 1; tick_delta = 60. } in
+  let config = { test_config with max_player_count = 2; tick_delta = 60. } in
   match Network.HttpClient.post ~env (server_url ^ "/create_game") (`CreateGame config) with
   | Ok (`GameCreated game_id) ->
     let uri = Uri.of_string (server_url ^ "/join/" ^ string_of_int game_id) in
     Eio.Switch.run (fun sw ->
-      let player = Ws.Client.connect ~sw ~env uri in
-      let (_ : int) = expect_joined player in
+      let players =
+        List.init 2 (fun _ ->
+          let player = Ws.Client.connect ~sw ~env uri in
+          let (_ : int) = expect_joined player in
+          player)
+      in
       Eio.Time.with_timeout_exn (Eio.Stdenv.clock env) 2. (fun () ->
         check "reason" (expect_refused ~env uri = (409, "Game already started!")));
-      Ws.Client.close player)
+      List.iter Ws.Client.close players)
   | Ok _ -> failwith "unexpected response to /create_game"
   | Error e -> failwith (Httpc.Raw_client.show_error e)
 ;;
@@ -113,7 +124,7 @@ let check_motions env =
       max_player_count = 3;
       number_of_floor = 3;
       staircases_per_floor = 2;
-      walls_per_floor = 0;
+      map = `Open;
       width = 9;
       height = 8;
       human_view_radius = 60;
@@ -282,6 +293,7 @@ let run_test env =
   in
   (match (winner_a, winner_b) with
    | (Human | Zombie), (Human | Zombie) -> ());
+  check_playing_alone env server_url;
   check_slow_tick env server_url;
   check_other_worker env server_url ~play_full_game;
   (* The finished game no longer appears in the lobby list. *)

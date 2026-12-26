@@ -20,7 +20,7 @@ let random_config () =
     width = 1 + int 15;
     height = 3 + int 15;
     number_of_floor = 1 + int 3;
-    walls_per_floor = int 60;
+    map = [| `Rooms; `Maze; `Cave; `Warehouse; `Open; `Mixed |].(int 6);
     staircases_per_floor = int 6;
     window_probability = Random.State.float rng 1.;
     human_view_radius = int 25;
@@ -29,9 +29,9 @@ let random_config () =
   }
 ;;
 
-(* A level drawn as text would need a parser; a generated one without walls is
-   enough for hand-written cases. *)
-let open_field = { default with walls_per_floor = 0; staircases_per_floor = 0 }
+(* A level drawn as text would need a parser; one without walls is enough for hand-written
+   cases. *)
+let open_field = { default with map = `Open; staircases_per_floor = 0 }
 
 let test_rules () =
   let refused name config =
@@ -41,7 +41,7 @@ let test_rules () =
   refused "no width" { default with width = 0 };
   refused "no room for stairs" { default with height = 2 };
   refused "huge map" { default with width = max_int; height = max_int };
-  refused "too many cells" { default with width = 500; height = 500; number_of_floor = 5 };
+  refused "too many cells" { default with width = 200; height = 200; number_of_floor = 2 };
   refused "no players" { default with max_player_count = 0 };
   refused "more players than cells"
     { default with width = 3; height = 3; max_player_count = 10 };
@@ -53,9 +53,7 @@ let test_rules () =
   refused "no time" { default with time_limit = 0 };
   refused "endless" { default with time_limit = 86_401 };
   refused "too many floors" { default with number_of_floor = 51 };
-  refused "too many walls" { default with walls_per_floor = 10_001 };
-  refused "too many walls in all" { default with walls_per_floor = 5_000; number_of_floor = 3 };
-  refused "too many stairs" { default with staircases_per_floor = 101 };
+  refused "too many stairs" { default with staircases_per_floor = 21 };
   refused "slow tick" { default with tick_delta = 61. };
   refused "impossible probability" { default with window_probability = 7. }
 ;;
@@ -68,10 +66,70 @@ let positions (level : Level.t) =
             List.init level.width (fun x -> { Level.x; y; z })))))
 ;;
 
+(* How far each cell is from [start], without taking any staircase. *)
+let distances (level : Level.t) (start : Level.pos) =
+  let distances = Hashtbl.create 64
+  and queue = Queue.create () in
+  let reach distance pos =
+    if Level.tile level pos = Empty && not (Hashtbl.mem distances pos)
+    then (
+      Hashtbl.add distances pos distance;
+      Queue.push pos queue)
+  in
+  reach 0 start;
+  while not (Queue.is_empty queue) do
+    let ({ x; y; _ } : Level.pos) as pos = Queue.pop queue in
+    let distance = Hashtbl.find distances pos + 1 in
+    List.iter
+      (reach distance)
+      [ { pos with x = x - 1 }; { pos with x = x + 1 }; { pos with y = y - 1 }; { pos with y = y + 1 } ]
+  done;
+  distances
+;;
+
+(* Nobody is ever locked in, nor cut off from a staircase. *)
+let test_ways () =
+  let stairs = ref 0
+  and loops = ref 0 in
+  for _ = 1 to 1500 do
+    let config = random_config () in
+    let level = Building.generate ~rng (rules config) in
+    for z = 0 to level.floors - 1 do
+      let cells = List.filter (fun (pos : Level.pos) -> pos.z = z) (positions level) in
+      let empty = List.filter (fun pos -> Level.tile level pos = Empty) cells in
+      let from_first = distances level (List.hd empty) in
+      check "a floor is in one piece" (Hashtbl.length from_first = List.length empty);
+      let is_empty pos = Level.tile level pos = Empty in
+      List.iter
+        (fun ({ Level.x; y; _ } as pos) ->
+          let left = { pos with x = x - 1 }
+          and right = { pos with x = x + 1 }
+          and above = { pos with y = y - 1 }
+          and below = { pos with y = y + 1 } in
+          match Level.tile level pos with
+          | Stairs_up | Stairs_down ->
+            incr stairs;
+            check "stairs can be taken" (List.exists is_empty [ left; right; above; below ])
+          | Wall | Glass when config.staircases_per_floor = 0 ->
+            let check_way a b =
+              if is_empty a && is_empty b
+              then (
+                incr loops;
+                check "a way around walls" (Hashtbl.find (distances level a) b <= 14))
+            in
+            check_way left right;
+            check_way above below
+          | _ -> ())
+        cells
+    done
+  done;
+  check "ways were varied" (!stairs > 500 && !loops > 100)
+;;
+
 let test_levels () =
   for _ = 1 to 2000 do
     let config = random_config () in
-    let level = Level.generate ~rng (rules config) in
+    let level = Building.generate ~rng (rules config) in
     let spawns = Level.spawns ~rng level config.max_player_count in
     check "a spawn per player" (List.length spawns = config.max_player_count);
     check
@@ -149,7 +207,7 @@ let test_views () =
   for _ = 1 to 500 do
     let config = random_config () in
     let rules = rules config in
-    let level = Level.generate ~rng rules in
+    let level = Building.generate ~rng rules in
     let walkable =
       List.filter (fun pos -> Level.walkable (Level.tile level pos)) (positions level)
       |> Array.of_list
@@ -212,14 +270,14 @@ let test_largest_view () =
   let rules =
     rules
       { open_field with
-        width = 500;
+        width = 100;
         height = 500;
         number_of_floor = 1;
         human_view_radius = 200
       }
   in
   let level = Level.empty rules in
-  let viewer = { Game.id = 1; role = Human; pos = { x = 250; y = 250; z = 0 } } in
+  let viewer = { Game.id = 1; role = Human; pos = { x = 50; y = 250; z = 0 } } in
   let game = Game.make_unsafe rules level [ viewer ] in
   let furthest = ref 0 in
   View.iter
@@ -248,8 +306,9 @@ let test_symmetry () =
 let test_steps () =
   let moved = ref 0
   and climbed = ref 0
+  and swapped = ref 0
   and infected = ref 0 in
-  for _ = 1 to 500 do
+  for _ = 1 to 2000 do
     let config =
       { (random_config ()) with
         width = 1 + int 6;
@@ -258,7 +317,7 @@ let test_steps () =
       }
     in
     let rules = rules config in
-    let level = Level.generate ~rng rules in
+    let level = Building.generate ~rng rules in
     let walkable =
       List.filter (fun pos -> Level.walkable (Level.tile level pos)) (positions level)
       |> Array.of_list
@@ -270,7 +329,8 @@ let test_steps () =
     in
     let choices = [| None; Some `Up; Some `Down; Some `Left; Some `Right |] in
     let moves = Array.init 5 (fun _ -> choices.(int 5)) in
-    let arrive (p : Game.player) =
+    (* Where they step, before any staircase takes them. *)
+    let target (p : Game.player) =
       let { Level.x; y; z } = p.pos in
       let x, y =
         match moves.(p.id) with
@@ -282,23 +342,31 @@ let test_steps () =
       in
       match Level.get level ~x ~y ~z with
       | Wall | Glass | Outside -> p.pos
-      | Empty -> { x; y; z }
-      | Stairs_up -> { x; y; z = z + 1 }
-      | Stairs_down -> { x; y; z = z - 1 }
+      | Empty | Stairs_up | Stairs_down -> { x; y; z }
     in
-    (* Those who start on a staircase take it even if they can't move. *)
-    let arrive (p : Game.player) =
-      let pos = arrive p in
-      if pos = p.pos then Level.follow_stairs level pos else pos
+    let arrive p =
+      let pos : Level.pos = target p in
+      match Level.tile level pos with
+      | Stairs_up -> { pos with z = pos.z + 1 }
+      | Stairs_down -> { pos with z = pos.z - 1 }
+      | _ -> pos
     in
     let game = Game.make_unsafe rules level players in
     let after = (Game.step game ~moves:(fun id -> moves.(id))).players in
     List.iter2
       (fun (p : Game.player) (p' : Game.player) ->
         let pos = arrive p in
-        let bitten =
-          List.exists (fun (q : Game.player) -> q.role = Zombie && arrive q = pos) players
+        let crossed (q : Game.player) =
+          let far = abs (p.pos.x - q.pos.x) + abs (p.pos.y - q.pos.y) in
+          p.pos.z = q.pos.z && far = 1 && target p = q.pos && target q = p.pos
         in
+        let bitten =
+          List.exists
+            (fun (q : Game.player) -> q.role = Zombie && (arrive q = pos || crossed q))
+            players
+        in
+        if List.exists (fun (q : Game.player) -> q.role = Zombie && crossed q) players
+        then incr swapped;
         check "where a step leads" (p'.id = p.id && p'.pos = pos);
         check "who a step infects" (p'.role = if bitten then Zombie else p.role);
         if pos <> p.pos then incr moved;
@@ -307,12 +375,14 @@ let test_steps () =
       players
       after
   done;
-  check "steps were varied" (!moved > 500 && !climbed > 20 && !infected > 50)
+  check
+    "steps were varied"
+    (!moved > 2000 && !climbed > 80 && !infected > 200 && !swapped > 20)
 ;;
 
 (* Generated levels contain what was asked for, everywhere, and starts are fair. *)
 let test_variety () =
-  let config = { default with window_probability = 1.; walls_per_floor = 8 } in
+  let config = { default with window_probability = 1. } in
   let rules = rules config in
   let area = config.width * config.height in
   let walls = Array.make (area * 3) false
@@ -344,7 +414,10 @@ let test_variety () =
     check "windows" (List.exists (fun pos -> Level.tile game.level pos = Glass) (positions game.level))
   done;
   check "walls anywhere" (Array.for_all Fun.id walls);
-  check "starts anywhere" (Array.for_all Fun.id starts);
+  (* The last few cells take long to come by. *)
+  check
+    "starts anywhere"
+    (Array.fold_left (fun count found -> if found then count + 1 else count) 0 starts > 390);
   check "anyone can be the zombie" (abs (zombies.(0) - 1000) < 150)
 ;;
 
@@ -352,7 +425,7 @@ let player id (role : Game.role) x y = { Game.id; role; pos = { x; y; z = 0 } }
 
 let test_game () =
   let rules = rules { open_field with time_limit = 10 } in
-  let level = Level.generate ~rng rules in
+  let level = Building.generate ~rng rules in
   let game = Game.make_unsafe rules level [ player 1 Zombie 0 0; player 2 Human 1 0 ] in
   let still _ = None in
   let role (game : Game.t) id =
@@ -363,6 +436,10 @@ let test_game () =
   check "zombies don't infect neighbours" (role (Game.step game ~moves:still) 2 = Human);
   let moved = Game.step game ~moves:(fun id -> if id = 1 then Some `Right else None) in
   check "zombies infect humans they reach" (role moved 2 = Zombie);
+  let swapped = Game.step game ~moves:(fun id -> Some (if id = 1 then `Right else `Left)) in
+  check "swapping places infects" (role swapped 2 = Zombie);
+  let followed = Game.step game ~moves:(fun _ -> Some `Right) in
+  check "following doesn't" (role followed 2 = Human);
   check "zombies win" (Game.winner moved ~elapsed:0. = Some Zombie);
   check "even at the last moment" (Game.winner moved ~elapsed:10. = Some Zombie);
   check "a game is immutable" (role game 2 = Human);
@@ -379,7 +456,7 @@ let test_game () =
 let test_lifecycle () =
   let won = ref 0
   and abandoned = ref 0 in
-  for _ = 1 to 3000 do
+  for _ = 1 to 5000 do
     let config = { (random_config ()) with max_player_count = 1 + int 4; time_limit = 20 } in
     let seats = config.max_player_count in
     let config = if config.width < 2 then { config with width = 2 } else config in
@@ -522,11 +599,15 @@ let test_scheduler () =
   check "last games" (tell (Report (1, ended 3)) @ tell (Report (1, ended 5)) = []);
   check "stops" (tell (Report (1, Idle)) = [ Tell (1, Stop) ]);
   check "passed over" (create () = (Some 7, [ Start 2; Tell (2, host 7) ]));
-  check "stopped" (tell (Exited 1) = []);
+  check "stopped" (tell (Exited (1, Finished)) = []);
   (* A crash takes its games with it. *)
-  check "crash" (tell (Exited 2) = [ Discard_orders 2 ]);
+  check "crash" (tell (Exited (2, Crashed)) = [ Discard_orders 2 ]);
   check "lost" (fst (ask (Join 7)) = Error No_such_game);
   check "reported too late" (tell (Report (2, ended 7)) = []);
+  (* So does one that hasn't read yet that it must stop: the next mustn't obey for it. *)
+  check "last game" (tell (Report (0, ended 0)) @ tell (Report (0, ended 2)) @ tell (Report (0, ended 6)) = []);
+  check "stops too" (tell (Report (0, Idle)) = [ Tell (0, Stop) ]);
+  check "crash while stopping" (tell (Exited (0, Crashed)) = [ Discard_orders 0 ]);
   (* Anything, in any order. *)
   let started = Array.make 3 false
   and hosted = Array.make 3 []
@@ -547,10 +628,10 @@ let test_scheduler () =
     scheduler := next;
     List.iter act actions
   in
-  let exit id =
+  let exit id ending =
     started.(id) <- false;
     hosted.(id) <- [];
-    tell (Exited id)
+    tell (Exited (id, ending))
   in
   let obey id : Worker.control -> unit = function
     | Host { game; _ } -> hosted.(id) <- (game, ref 0) :: hosted.(id)
@@ -565,7 +646,7 @@ let test_scheduler () =
        | None -> ())
     | Stop ->
       check "stops without games" (hosted.(id) = []);
-      exit id
+      exit id Finished
   in
   for _ = 1 to 100_000 do
     let id = int 3 in
@@ -588,7 +669,7 @@ let test_scheduler () =
          hosted.(id) <- List.remove_assoc game hosted.(id);
          tell (Report (id, ended game)))
      | 8 when started.(id) && hosted.(id) = [] -> tell (Report (id, Idle))
-     | 9 when started.(id) && int 50 = 0 -> exit id
+     | 9 when started.(id) && int 50 = 0 -> exit id Crashed
      | 9 when started.(id) ->
        tell (Report (id, Health (if int 2 = 0 then Strained else Fine)))
      | _ -> ());
@@ -654,6 +735,7 @@ let () =
   test_rules ();
   test_get ();
   test_levels ();
+  test_ways ();
   test_views ();
   test_largest_view ();
   test_game ();

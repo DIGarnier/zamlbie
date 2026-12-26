@@ -26,6 +26,11 @@ type action =
   | Tell of int * Worker.control
   | Discard_orders of int  (** It crashed, and nobody will carry them out. *)
 
+(** How a worker's domain has ended. *)
+type ending =
+  | Finished  (** It was told to stop. *)
+  | Crashed
+
 (** What happens to the scheduler. The type of each event tells what the answer is. *)
 type (_ : value_or_null) event =
   | Create_game : Rules.t -> int or_null event
@@ -34,7 +39,7 @@ type (_ : value_or_null) event =
   (** Tells the worker that a player who wants to join this game must be sent to. *)
   | List_lobbies : Game_t.lobby_list event
   | Report : int * Worker.report -> unit event
-  | Exited : int -> unit event  (** This worker's domain has ended. *)
+  | Exited : int * ending -> unit event
 
 include (struct
   module Games = Map.MakePortable (struct
@@ -263,13 +268,16 @@ include (struct
     | Idle, Running _ | (Health _ | Idle), (Stopped | Stopping) -> #((), t, [])
   ;;
 
-  let exited t id =
+  let exited t id ending =
     let worker = Iarray.get t.workers id in
-    match worker.phase with
-    | Stopping when worker.games > 0 ->
+    match (ending, worker.phase) with
+    | Finished, Stopping when worker.games > 0 ->
       #((), set_worker t id { worker with phase = Running Fine }, [ Start id ])
-    | Stopping | Stopped -> #((), set_worker t id { worker with phase = Stopped }, [])
-    | Running _ ->
+    | Finished, Stopping -> #((), set_worker t id { worker with phase = Stopped }, [])
+    | (Finished | Crashed), Stopped -> #((), t, [])
+    (* One that crashed while stopping may not have read the order to do so, which must not
+       be left for the next. *)
+    | Crashed, Stopping | (Finished | Crashed), Running _ ->
       let t =
         Games.fold
           (fun game_id game t -> if game.worker = id then remove_game t game_id game else t)
@@ -288,7 +296,7 @@ include (struct
     | Join game -> #(join t game, t, [])
     | List_lobbies -> #(lobbies t, t, [])
     | Report (id, worker_report) -> report t id worker_report
-    | Exited id -> exited t id
+    | Exited (id, ending) -> exited t id ending
   ;;
 end :
 sig

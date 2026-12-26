@@ -63,6 +63,7 @@
   network
   notty_eio
   client
+  building
   client_arg
   config
   discovery

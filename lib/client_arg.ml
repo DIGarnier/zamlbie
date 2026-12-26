@@ -22,7 +22,7 @@ open struct
       max_player_count
       time_limit
       tick_delta
-      walls_per_floor
+      map
       staircases_per_floor
       number_of_floor
       window_probability
@@ -35,7 +35,7 @@ open struct
         time_limit;
         tick_delta;
         theme_name = `Default;
-        walls_per_floor;
+        map;
         staircases_per_floor;
         number_of_floor;
         window_probability
@@ -92,12 +92,22 @@ open struct
         Config.default_game_config.tick_delta
         "Tick delta time in seconds"
     in
-    let walls_per_floor =
-      opt_int
-        ~short:"W"
-        ~long:"walls-per-floor"
-        Config.default_game_config.walls_per_floor
-        "Walls per floor"
+    let style =
+      let maps =
+        [ ("rooms", `Rooms);
+          ("maze", `Maze);
+          ("cave", `Cave);
+          ("warehouse", `Warehouse);
+          ("open", `Open);
+          ("mixed", `Mixed)
+        ]
+      in
+      Arg.(
+        value
+        & opt (enum maps) Config.default_game_config.map
+        & info
+            [ "m"; "map" ]
+            ~doc:("What floors look like: " ^ doc_alts_enum maps ^ ". Mixed has the first four"))
     in
     let staircases_per_floor =
       opt_int
@@ -129,7 +139,7 @@ open struct
       $ max_player_count
       $ time_limit
       $ tick_delta
-      $ walls_per_floor
+      $ style
       $ staircases_per_floor
       $ number_of_floor
       $ window_probability)

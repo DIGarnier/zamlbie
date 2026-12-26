@@ -25,6 +25,13 @@ open struct
       let compare = compare
     end)
 
+  (* From a cell to another. *)
+  module Way_set = Set.Make (struct
+      type t = Level.pos * Level.pos
+
+      let compare = compare
+    end)
+
   let move level (pos : Level.pos) (move : move) =
     let moved =
       match move with
@@ -47,7 +54,7 @@ include (struct
   let make_unsafe rules level players = { rules; level; players }
 
   let start ~rng rules ids =
-    let level = Level.generate ~rng rules in
+    let level = Building.generate ~rng rules in
     let spawns = Level.spawns ~rng level (List.length ids) in
     let zombie = if ids = [] then 0 else Random.State.int rng (List.length ids) in
     (* The rules guarantee a spawn per player. *)
@@ -64,32 +71,34 @@ include (struct
   ;;
 
   let step t ~moves =
-    let players =
+    (* Where each player comes from, goes to, and is taken by the stairs. *)
+    let steps =
       List.map
         (fun player ->
-          let pos =
+          let target =
             match moves player.id with
             | None -> player.pos
             | Some direction -> move t.level player.pos direction
           in
-          { player with pos = Level.follow_stairs t.level pos })
+          (player, target, Level.follow_stairs t.level target))
         t.players
     in
-    let infected =
+    let infected, crossed =
       List.fold_left
-        (fun cells player ->
+        (fun (infected, crossed) (player, target, pos) ->
           match player.role with
-          | Zombie -> Pos_set.add player.pos cells
-          | Human -> cells)
-        Pos_set.empty
-        players
+          | Zombie -> (Pos_set.add pos infected, Way_set.add (target, player.pos) crossed)
+          | Human -> (infected, crossed))
+        (Pos_set.empty, Way_set.empty)
+        steps
     in
-    let infect player =
+    let finish (player, target, pos) =
       match player.role with
-      | Human when Pos_set.mem player.pos infected -> { player with role = Zombie }
-      | Human | Zombie -> player
+      | Human when Pos_set.mem pos infected || Way_set.mem (player.pos, target) crossed ->
+        { player with role = Zombie; pos }
+      | Human | Zombie -> { player with pos }
     in
-    { t with players = List.map infect players }
+    { t with players = List.map finish steps }
   ;;
 end :
 sig
@@ -108,7 +117,7 @@ sig
 
   (** One tick: every player makes their move, if they have one, then takes the
       staircase they stand on. Finally the zombies infect the humans they share a
-      cell with. *)
+      cell with, or have just swapped cells with. *)
   val step : t -> moves:(int -> move option) -> t
 
   (** Trusts that the level fits the rules and the players the level. For tests. *)
