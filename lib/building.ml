@@ -315,12 +315,15 @@ open struct
      corner, they can't cut a floor in two. *)
   let fits taken place = List.for_all (fun other -> distance place other > 1) taken
 
-  (* How good a place is: far from other things, and not dug in a wall. *)
-  let score floor taken ((x, y) as place) =
-    let nearest =
-      List.fold_left (fun nearest other -> Int.min nearest (distance place other)) 12 taken
-    in
-    if is_empty floor ~x ~y then nearest else nearest - 4
+  let nearest place others ~up_to =
+    List.fold_left (fun least other -> Int.min least (distance place other)) up_to others
+  ;;
+
+  (* How good a place is: far from other things, and not dug in a wall. Being far from those
+     that are [alike] matters the most: two generators or exits side by side are like one. *)
+  let score ?(alike = []) floor taken ((x, y) as place) =
+    let score = nearest place taken ~up_to:12 + (3 * nearest place alike ~up_to:20) in
+    if is_empty floor ~x ~y then score else score - 4
   ;;
 
   (* The best of a few places drawn at random, among those that [score] doesn't refuse. *)
@@ -371,7 +374,10 @@ open struct
 
   (* Adds something that is used from the cells next to it. *)
   let add_object rng (floor, taken) places tile =
-    let score place = if fits !taken place then Some (score floor !taken place) else None in
+    let alike = List.filter (fun (x, y) -> floor.tiles.((y * floor.width) + x) = tile) !taken in
+    let score place =
+      if fits !taken place then Some (score floor !taken place ~alike) else None
+    in
     match find_place rng places ~score with
     | None -> ()
     | Some ((x, y) as place) ->

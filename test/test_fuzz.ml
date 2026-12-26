@@ -21,17 +21,17 @@ let decode phase message =
 ;;
 
 (* The format of updates, written a second time on purpose: 'U', the floor, the motion, the
-   stage, what is needed, the danger, the hint, the time, what is under the player and their
-   catches, then the cells. *)
+   stage, what is needed, the danger, the hint, the time, what is under the player, their
+   catches and when they will be out, then the cells. *)
 let is_update message =
   let length = String.length message in
   let rec tiles_are_known at =
     at >= length || (Char.code message.[at] <= 23 && tiles_are_known (at + 3))
   in
-  length >= 14
+  length >= 15
   && message.[0] = 'U'
-  && length mod 3 = 2
-  && tiles_are_known 16
+  && length mod 3 = 0
+  && tiles_are_known 17
   && message.[12] <= '\023'
   && message.[6] <= '\002'
   && message.[8] <= '\003'
@@ -53,7 +53,7 @@ let attack (type p) (phase : p Protocol.phase) message =
        View.iter view ~f:(fun ~x ~y _ ->
          if abs x > 128 || abs y > 128 then fail "impossible position" message;
          incr cells);
-       if String.length message <> 14 + (3 * !cells) then fail "cells were lost" message;
+       if String.length message <> 15 + (3 * !cells) then fail "cells were lost" message;
        if int 100 = 0
        then (
          let scene = Scene.of_view ~before:!before view in
@@ -115,8 +115,9 @@ let random_view () =
   and danger = int 4
   and seconds_left = int 65_536
   and catches = int 256
+  and out_in = int 256
   and under = tiles.(int 14) in
-  View.Builder.set_status builder stage ~needed ~danger ~seconds_left ~catches;
+  View.Builder.set_status builder stage ~needed ~danger ~seconds_left ~catches ~out_in;
   View.Builder.add builder ~x:0 ~y:0 under;
   View.Builder.take_as_under builder;
   let hint =
@@ -132,7 +133,7 @@ let random_view () =
   let read = ref [] in
   View.iter view ~f:(fun ~x ~y tile -> read := (x, y, tile) :: !read);
   if List.rev !read <> cells || View.floor view <> floor || View.motion view <> motion
-     || View.status view <> { stage; needed; danger; hint; seconds_left; under; catches }
+     || View.status view <> { stage; needed; danger; hint; seconds_left; under; catches; out_in }
   then failwith "view changed";
   view
 ;;

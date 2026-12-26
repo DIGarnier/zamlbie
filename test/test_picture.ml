@@ -27,12 +27,13 @@ let view
   ?(stage = View.Playing)
   ?(needed = 1)
   ?(catches = 0)
+  ?(out_in = 0)
   ?(under = View.Floor)
   cells
   =
   let builder = View.Builder.create ~max_cells:(1 + List.length cells) in
   View.Builder.start builder ~floor;
-  View.Builder.set_status builder stage ~needed ~danger ~seconds_left:9 ~catches;
+  View.Builder.set_status builder stage ~needed ~danger ~seconds_left:9 ~catches ~out_in;
   View.Builder.add builder ~x:0 ~y:0 under;
   View.Builder.take_as_under builder;
   Option.iter (fun (dx, dy) -> View.Builder.set_moved builder ~dx ~dy) moved;
@@ -101,13 +102,15 @@ let test_nothing_is_hidden () =
       tiles
   done;
   check "all pairs of tiles were compared" (Hashtbl.length least = 136);
-  (* Someone in front of a cell already hides half of its 24 pixels, and a few others look
-     alike by chance. Tracks are only two feet on the floor. *)
+  (* Someone in front of a cell, or a shelf, already hides half of its 24 pixels, and a few
+     others look alike by chance. Tracks are only two feet on the floor, and the planks of a
+     barricade a row each. *)
   Hashtbl.iter
     (fun pair n ->
       let enough =
         match pair with
         | View.Floor, View.Tracks _ | Tracks _, Tracks _ -> 2
+        | Barricade _, Barricade _ -> 6
         | _ -> 8
       in
       check (Printf.sprintf "a tile can hardly be seen: %d pixels" n) (n >= enough))
@@ -422,7 +425,7 @@ let test_news () =
   check "someone else to watch" (between out out = None);
   let advice ?under (role : View.tile) around = News.advice (Scene.of_view (view ?under (cells ~around role))) in
   let at_side (tile : View.tile) = [ ((0, 1), tile) ] in
-  check "repairing" (has "Repairing" (advice Human (at_side (generator 2))));
+  check "repairing" (advice Human (at_side (generator 2)) = Some "Repairing");
   check "repaired" (advice Human (at_side (generator View.lamps)) = None);
   check "not on the corner" (advice Human [ ((1, 1), generator 2) ] = None);
   check "zombies don't repair" (advice Zombie (at_side (generator 2)) = None);
@@ -433,12 +436,12 @@ let test_news () =
   check "breaking" (has "Breaking" (advice Zombie barricade) && advice Human barricade = None);
   check "light" (has "Safe" (advice ~under:Daylight Human []));
   (* The line and what matters in it fit in 80 columns. *)
-  let line ?under ?(needed = 4) ~hint role around =
+  let line ?under ?(needed = 4) ?(out_in = 0) ~hint role around =
     let builder = View.Builder.create ~max_cells:10 in
     View.Builder.start builder ~floor:0;
     View.Builder.add builder ~x:0 ~y:0 (Option.value under ~default:View.Floor);
     View.Builder.take_as_under builder;
-    View.Builder.set_status builder Playing ~needed ~danger:0 ~seconds_left:754 ~catches:0;
+    View.Builder.set_status builder Playing ~needed ~danger:0 ~seconds_left:754 ~catches:0 ~out_in;
     (let way, dx, dy = hint in
      View.Builder.set_hint builder way ~dx ~dy);
     List.iter (fun ((x, y), tile) -> View.Builder.add builder ~x ~y tile) (cells ~around role);
@@ -449,16 +452,16 @@ let test_news () =
   in
   is
     "human"
-    "12:34 HUMAN | Repair 4 generators: ↗ stairs down | SPACE drops the shelf"
+    "12:34 HUMAN, floor 1 | Repair 4 generators: ↗ stairs down | SPACE drops shelf"
     (line ~hint:(By_stairs_down, 1, -1) Human (at_side Shelf));
   is
     "zombie"
-    "12:34 ZOMBIE | They need 1 generator | Noise: ← stairs up | Breaking the shelf"
+    "12:34 ZOMBIE, floor 1 | 1 generator left | Noise: ← stairs up | Breaking it"
     (line ~needed:1 ~hint:(By_stairs_up, -1, 0) Zombie barricade);
   is
     "way out"
-    "12:34 HUMAN | Get out: ↓ | Safe in the daylight, and soon out"
-    (line ~needed:0 ~under:Daylight ~hint:(Straight, 0, 1) Human [])
+    "12:34 HUMAN, floor 1 | Get out: ↓ | Safe here, out in 4 s"
+    (line ~needed:0 ~out_in:4 ~under:Daylight ~hint:(Straight, 0, 1) Human [])
 ;;
 
 let () =

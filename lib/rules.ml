@@ -69,8 +69,8 @@ let load t =
 
 (* These were chosen by letting simulated players play thousands of games, with zombies who
    chase, or follow tracks, and others who wait at the exits: when humans hesitate a quarter
-   of the time they see a zombie, about half of them escape, from 2 players (a little less) to
-   20 (a little more). *)
+   of the time they see a zombie, a little less than half of them escape, whether there are 2
+   players or 20. *)
 
 (** How many generators must work for the exits to open. *)
 let generators_needed t =
@@ -105,7 +105,11 @@ let ticks t ~seconds =
 let max_ticks_in_light t = ticks t ~seconds:5.
 
 (** For how long zombies can follow the tracks of a human. *)
-let max_age_of_tracks t = ticks t ~seconds:5.
+let max_age_of_tracks t = ticks t ~seconds:3.
+
+(** For how long those who took a staircase can't take one back. It is next to where they
+    arrive: going on in the same direction would often do so. *)
+let rest_after_stairs t = ticks t ~seconds:1.
 
 (** How far zombies hear someone repair a generator on their floor, in cells. *)
 let hearing = 7

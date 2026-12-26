@@ -44,6 +44,13 @@ type track =
     left_at : int
   }
 
+(** Who took a staircase, from which floor, and at which tick. *)
+type climb =
+  { climber : int;
+    from_floor : int;
+    climbed_at : int
+  }
+
 type shelf_state =
   | Standing
   | Fallen of { work : int }  (** What it still takes zombies to break it. *)
@@ -68,14 +75,21 @@ open struct
       let compare = compare
     end)
 
-  (* Exits, once open, are for humans only. *)
-  let move level ~exits_are_open player (move : move) =
+  (* Exits, once open, are for humans only. No staircase leads back for a while. *)
+  let move level ~exits_are_open ~climbs player (move : move) =
     let pos = player.pos in
     let moved = Level.next_to pos move in
-    let tile = Level.tile level moved in
-    if Level.can_enter tile move || (tile = Exit && exits_are_open && player.role = Human)
-    then moved
-    else pos
+    let leads_back () =
+      let ({ z; _ } : Level.pos) = Level.follow_stairs level moved in
+      List.exists (fun climb -> climb.climber = player.id && climb.from_floor = z) climbs
+    in
+    let can_enter =
+      match Level.tile level moved with
+      | Exit -> exits_are_open && player.role = Human
+      | Stairs_up | Stairs_down -> not (leads_back ())
+      | (Empty | Shelf | Wall | Glass | Generator | Outside) as tile -> Level.walkable tile
+    in
+    if can_enter then moved else pos
   ;;
 
   let is_next_to (a : Level.pos) (b : Level.pos) =
@@ -104,8 +118,10 @@ include (struct
       to_exits : Level.ways;
       tracks : track list;
       in_light : (int * int) list;
+      stairs_taken : climb list;
       ticks : int;
       max_age_of_tracks : int;
+      max_ticks_in_light : int;
       repair_work : int;
       barricade_work : int;
       still_needed : int;
@@ -138,8 +154,10 @@ include (struct
       to_exits = Level.ways level (Iarray.to_list exits);
       tracks = [];
       in_light = [];
+      stairs_taken = [];
       ticks = 0;
       max_age_of_tracks = Rules.max_age_of_tracks rules;
+      max_ticks_in_light = Rules.max_ticks_in_light rules;
       repair_work = Rules.repair_work rules;
       barricade_work = Rules.barricade_work rules;
       still_needed = Int.min (Rules.generators_needed rules) (Iarray.length generators);
@@ -275,7 +293,8 @@ include (struct
           let target =
             match moves player.id with
             | None -> player.pos
-            | Some direction -> move t.level ~exits_are_open player direction
+            | Some direction ->
+              move t.level ~exits_are_open ~climbs:t.stairs_taken player direction
           in
           let pos = Level.follow_stairs t.level target in
           if can_stand t player pos
@@ -333,7 +352,7 @@ include (struct
       ||
       match List.assoc_opt player.id in_light with
       | None -> false
-      | Some ticks -> ticks >= Rules.max_ticks_in_light t.rules
+      | Some ticks -> ticks >= t.max_ticks_in_light
     in
     let escaped, players = List.partition is_out moved in
     let left_behind =
@@ -344,6 +363,16 @@ include (struct
           else None)
         steps
     in
+    let stairs_taken =
+      let rest = Rules.rest_after_stairs t.rules in
+      let climb (player, (target : Level.pos), pos) =
+        if pos = target
+        then None
+        else Some { climber = player.id; from_floor = target.z; climbed_at = t.ticks }
+      in
+      List.filter_map climb steps
+      @ List.filter (fun { climbed_at; _ } -> climbed_at + rest > t.ticks) t.stairs_taken
+    in
     let oldest = t.ticks - t.max_age_of_tracks in
     let is_recent i track = i < max_tracks && track.left_at > oldest in
     let t =
@@ -352,6 +381,7 @@ include (struct
         escaped = List.map (fun player -> player.id) escaped @ t.escaped;
         catchers = List.concat (t.catchers :: catchers);
         in_light;
+        stairs_taken;
         tracks = List.filteri is_recent (left_behind @ t.tracks);
         ticks = t.ticks + 1;
         elapsed
@@ -386,8 +416,11 @@ sig
       tracks : track list;  (** The last ones first. *)
       in_light : (int * int) list;
           (** For how many ticks some humans have been in the light. *)
+      stairs_taken : climb list;
+          (** Only the last ones, which can't be taken back yet. *)
       ticks : int;  (** Since the start. *)
       max_age_of_tracks : int;  (** In ticks. *)
+      max_ticks_in_light : int;
       repair_work : int;  (** What it takes to repair a generator. *)
       barricade_work : int;  (** What it takes to break a shelf that fell. *)
       still_needed : int;  (** The generators to repair before the exits open. *)
@@ -401,10 +434,11 @@ sig
   val remove_player : t -> int -> t
 
   (** One tick, [elapsed] seconds after the start: every player makes their move, if they
-      have one, then takes the staircase they stand on. The zombies infect the humans they
-      share a cell with, or have just swapped cells with. The other humans get out if they
-      are on an exit, or repair the generators next to them. Once the exits are open, there
-      is daylight near them: humans in it are safe, and zombies can't go there.
+      have one, then takes the staircase they stand on, and can't take one back for a while.
+      The zombies infect the humans they share a cell with, or have just swapped cells with.
+      The other humans get out if they are on an exit, or repair the generators next to them.
+      Once the exits are open, there is daylight near them: humans in it are safe, and zombies
+      can't go there.
 
       Before all that, the shelves fall that humans next to them want to [drop]. In the end,
       zombies weaken the barricades next to them. Humans who stay in the light count as out
@@ -464,12 +498,12 @@ let has_played t id =
   List.mem id t.escaped || List.exists (fun player -> player.id = id) t.players
 ;;
 
-(** A point to escape, and one for each human caught. *)
+(** Two points to escape, and one for each human caught. *)
 let points { fate; catches; _ } =
   catches
   +
   match fate with
-  | Escaped -> 1
+  | Escaped -> 2
   | Infected | Left_behind | First_zombie -> 0
 ;;
 
@@ -698,10 +732,8 @@ open struct
       let x = x + dx
       and y = y + dy in
       match Level.get level ~x ~y ~z with
-      | Stairs_up when dy <= 0 -> Level.steps level ways ~x ~y ~z:(z + 1)
-      | Stairs_down when dy >= 0 -> Level.steps level ways ~x ~y ~z:(z - 1)
-      | Stairs_up | Stairs_down -> Level.no_way
-      | Empty | Shelf | Generator | Exit -> Level.steps level ways ~x ~y ~z
+      | Empty | Shelf | Stairs_up | Stairs_down | Generator | Exit ->
+        Level.steps level ways ~x ~y ~z
       | Wall | Glass | Outside -> Level.no_way
     in
     let x = ref from_x
@@ -773,6 +805,21 @@ open struct
       count_catches id (if Int.equal catcher id then count + 1 else count) catchers
   ;;
 
+  let[@zero_alloc] rec ticks_in_light id = function
+    | [] -> 0
+    | (other, ticks) :: _ when Int.equal other id -> ticks
+    | _ :: others -> ticks_in_light id others
+  ;;
+
+  (* How many seconds before they count as out, rounded up. *)
+  let[@zero_alloc] out_in t viewer =
+    if viewer.role = Human && in_daylight t viewer.pos
+    then (
+      let ticks = t.max_ticks_in_light - ticks_in_light viewer.id t.in_light in
+      Float.to_int (Float.ceil (float ticks *. (Rules.config t.rules).tick_delta)))
+    else 0
+  ;;
+
   let[@zero_alloc] draw_status builder t viewer (stage : View.stage) =
     let needed = t.still_needed in
     let danger =
@@ -783,7 +830,8 @@ open struct
     let time_limit = (Rules.config t.rules).time_limit in
     let seconds_left = time_limit - Float.to_int t.elapsed in
     let catches = count_catches viewer.id 0 t.catchers in
-    View.Builder.set_status builder stage ~needed ~danger ~seconds_left ~catches;
+    let out_in = out_in t viewer in
+    View.Builder.set_status builder stage ~needed ~danger ~seconds_left ~catches ~out_in;
     if needed = 0 && viewer.role = Human
     then point_to builder t viewer t.to_exits
     else (

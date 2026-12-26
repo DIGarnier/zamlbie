@@ -130,10 +130,11 @@ Every message is a byte telling what it is, followed by its content
 | `U` floor motion status cells | what the player sees: the floor, how far they went in x and y since their last update (two signed 16 bit numbers, both -32768 in the first update of a game), the status, then 3 bytes per visible cell, its x and y relative to the player (signed) and its tile (`lib/view.ml`) |
 | `G` standing | game over: what became of the player (`E`scaped, `I`nfected, `L`eft behind, or first `Z`ombie), whether they are ready for the next game (`R` or `-`), then 10 numbers of 16 bits: how many escaped, were infected and were left behind, how many humans the player caught, the games played, their points, the most points anyone has, how many players are there, how many are ready, and in how many seconds the next game starts (65535 if it waits). Sent again when any of it changes. A `U` means that the next game has started |
 
-The status is what players know besides what they see, in 8 bytes: whether they wait, play or
+The status is what players know besides what they see, in 9 bytes: whether they wait, play or
 watch, the generators to repair, how close danger is, which way to go, the seconds left
-(16 bits), the tile they stand on, and how many humans they caught. As the client must never be told where things are, danger is only a number from 0
-to 3, and a way to go is one of 8 directions, sometimes by a staircase.
+(16 bits), the tile they stand on, how many humans they caught, and in how many seconds the
+daylight gets them out. As the client must never be told where things are, danger is only a
+number from 0 to 3, and a way to go is one of 8 directions, sometimes by a staircase.
 
 The client sends `u`, `d`, `l` or `r` to move, `b` to drop a shelf, `p` to play again and `q`
 to quit.
@@ -308,7 +309,8 @@ game must not let them.
 3. The 4 **exits** are at the edges of the ground floor. Once they are open, a human who walks
    into one is out, and watches the others. **Daylight** comes in, 2 steps far: humans are
    safe in it, and zombies can't go there. They can't just wait in front of the exits.
-   Nor can humans stay there: after 5 seconds in the light, in all, they count as out
+   Nor can humans stay there: after 5 seconds in the light, in all, they count as out.
+   The last line of the screen counts down
 4. **Time runs against humans**: those who are still inside at the end have lost
 5. A human who ends up on the same cell as a zombie is **infected**, and becomes one. So is
    one who swaps places with a zombie: there is no slipping past
@@ -317,7 +319,7 @@ game must not let them.
    seconds, and several do it faster
 7. Zombies **hear** repairs within 7 cells on their floor, and everywhere when a generator
    starts to work. An arrow tells them which way
-8. Zombies see the **tracks** of humans, for 5 seconds: red feet on the floor, brighter as
+8. Zombies see the **tracks** of humans, for 3 seconds: red feet on the floor, brighter as
    they are fresh. Humans don't see them
 9. Humans feel their **heart** beat when a zombie is near on their floor, even behind a wall:
    the edges of the screen turn red. It doesn't tell where the zombie is
@@ -325,7 +327,8 @@ game must not let them.
 The last line of the screen tells humans which way the next generator or exit is, and
 zombies which way noise comes from. They have to find the exits themselves. The arrow is the
 start of the shortest way to walk there, and says so when it goes by a staircase. Staircases
-can't be entered from behind, so that who arrives by one and goes on isn't taken back.
+can be entered from every side. The one that leads back can't be taken for a second, so that
+who arrives and goes on in the same direction stays there.
 
 Places that were seen stay on the screen, in the dark. What is there may have changed.
 
@@ -336,8 +339,8 @@ someone.
 
 How many generators there are and how long they take is in `Rules`. Simulated players chose
 the numbers, some with zombies that wait near the exits: when humans hesitate a quarter of
-the time they see a zombie, about half of them escape, from 2 players (a little less) to 20
-(a little more).
+the time they see a zombie, a little less than half of them escape, whether there are 2
+players or 20.
 
 ### Playing again
 
@@ -346,7 +349,7 @@ same `join` command. The next game starts when everyone has pressed ENTER, or 20
 after two players have. It is on a new map, and someone else is the first zombie: everyone
 gets their turn.
 
-Escaping is worth a point, and so is each human caught, for those who were infected too.
+Escaping is worth two points, and each human caught one, for those who were infected too.
 Points add up from game to game.
 
 ### Maps
@@ -356,8 +359,8 @@ Points add up from game to game.
 1. Each floor gets a rough layout: *rooms*, a *maze*, a *cave* or a *warehouse*. Each floor
    of a mixed map has a different one.
 2. Doors are opened until every place can be reached. Nobody is ever locked in.
-3. Staircases, exits and generators are added far from each other, and doors where they are
-   in the way.
+3. Staircases, exits and generators are added far from each other, above all exits from other
+   exits and generators from other generators, and doors where they are in the way.
 4. More doors are opened, so that no wall takes more than 14 steps to walk around. This makes
    loops to escape through, though there are still dead ends to avoid.
 5. Doors are opened again, so that zombies never have to go through the light of the exits.

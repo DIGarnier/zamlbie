@@ -66,18 +66,18 @@ let advice scene =
     | Barricade _ -> true
     | _ -> false
   in
-  let { View.stage; under; _ } = Scene.status scene in
+  let { View.stage; under; out_in; _ } = Scene.status scene in
   match (stage, (Scene.player scene).role) with
   | (Waiting | Watching), _ -> None
   | Playing, Zombie ->
-    if is_near is_barricade sides then Some "Breaking the shelf" else None
+    if is_near is_barricade sides then Some "Breaking it" else None
   | Playing, Human ->
     if under = Daylight
-    then Some "Safe in the daylight, and soon out"
+    then Some (Printf.sprintf "Safe here, out in %d s" out_in)
     else if is_near (( = ) Scene.Shelf) ((0, 0) :: sides)
-    then Some "SPACE drops the shelf"
+    then Some "SPACE drops shelf"
     else if is_near is_broken sides
-    then Some "Repairing, stay here"
+    then Some "Repairing"
     else None
 ;;
 
@@ -97,15 +97,16 @@ let status_line scene =
   in
   let towards goal = Option.fold where ~none:goal ~some:(fun where -> goal ^ ": " ^ where) in
   let time = Printf.sprintf "%d:%02d" (seconds_left / 60) (seconds_left mod 60) in
+  let who role = Printf.sprintf "%s %s, floor %d" time role (Scene.floor scene + 1) in
   let parts =
     match (stage, (Scene.player scene).role) with
     | Waiting, _ -> [ "Waiting for other players" ]
     | Watching, _ -> [ time; "You escaped! Someone is still inside" ]
     | Playing, Human ->
-      [ time ^ " HUMAN"; towards (if needed = 0 then "Get out" else "Repair " ^ count needed) ]
+      [ who "HUMAN"; towards (if needed = 0 then "Get out" else "Repair " ^ count needed) ]
     | Playing, Zombie ->
-      [ time ^ " ZOMBIE";
-        (if needed = 0 then "The exits are open!" else "They need " ^ count needed)
+      [ who "ZOMBIE";
+        (if needed = 0 then "The exits are open!" else count needed ^ " left")
       ]
       @ Option.fold where ~none:[] ~some:(fun where -> [ "Noise: " ^ where ])
   in

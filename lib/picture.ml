@@ -39,9 +39,7 @@ open struct
   let lamp_on = rgb 255 214 96
   let lamp_off = rgb 34 32 42
   let daylight = rgb 236 248 255
-  let sky = rgb 160 226 255
   let sunlight = rgb 255 232 150
-  let warning = rgb 255 44 36
   let wood = rgb 206 134 62
   let bloody = rgb 226 44 44
 
@@ -49,7 +47,22 @@ open struct
   let human = [ ".hh."; ".ss."; "tttt"; "sTTs"; ".bb."; ".bb." ]
   let zombie = [ ".dd."; ".gy."; "gttg"; "gTTg"; ".kk."; ".k.k" ]
   let stairs_up = [ "..uu.."; ".uuuu."; "uu..uu"; "u....u" ]
-  let shelf = [ "wwwwww"; "wrcwcr"; "wwwwww"; "w....w" ]
+
+  (* A bookcase, a little higher than its cell. *)
+  let shelf = [ "wwwwww"; "wrcyrw"; "wrcyrw"; "wwwwww"; "wycrcw"; "wycrcw" ]
+
+  (* Doors as high as the walls, with a no entry sign or the light of the day behind. *)
+  let closed_door =
+    [ "mmmmmm"; "mRRRRm"; "mWWWWm"; "mRRRRm"; "miiiim"; "miiikm"; "miiiim"; "miiiim" ]
+  ;;
+
+  let open_door =
+    [ "GGGGGG"; "GLLLLG"; "GLLLLG"; "GLLLLG"; "GLLLLG"; "GLLLLG"; "GllllG"; "GllllG" ]
+  ;;
+
+  (* What shows of them when they would hide something, or someone. *)
+  let low_closed_door = [ "RRRRRR"; "RWWWWR"; "RWWWWR"; "RRRRRR" ]
+  let low_open_door = [ "GGGGGG"; "GLLLLG"; "GLLLLG"; "GllllG" ]
   let stairs_down = [ "v....v"; "vv..vv"; ".vvvv."; "..vv.." ]
 
   let ink ~shirt = function
@@ -67,6 +80,13 @@ open struct
     | 'c' -> Some (rgb 70 160 150)
     | 'u' -> Some (rgb 120 224 234)
     | 'v' -> Some (rgb 226 130 234)
+    | 'm' -> Some (rgb 150 156 170)
+    | 'i' -> Some (rgb 74 80 96)
+    | 'R' -> Some (rgb 230 36 32)
+    | 'W' -> Some (rgb 255 244 240)
+    | 'G' -> Some (rgb 40 214 104)
+    | 'L' -> Some (rgb 236 248 255)
+    | 'l' -> Some sunlight
     | _ -> None
   ;;
 
@@ -266,7 +286,8 @@ include (struct
     (* Against the side, as one can walk past it. *)
     let draw_shelf ~x ~y =
       let brightness = Float.max 0.55 (brightness (float x) (float y)) in
-      paint_pattern t ~x ~y ~dx:0 ~dy:0 ~shirt:black ~brightness shelf
+      paint_pattern t ~x ~y ~dx:0 ~dy:(cell_height - List.length shelf) ~shirt:black
+        ~brightness shelf
     in
     (* One row for each plank that is left, over what fell. *)
     let draw_barricade ~x ~y ~planks =
@@ -278,19 +299,20 @@ include (struct
           let shade = if (dx + dy) mod 3 = 0 then 0.6 else 1. in
           paint t ~x ~y ~dx ~dy (scale (shade *. brightness) wood)))
     in
-    (* A hatch: barred, or with the light of the day behind. *)
-    let draw_exit ~x ~y ~is_open =
-      let brightness = Float.max 0.8 (brightness (float x) (float y)) in
-      across ~from_dy:0 ~to_dy:(cell_height - 1) (fun ~dx ~dy ->
-        let is_frame = dx = 0 || dx = cell_width - 1 || dy = 0 || dy = cell_height - 1 in
-        let color =
-          if is_open
-          then if is_frame then daylight else scale 0.9 sky
-          else if is_frame || (dx + dy) mod 2 = 0
-          then warning
-          else scale 0.25 warning
-        in
-        paint t ~x ~y ~dx ~dy (scale (if is_open then 1. else brightness) color))
+    let draw_exit ~x ~y ~leads_out =
+      let is_low = is_open (ground ~x ~y:(y - 1)) in
+      let pattern =
+        match (leads_out, is_low) with
+        | true, true -> low_open_door
+        | true, false -> open_door
+        | false, true -> low_closed_door
+        | false, false -> closed_door
+      in
+      let brightness =
+        if leads_out then 1. else Float.max 0.8 (brightness (float x) (float y))
+      in
+      paint_pattern t ~x ~y ~dx:0 ~dy:(cell_height - List.length pattern) ~shirt:black
+        ~brightness pattern
     in
     let draw_wall ~x ~y =
       let height = if is_open (ground ~x ~y:(y - 1)) then low_wall_height else wall_height in
@@ -328,13 +350,11 @@ include (struct
     in
     let draw_low ~x ~y =
       match ground ~x ~y with
-      | None | Some (Wall | Glass) -> ()
+      | None | Some (Wall | Glass | Exit_closed | Exit_open) -> ()
       | Some (Floor | Generator _ | Shelf | Barricade _) -> draw_ground ~x ~y
       | Some (Tracks { freshness }) ->
         draw_ground ~x ~y;
         draw_tracks ~x ~y ~freshness
-      | Some Exit_closed -> draw_exit ~x ~y ~is_open:false
-      | Some Exit_open -> draw_exit ~x ~y ~is_open:true
       | Some Daylight ->
         draw_ground ~x ~y;
         across ~from_dy:0 ~to_dy:(cell_height - 1) (fun ~dx ~dy ->
@@ -351,10 +371,11 @@ include (struct
       | Some Glass -> draw_glass ~x ~y
       | Some (Generator { lamps }) -> draw_generator ~x ~y ~lamps
       | Some Shelf -> draw_shelf ~x ~y
+      | Some Exit_closed -> draw_exit ~x ~y ~leads_out:false
+      | Some Exit_open -> draw_exit ~x ~y ~leads_out:true
       | Some (Barricade { planks }) -> draw_barricade ~x ~y ~planks
       | Some
-          ( Floor | Stairs_up | Stairs_down | Exit_closed | Exit_open | Daylight
-          | Tracks _ )
+          (Floor | Stairs_up | Stairs_down | Daylight | Tracks _)
       | None -> ()
     in
     #(draw_low, draw_high)
