@@ -43,38 +43,53 @@
 (library
  (name zamlbie)
  (modules
-  effects
   server
   network
   notty_eio
   client
   client_arg
   config
+  front
   game
   game_j
   game_t
+  log
+  mailbox
   match
   message
   message_j
   message_t
-  world
   theme
   theme_j
   theme_t
-  uuid)
+  http1
+  latest
+  level
+  lifecycle
+  picture
+  protocol
+  rules
+  scene
+  scheduler
+  session
+  socket
+  view
+  visibility
+  worker)
  (libraries
   ws
   httpc
   cmdliner
   base
-  notty
-  notty.unix
+  notty-community
+  notty-community.unix
   eio
   eio.unix
   eio_main
+  mtime
   httpun
-  httpun-eio
-  httpun-ws
+  httpun_eio
+  httpun_ws
   gluten
   digestif
   bigstringaf

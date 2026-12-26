@@ -31,11 +31,19 @@ let host_of_string host =
      | Ok host -> Some host)
 ;;
 
+(* Without a name or an address to check, any valid certificate for any site would
+   be accepted. *)
+let connect_tls config ?host flow =
+  let name = Option.value host ~default:"" in
+  match (host_of_string name, Ipaddr.of_string name) with
+  | _, Ok ip -> Tls_eio.client_of_flow config ~ip flow
+  | Some host, Error _ -> Tls_eio.client_of_flow config ~host flow
+  | None, Error _ -> failwith ("not a valid host name for TLS: " ^ name)
+;;
+
 (* Wrap an established TCP flow in a client-side TLS session. *)
 let wrap_tls ?host flow =
   match tls_client_config () with
   | Error msg -> failwith msg
-  | Ok config ->
-    let host = Option.bind host host_of_string in
-    Tls_eio.client_of_flow config ?host flow
+  | Ok config -> connect_tls config ?host flow
 ;;

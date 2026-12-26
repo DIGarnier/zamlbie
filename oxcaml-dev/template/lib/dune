@@ -1,0 +1,3 @@
+(library
+ (name workarea)
+ (libraries parallel stdlib_upstream_compatible))

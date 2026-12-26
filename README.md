@@ -1,7 +1,7 @@
 # zamlbie
 
 ## Overview
-Zamlbie is a networked multiplayer TUI (Text-based User Interface) zombie infection game written in OCaml. Players can either fight to survive as humans or infect others as zombies in a multi-level themed game environment. The game leverages ATD for type definitions and an OCaml 5 multicore stack — Eio for structured concurrency, httpun for the RESTful API and httpun-ws for WebSocket connections — featuring dedicated server/client architecture.
+Zamlbie is a networked multiplayer TUI (Text-based User Interface) zombie infection game written in OCaml. Players can either fight to survive as humans or infect others as zombies in a multi-level themed game environment. The game leverages ATD for type definitions and a multicore [OxCaml](https://oxcaml.org) stack — Eio for structured concurrency, httpun for the RESTful API and httpun-ws for WebSocket connections — featuring dedicated server/client architecture.
 
 ![Demo of Zamlbie gameplay](img/demo.gif)
 
@@ -11,62 +11,140 @@ Zamlbie is a networked multiplayer TUI (Text-based User Interface) zombie infect
 - **Multi-level Environment**: Navigate through multiple floors with various obstacles and strategies
 - **Customizable Settings**: Configure game parameters like map size, view distances, and time limits
 - **Scalable Architecture**: Designed to host hundreds of players simultaneously
-- **Terminal-based Interface**: Clean, efficient TUI designed for accessibility and performance
+- **2.5D in the terminal**: Lit rooms, brick walls and see-through windows, drawn with half blocks. Needs a terminal with 24-bit colours; 80×24 shows everything with the default settings
 
 ## Technical Stack
-- **Language**: OCaml 5 (multicore, effects-based concurrency)
+- **Language**: [OxCaml](https://oxcaml.org) 5.4 (Jane Street's OCaml branch; multicore, effects-based concurrency)
 - **Concurrency**: [Eio](https://github.com/ocaml-multicore/eio) with domains for parallelism
-- **API**: REST + WebSockets ([httpun](https://github.com/anmonteiro/httpun) / [httpun-ws](https://github.com/anmonteiro/httpun-ws) on the server, [cohttp-eio](https://github.com/mirage/ocaml-cohttp) + httpun-ws with [ocaml-tls](https://github.com/mirleft/ocaml-tls) on the client)
-- **Type Definitions**: ATD
+- **API**: REST + WebSockets ([httpun](https://github.com/anmonteiro/httpun) / [httpun-ws](vendor/httpun_ws/README.md) on the server, [cohttp-eio](https://github.com/mirage/ocaml-cohttp) + httpun-ws with [ocaml-tls](https://github.com/mirleft/ocaml-tls) on the client)
+- **Messages**: JSON defined with ATD for the REST API, a small [binary protocol](#websocket-protocol) during games
 - **Architecture**: Client-Server model
+
+## Client Rendering
+
+The client draws what the server sends, no more and no less:
+
+- `Scene` holds what there is around the player, and where everyone came from. Each update
+  makes the next scene from the one before, in the order they came: it is the place to
+  add more later, such as cells that were seen before.
+- `Picture` turns a scene into pixels, two per terminal cell. A wall is drawn low when the
+  player sees what is behind it, so nothing that was sent is ever hidden.
+  `test/test_picture.ml` checks that, whatever the tiles.
+
+The client is never told where on the map it is. An update says how far the player went
+since the last one they got: nowhere if they walked into a wall, and further than a cell if
+the server skipped updates because the connection was slow. That makes the ground scroll.
+Nor is it told who is who: other characters glide from a cell where there was someone.
 
 ## Server Architecture
 
-The server is built for multicore OCaml and scales across all available
-cores (`Domain.recommended_domain_count`), split between two pools:
+One domain is specialised in connections, the others in games:
 
-- **Accept domains** share a single listening socket. Each connection is
-  handled by direct-style Eio fibers: HTTP requests are answered inline and
-  `/join/:id` upgrades to a websocket session fiber.
-- **Match domains** run one *orchestrator* fiber per game. The orchestrator
-  exclusively owns its game state — no locks around game logic — and many
-  matches multiplex onto each domain since they sleep between ticks.
+| Module | Where | What it does |
+| ------ | ----- | ------------ |
+| `Front` | its own domain | Takes all connections, answers `/create_game` and `/lobbies`, and passes players on to the worker of their match. Never runs a match |
+| `Scheduler` | in the front | Decides which worker runs which game, and when workers start and stop. No I/O: events in, actions out |
+| `Worker` | one domain each | Runs matches and the connections of their players. Knows nothing of the other workers |
 
-Cross-domain communication is message-passing only:
+- **A match and its players share a domain**, so an update goes from the game to the
+  socket without waking another core up, and there are no locks around game logic.
+- **There are as few workers as the load needs.** Games go to the first one that sends
+  less than 20,000 updates per second and keeps up with its ticks. Another one is started
+  when there is none, and stopped after 10 seconds without a match, as every domain has to
+  stop for each minor collection of any other. `ZAMLBIE_DOMAINS` limits their number; the
+  front comes on top, as it has too little to do to deserve a core of its own.
+- **Sockets change hands.** The front looks at the first line of a request without taking
+  it, then gives the untouched connection to the worker. That is why a connection
+  serves only one request.
 
-- a per-match **inbox** (`Eio.Stream`) carries join/disconnect events
-  (joins are answered through an `Eio.Promise`),
-- a per-player **move mailbox** (`Atomic`) keeps only the latest input,
-- a per-player **outbox** (`Eio.Stream`) carries updates back to the
-  websocket session; sends are non-blocking so a stuck client can never
-  stall a match.
+Domains share nothing: they only send each other messages, through a `Mailbox`.
 
-The only shared mutable structures are the match registry (a mutex-guarded
-table) and the atomic id generators.
+An update takes one of two ways from the tick to the player:
 
-### Why not OxCaml?
+- **Straight to the socket**, when nothing else is waiting to be sent. The view is drawn
+  in the one buffer of the worker, gets its headers in place, and is sent from there
+  without waiting (`Ws.Frames.send_now`). No fiber wakes up and nothing is allocated.
+- **Through a `Latest`**, when the client is slow. It only keeps the most recent view, so
+  a slow client can neither stall a match, nor fill the memory, nor miss the end of the
+  game. If the system took only a part of a message, the rest goes this way too.
 
-[OxCaml](https://oxcaml.org) (Jane Street's extension of OCaml) was
-considered: its modes/unboxed types are aimed at allocation-critical hot
-loops, which this game doesn't have — the bottleneck here is architecture,
-not data representation. It also requires its own compiler and a patched
-opam overlay, which the httpun/Eio/notty stack isn't guaranteed to track.
-Plain OCaml 5 + Eio gives us the parallelism we need on the stable
-toolchain; the actor design above would port to OxCaml unchanged if that
-ever changes.
+### State machines
+
+What can happen when is written down as types, and the code that decides is
+separate from the code that does I/O:
+
+| Module | States |
+| ------ | ------ |
+| `Lifecycle` | a match: `Lobby`, then `Running`. A GADT, as are the transitions between the two: ticking a lobby, joining a running game or going back to the lobby don't compile |
+| `Match` | runs a `Lifecycle`: the only place where a match meets clocks and players |
+| `Scheduler` | a worker: `Stopped`, `Running`, `Stopping`. Its events are a GADT, so that each has an answer of its own type: a worker or a refusal for a player who joins, a list for the lobbies |
+| `Protocol` | a connection: `Joining`, then `Playing`. A GADT, so sending an update to someone who hasn't joined doesn't compile |
+| `Ws.Frames` | a websocket's input: between messages, in a message, finished |
+| `Rules` | settings that were validated; a game can't be created from anything else |
+
+`Game`, `Level` and `Visibility` hold the game itself, without I/O either.
+
+There are no `.mli` files. What a module hides, it hides in place:
+
+- `open struct … end` for helpers,
+- `include (struct … end : sig … end)` for types with something to protect:
+  `private` if they are immutable, so that others can read but not forge them,
+  and abstract if they hold mutable state.
+
+### OxCaml
+
+The project targets OxCaml `5.4.0+ox` and does not build on stock OCaml: the
+terminal client uses OxCaml's patched `notty-community`, whose API differs
+from upstream Notty (for instance, its `SIGWINCH` hook only accepts a
+`portable` callback, so the compiler checks that the handler is safe to run on
+any domain).
+
+The compiler also checks that:
+
+- domains only exchange data that can't be raced on (what goes through a `Mailbox` must
+  have the kind `value mod contended portable`),
+- a connection that was handed over is never used again by the front, nor used twice by
+  a worker (`Socket.t` is `unique`),
+- the scheduler touches nothing that is shared (`Scheduler.handle` is `portable`), and
+  choosing a worker allocates nothing,
+- drawing what a player sees and sending it allocates nothing (`[@zero_alloc]` on
+  `Game.draw` and `Ws.Frames.send_now`), and a view never goes further than the screen.
+
+Eio and gluten are the ordinary upstream releases, with no mode
+annotations: `Eio.Domain_manager.run` accepts any function, so that a worker captures
+nothing but mailboxes when it starts (`Front.start_worker`) remains a convention. [httpun](vendor/httpun/README.md)
+and [httpun-ws](vendor/httpun_ws/README.md) are vendored, with fixes.
+
+### Websocket protocol
+Every message is a byte telling what it is, followed by its content
+(`lib/protocol.ml`). Client and server must be of the same version.
+
+| From the server | |
+|---|---|
+| `J` id | joined, with this player id (decimal) |
+| `R` text | rejected, with the reason: the game started or ended while the player was connecting. Those who come later get an HTTP error, 409 or 404, instead of a websocket |
+| `U` floor motion cells | what the player sees: the floor, how far they went in x and y since their last update (two signed 16 bit numbers, both -32768 in the first update of a game), then 3 bytes per visible cell, its x and y relative to the player (signed) and its tile (`lib/view.ml`) |
+| `GH`, `GZ` | game over, the humans or the zombies won |
+
+The client sends `u`, `d`, `l` or `r` to move, and `q` to quit.
+
+`test/test_fuzz.ml` checks that arbitrary bytes are either refused or are the only
+encoding of a valid message.
 
 ## Installation
-1. Ensure OCaml and OPAM are installed on your system:
+1. Install opam and create an OxCaml switch. OxCaml needs an x86_64 or arm64
+   machine running macOS or a glibc-based Linux (not Alpine), or WSL 2 on Windows:
    ```bash
    # On Debian/Ubuntu
-   apt-get install opam
+   apt-get install opam autoconf pkg-config libgmp-dev
    # On macOS
-   brew install opam
-   
-   # Initialize OPAM and install OCaml
+   brew install opam autoconf pkg-config gmp
+
    opam init
-   opam switch create 5.3.0  # Project requires OCaml 5.2.0 or higher
-   eval $(opam env)
+   opam update --all
+   # Builds the compiler from source, so this takes a while
+   opam switch create 5.4.0+ox --repos ox=git+https://github.com/oxcaml/opam-repository.git,default
+   eval $(opam env --switch 5.4.0+ox)
    ```
 
 2. Clone the repository:
@@ -106,7 +184,7 @@ dune exec client -- test
 
 ### Game Controls
 - Use arrow keys to move your character
-- Press ESC to exit the game at any time
+- Press ESC or Ctrl-C to exit the game at any time
 
 ### Game Customization
 You can customize various aspects of the game when creating a new session:
@@ -115,10 +193,10 @@ You can customize various aspects of the game when creating a new session:
 | ------------------------ | ------------------------------------ | ------- |
 | `--width`                | Width of the game map                | 20      |
 | `--height`               | Height of the game map               | 20      |
-| `--human-view-radius`    | Vision radius for human players      | 5       |
-| `--zombie-view-radius`   | Vision radius for zombie players     | 5       |
+| `--human-view-radius`    | Vision radius for human players (the screen shows 10 cells) | 10      |
+| `--zombie-view-radius`   | Vision radius for zombie players     | 8       |
 | `--max-player-count`     | Maximum number of players            | 2       |
-| `--time-limit`           | Game time limit in seconds           | 60      |
+| `--time-limit`           | Game time limit in seconds           | 120     |
 | `--tick-delta`           | Time between game updates in seconds | 0.5     |
 | `--walls-per-floor`      | Number of walls on each floor        | 10      |
 | `--staircases-per-floor` | Number of staircases between floors  | 2       |
@@ -129,15 +207,15 @@ You can customize various aspects of the game when creating a new session:
 
 ### Building and Running with Docker
 
-Build the Docker image:
 ```bash
 docker build -t zamlbie-server .
+docker run -p 7777:7777 zamlbie-server
+docker build --target test .   # runs all the tests
 ```
 
-Run the server:
-```bash
-docker run -p 7777:7777 zamlbie-server
-```
+The [Dockerfile](Dockerfile) starts from [`digarnier/oxcaml-dev`](oxcaml-dev/README.md),
+which has OxCaml and the libraries already compiled, so that this takes a minute after the
+first download (1.7 GB).
 
 Run with custom port and interface:
 ```bash
@@ -147,17 +225,32 @@ docker run -p 8080:8080 \
   zamlbie-server
 ```
 
-### Deploying to Render.com
+### Continuous integration and deployment
 
-1. Fork this repository
-2. Create a new Web Service on [Render.com](https://render.com)
-3. Connect your forked repository
-4. Render will automatically detect the `Dockerfile` and `render.yaml`
-5. Set environment variables (optional):
-   - `ZAMLBIE_SERVER_INTERFACE`: Interface to bind to (default: `0.0.0.0`)
-   - Render automatically sets `PORT` which the server will use
+[GitHub Actions](.github/workflows/ci.yml) does this for every push:
 
-The server will be accessible at your Render URL (e.g., `https://zamlbie-server.onrender.com`)
+1. Runs all the tests.
+2. Builds the image of the server, and [tries it](.github/smoke-test.sh) with as little CPU
+   and memory as Render's free plan has.
+3. On `main` only, publishes that image as `ghcr.io/digarnier/zamlbie-server` and tells
+   Render to run it. Render builds nothing.
+
+A deployment ends the games in progress, about a minute after the new version is up.
+Changes to the documentation alone don't cause one.
+
+To set it up, once:
+
+1. After the first run on `main`, make the package `zamlbie-server` public in its settings
+   on GitHub, for Render to be able to download it.
+2. On [Render](https://render.com), create a web service from the existing image
+   `ghcr.io/digarnier/zamlbie-server:latest`. A service that built from this repository can
+   be changed instead, and keeps its address: *Settings > Build > Source > Edit*.
+   [render.yaml](render.yaml) has the other settings.
+3. On GitHub, add the secret `RENDER_DEPLOY_HOOK` in *Settings > Secrets and variables >
+   Actions*: it is the URL found in *Settings > Deploy Hook* of the service on Render.
+
+To go back to an earlier version, use *Rollback* on Render, or run the image of any commit
+of `main`: `ghcr.io/digarnier/zamlbie-server:<commit>`.
 
 ### Environment Variables
 
@@ -169,6 +262,7 @@ The server supports the following environment variables:
 | `ZAMLBIE_SERVER_PORT` | Server port (fallback if PORT not set) | 7777 |
 | `ZAMLBIE_SERVER_INTERFACE` | Network interface to bind to | 0.0.0.0 |
 | `ZAMLBIE_SERVER_URL` | Client: Server URL to connect to | http://127.0.0.1:7777 |
+| `ZAMLBIE_DOMAINS` | The most domains to run games on | One per core |
 
 Priority for port configuration: `PORT` > `ZAMLBIE_SERVER_PORT` > default (7777)
 
@@ -177,7 +271,7 @@ Priority for port configuration: `PORT` > `ZAMLBIE_SERVER_PORT` > default (7777)
 Connect your client to a remote server:
 ```bash
 # Using command-line flag
-dune exec client -- --server-url https://your-server.onrender.com create
+dune exec client -- create --server-url https://your-server.onrender.com
 
 # Using environment variable
 export ZAMLBIE_SERVER_URL=https://your-server.onrender.com

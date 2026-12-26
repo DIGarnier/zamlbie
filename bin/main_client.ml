@@ -1,6 +1,6 @@
 open Zamlbie
 
-let () =
+let run () =
   let args = Client_arg.parse_args () in
   let server_url = Config.get_server_url ?url:args.server_url () in
   Eio_main.run
@@ -13,6 +13,13 @@ let () =
   | Client_arg.List -> Client.list_lobbies ~env ~server_url ()
   | Client_arg.Create config ->
     (match Client.create_game ~env ~server_url config with
-     | Ok game -> Client.join_game ~env ~sw ~server_url game.game_id
+     | Ok game_id -> Client.join_game ~env ~sw ~server_url game_id
      | Error err -> failwith (Httpc.Raw_client.show_error err))
+;;
+
+let () =
+  try run () with
+  | exn ->
+    prerr_endline ("Error: " ^ Client.explain exn);
+    exit 1
 ;;

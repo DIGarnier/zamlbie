@@ -92,16 +92,14 @@ module IO_loop = struct
     fun (module Runtime) ~read_buffer_size ~read_closed t socket ->
     let read_closed, resolve_read_closed = read_closed
     and write_closed = ref false in
-    (* Deviation from upstream: reporting an exception during connection
-       teardown can itself raise (httpun-ws's [report_exn] tries to write a
-       Close frame, which fails if the writer is already closed). The
-       connection is dying either way; don't let the secondary failure
-       escape and take the caller's switch down with it. *)
-    let report_exn t exn =
-      try Runtime.report_exn t exn with
-      | Failure _ -> ()
-    in
+    let report_exn = Runtime.report_exn in
     let read_buffer = Buffer.create read_buffer_size in
+    (* Deviation from upstream: the peer's first websocket frame can arrive in
+       the same read as the "101 Switching Protocols" response. The runtime
+       consumes only the response and then switches protocol, so the rest of
+       the buffer must be offered to it again before blocking on the socket:
+       the peer may have nothing more to send. *)
+    let has_unparsed = ref false in
     let rec read_loop =
       let read socket read_buffer =
         Fiber.first
@@ -114,11 +112,13 @@ module IO_loop = struct
         let rec read_loop_step () =
           match Runtime.next_read_operation t with
           | `Read ->
-            (match read socket read_buffer with
+            (match if !has_unparsed then 0 else read socket read_buffer with
              | _n ->
                let (_ : int) =
                  Buffer.get read_buffer ~f:(fun buf ~off ~len ->
-                   Runtime.read t buf ~off ~len)
+                   let consumed = Runtime.read t buf ~off ~len in
+                   has_unparsed := consumed > 0 && consumed < len;
+                   consumed)
                in
                ()
              | exception End_of_file ->
@@ -219,5 +219,7 @@ module Client = struct
     t.shutdown_complete
   ;;
 
+  (* Resolved once the connection is over and all input has been handled. *)
+  let finished t = t.shutdown_complete
   let is_closed t = Gluten.Client.is_closed t.connection
 end

@@ -1,0 +1,4 @@
+(library
+ (name httpun)
+ (libraries angstrom faraday bigstringaf httpun-types)
+ (flags :standard -open Httpun_types))

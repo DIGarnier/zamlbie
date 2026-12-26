@@ -10,16 +10,18 @@ homepage: "https://github.com/yoangau/zamlbie"
 doc: "https://github.com/yoangau/zamlbie"
 bug-reports: "https://github.com/yoangau/zamlbie/issues"
 depends: [
-  "ocaml" {>= "5.2.0"}
+  "oxcaml-compiler" {>= "5.4.0-ox9"}
   "dune" {>= "3.16"}
   "cmdliner"
-  "notty"
+  "notty-community"
   "base"
   "eio" {>= "1.0"}
   "eio_main"
-  "httpun"
-  "httpun-eio"
-  "httpun-ws"
+  "mtime"
+  "httpun-types"
+  "gluten-eio"
+  "angstrom"
+  "base64"
   "gluten"
   "faraday"
   "bigstringaf"
