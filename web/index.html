@@ -47,11 +47,13 @@ html, body {
 .red { --tape: var(--red); }
 .green { --tape: var(--green); }
 .yellow { --tape: var(--yellow); --ink: #14181a; }
-/* Sentences: each line is a strip. */
+/* Each line is a strip. */
+.lines .tape, .title .tape {
+  -webkit-box-decoration-break: clone; box-decoration-break: clone;
+}
 .lines { line-height: 30px; }
 .lines .tape {
   font-weight: 400; line-height: 24px; padding: 4px 10px 2px;
-  -webkit-box-decoration-break: clone; box-decoration-break: clone;
 }
 button, select { cursor: pointer; touch-action: manipulation; text-align: left; }
 button:hover, select:hover { filter: brightness(1.25); }

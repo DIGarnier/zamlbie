@@ -12,7 +12,7 @@ let result ({ result; _ } : Standing.t) =
     match fate with
     | Escaped -> "You escaped!"
     | Infected -> "You were infected"
-    | Left_behind -> "Too late: you are still inside"
+    | Left_behind -> "Too late! Still inside"
     | First_zombie when escaped = 0 -> "Nobody got away!"
     | First_zombie when caught = 0 -> "They all got away"
     | First_zombie -> "Some got away"
