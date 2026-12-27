@@ -28,9 +28,24 @@ open struct
     child
   ;;
 
-  let write_all tag parent texts =
-    parent##.innerHTML := Js.string "";
-    List.iter (fun text -> ignore (add_child tag parent text)) texts
+  (* The colour of the tape says what it is about. *)
+  let tape : News.tone -> string = function
+    | Plain -> "tape"
+    | Danger -> "tape red"
+    | Way_out -> "tape green"
+    | Notice -> "tape yellow"
+  ;;
+
+  let set_tape (element : Dom_html.element Js.t) tone =
+    let look = Js.string (tape tone) in
+    if element##.className <> look then element##.className := look
+  ;;
+
+  (* A strip for each line of it, however wide the page is. *)
+  let add_lines ?(look = "lines") ?(tone = News.Plain) parent text =
+    let line = add_child "p" parent "" in
+    line##.className := Js.string look;
+    set_tape (add_child "span" line text) tone
   ;;
 
   let on_click (element : Dom_html.element Js.t) f =
@@ -137,7 +152,9 @@ end
 (** Why the open games can't be shown. *)
 let show_no_lobbies reason =
   shown_lobbies := None;
-  write (find "games") reason
+  let games = find "games" in
+  games##.innerHTML := Js.string "";
+  add_lines games reason ~tone:Notice
 ;;
 
 let show_lobbies lobbies choose =
@@ -148,16 +165,17 @@ let show_lobbies lobbies choose =
   if is_new then games##.innerHTML := Js.string "";
   match lobbies with
   | _ when not is_new -> ()
-  | [] -> ignore (add_child "span" games "None now. Create one and send the link!")
+  | [] -> ()
   | lobbies ->
     List.iter
       (fun ({ game_id; current_players; max_players; _ } : Game_t.lobby_info) ->
         let button = add_child "button" games (Printf.sprintf "Game %d" game_id) in
-        ignore
-          (add_child
-             "span"
-             button
-             (Printf.sprintf "%d of %d players" current_players max_players));
+        button##.className := Js.string "yellow";
+        button##setAttribute
+          (Js.string "aria-label")
+          (Js.string
+             (Printf.sprintf "Game %d, %d of %d players" game_id current_players max_players));
+        ignore (add_child "span" button (Printf.sprintf "%d/%d" current_players max_players));
         on_click button (fun () -> choose (Join game_id)))
       lobbies
 ;;
@@ -178,24 +196,30 @@ let show_home ?(notice = "") () =
   List.iter (fun id -> show (find id)) [ "home"; "menu" ];
   add_class Dom_html.document##.body "at-home";
   write (find "notice") notice;
-  (if notice = "" then hide else show) (find "notice")
+  (if notice = "" then hide else show) (find "notice-line")
 ;;
 
 (** Without a way to do anything: the game can't run. *)
 let show_failure reason =
   show (find "home");
   hide (find "menu");
-  show (find "notice");
+  show (find "notice-line");
   write (find "notice") reason
 ;;
+
+open struct
+  (* What is on the page, not to write it again. *)
+  let shown_labels : (News.tone * string) list ref = ref []
+end
 
 let show_game () =
   List.iter
     (fun id -> hide (find id))
     [ "home"; "invite"; "recap"; "lesson"; "learned"; "plan" ];
   List.iter (fun id -> show (find id)) [ "hud"; "act"; "leave" ];
-  write_all "span" (find "status") [];
-  hide (find "advice");
+  shown_labels := [];
+  (find "status")##.innerHTML := Js.string "";
+  List.iter (fun id -> hide (find id)) [ "advice"; "way" ];
   remove_class (find "news") "on";
   remove_class Dom_html.document##.body "at-home"
 ;;
@@ -206,7 +230,7 @@ end
 
 let show_news text =
   let news = find "news" in
-  write news text;
+  write (find "news-text") text;
   add_class news "on";
   Option.iter Dom_html.clearTimeout !news_ends;
   let fade () = remove_class news "on" in
@@ -224,7 +248,7 @@ open struct
   ;;
 
   (* What the button is for, but in a panel. *)
-  let outside = ref "ACT"
+  let outside = ref "Act"
 end
 
 (** What the player should know about a scene. [link] is for others to come. *)
@@ -239,17 +263,31 @@ let show_status scene ~link =
      write (find "link") link;
      show (find "invite")
    | Some _ | None -> hide (find "invite"));
-  let parts = if is_waiting then [] else News.status scene in
-  let before = Js.to_string (Js.Opt.get status##.textContent (fun () -> Js.string "")) in
-  if String.concat "" parts <> before then write_all "span" status parts;
+  (* There is nothing to do yet, and it would be over the link. *)
+  (if is_waiting then hide else show) act;
+  let labels = News.labels scene in
+  if labels <> !shown_labels
+  then (
+    shown_labels := labels;
+    status##.innerHTML := Js.string "";
+    List.iter (fun (tone, text) -> set_tape (add_child "span" status text) tone) labels);
+  let way = find "way" in
+  (match News.way scene with
+   | None -> hide way
+   | Some (tone, text, (x, y)) ->
+     write way text;
+     set_tape way tone;
+     let place = Printf.sprintf "--x:%d;--y:%d" x y in
+     way##setAttribute (Js.string "style") (Js.string place);
+     show way);
   let action = News.action scene in
   outside
   := (match action with
-      | Some Pull_breaker -> "PULL"
-      | Some Open_panel -> "OPEN"
-      | Some Drop_shelf -> "DROP SHELF"
-      | Some Lunge -> "LUNGE"
-      | None -> "ACT");
+      | Some Pull_breaker -> "Pull"
+      | Some Open_panel -> "Open"
+      | Some Drop_shelf -> "Drop"
+      | Some Lunge -> "Lunge"
+      | None -> "Act");
   if not (is_inside ()) then write act !outside;
   (if Option.is_some action then add_class else remove_class) act "useful";
   match News.advice scene with
@@ -270,14 +308,14 @@ open struct
       | (Dark | Lit) as lamp ->
         let x, y = place other in
         Printf.sprintf
-          {|<rect class="lamp%s" x="%d" y="%d" width="28" height="18" rx="3"/>|}
+          {|<rect class="lamp%s" x="%d" y="%d" width="28" height="18"/>|}
           (if lamp = Lit then " lit" else "")
           (x - 14)
           (y - 9)
     in
     let x, y = place side in
     Printf.sprintf
-      {|<svg width="150" height="120" viewBox="-12 -12 174 144"><rect class="machine" x="50" y="40" width="50" height="40" rx="4"/>%s<circle class="you" cx="%d" cy="%d" r="6"/></svg><div id="pull"><i></i></div>|}
+      {|<svg width="150" height="120" viewBox="-12 -12 174 144"><rect class="machine" x="50" y="40" width="50" height="40"/>%s<path class="you" d="M%d %dm-3 -12h6v6h-6zm-3 7h12v8h-3v7h-6v-7h-3z"/></svg><div id="pull"><i></i></div>|}
       (String.concat "" (List.map lamp Sides.all))
       (x + (24 * Sides.dx side))
       (y + (20 * Sides.dy side))
@@ -287,7 +325,7 @@ open struct
     let cell i =
       let { Puzzle.face; quarters; is_lit } = Panel.cell panel i in
       Printf.sprintf
-        {|<i data-tile="%d" class="%s%s"><svg width="52" height="52" viewBox="0 0 52 52" style="transform:rotate(%ddeg)">%s</svg></i>|}
+        {|<i data-tile="%d" class="%s%s"><svg width="56" height="56" viewBox="0 0 52 52" style="transform:rotate(%ddeg)">%s</svg></i>|}
         i
         (if is_lit then "live" else "")
         (if cursor = Some i then " on" else "")
@@ -298,11 +336,11 @@ open struct
     in
     let ends = {|<span class="end in"></span><span class="end out"></span>|} in
     Printf.sprintf
-      {|<h3>%s</h3><div class="tiles">%s%s</div><p>%s</p>|}
+      {|<p class="lines"><span class="tape">%s</span></p><div class="tiles">%s%s</div><p class="lines"><span class="tape yellow">%s</span></p>|}
       (if Panel.is_solved panel then "It works!" else Panel.title panel)
       (String.concat "" (List.init Puzzle.cells cell))
       (if Panel.has_ends panel then ends else "")
-      (if has_fingers () then "Tap, or walk away" else "SPACE, hold it to get out")
+      (if has_fingers () then "Tap, or walk away" else "Hold SPACE to get out")
   ;;
 end
 
@@ -342,7 +380,7 @@ let show_plan (now : Plan.t option) =
          (if Panel.is_solved look.panel then add_class else remove_class) plan "solved");
       show plan);
     (* What is written elsewhere is about the outside. *)
-    write (find "act") (if is_inside () then "BACK" else !outside);
+    write (find "act") (if is_inside () then "Back" else !outside);
     (if is_inside () then add_class else remove_class) (find "hud") "inside")
 ;;
 
@@ -387,12 +425,12 @@ let show_lesson step ~repair =
 let show_learned ~escaped ~goes_on =
   hide (find "lesson");
   hide (find "advice");
-  write (find "learned-title") (if escaped then "YOU GOT OUT" else "TOO LATE");
+  write (find "learned-title") (if escaped then "You got out!" else "Too late");
   write
     (find "learned-text")
-    "Next time the zombie won't be behind glass. The edges of the screen beat red when one is \
-     near. If it catches you, you are a zombie too: then catch the others.";
-  write (find "go-on") (if goes_on then "Play" else "Back to the menu");
+    "Zombies hear breakers, and the edges beat red when one is near. If it catches you, you \
+     turn!";
+  write (find "go-on") (if goes_on then "Play" else "Menu");
   show (find "learned")
 ;;
 
@@ -406,12 +444,22 @@ let show_recap (standing : Standing.t) ~waited =
   hide (find "invite");
   hide (find "advice");
   show (find "recap");
-  write_all
-    "p"
-    (find "recap-text")
-    (Recap.result standing @ [ Recap.score standing; Recap.others standing ~waited ]);
+  let text = find "recap-text" in
+  text##.innerHTML := Js.string "";
+  (match Recap.result standing with
+   | [] -> ()
+   | title :: others ->
+     let tone : News.tone =
+       match standing.result.fate with
+       | Escaped -> Way_out
+       | Infected | Left_behind | First_zombie -> Danger
+     in
+     add_lines text title ~look:"title" ~tone;
+     List.iter (add_lines text) others);
+  add_lines text (Recap.score standing);
+  add_lines text (Recap.others standing ~waited) ~tone:Notice;
   let again = find "again" in
-  write again (if standing.is_ready then "Waiting for the others…" else "Play again")
+  write again (if standing.is_ready then "Ready…" else "Play again")
 ;;
 
 (** The link to a game, and the game of the link the page was opened with. *)

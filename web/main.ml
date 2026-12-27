@@ -213,7 +213,8 @@ open struct
     let tick = Rules.default_config.tick_delta in
     start t (Online seat) ~link:(Some (Page.link_to game)) ~tick;
     after 3. (fun () ->
-      if is_there () && Option.is_none t.scene then Page.show_news waking_up)
+      if is_there () && Option.is_none t.scene && Option.is_none t.standing
+      then Page.show_news waking_up)
 
   (* Nobody plays without having seen the lesson, or skipped it. *)
   and choose t choice =

@@ -117,16 +117,15 @@ let explain step ~(repair : Game_t.repair) ~has_fingers =
   match step with
   | Walk ->
     with_
-      ~keys:"Hold the arrows, or WASD, to walk."
-      ~fingers:"Put a finger down and drag it to walk."
+      ~keys:"Hold the arrows or WASD to walk"
+      ~fingers:"Drag a finger to walk"
   | Go_to_generator ->
-    "The exit is shut until a generator runs. Follow the arrow, and stand next to it."
+    "Go to the generator: it opens the exit"
   | Repair ->
     Repair.explain repair ~has_fingers
   | Drop_shelf ->
-    "The exit is open. Go to the doorway, and "
-    ^ with_ ~keys:"press SPACE" ~fingers:"tap DROP SHELF"
-    ^ ": you can climb over a shelf, zombies can't."
+    with_ ~keys:"SPACE" ~fingers:"DROP"
+    ^ " in the doorway drops a shelf. You can climb it, zombies can't"
   | Get_out ->
-    "Run for the daylight! Zombies like the one behind the glass only have to touch you once."
+    "Run for the daylight!"
 ;;

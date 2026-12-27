@@ -5,7 +5,7 @@ type kind = Game_t.repair
 
 (** All of them, by the names that players choose from. *)
 let kinds : (kind * string) list =
-  [ (`Breakers, "Breakers"); (`Wires, "Wiring panels") ]
+  [ (`Breakers, "Breakers"); (`Wires, "Wires") ]
 ;;
 
 (** In a single word. *)
@@ -20,14 +20,13 @@ let explain (kind : kind) ~has_fingers =
   match kind with
   | `Breakers ->
     (if has_fingers then "The button" else "SPACE")
-    ^ " pulls your breaker: stay for 2 seconds. It changes your lamp and those around the \
-       corners. Light them all. Zombies hear you, and a wrong one is louder."
+    ^ " pulls: stay 2 seconds. It flips your lamp and those around the corners. Light them all!"
   | #Panel.kind as kind ->
     (if has_fingers
      then "OPEN the panel and tap in it. "
-     else "SPACE opens the panel, then arrows and SPACE work in it. Hold SPACE to get out. ")
+     else "SPACE opens the panel. Arrows and SPACE work in it. Hold SPACE to get out. ")
     ^ Panel.how kind
-    ^ " There is another panel on the other side."
+    ^ " Then do the other side."
 ;;
 
 (** Whether a breaker is being pulled. If so, it is how far it will be by the next tick, from 1

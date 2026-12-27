@@ -77,6 +77,11 @@ fades into the dark, and what is remembered.
 - The player leans towards where they are about to go at once, before the server knows.
 - `Quality` draws fewer pixels if the graphics card is too slow for all of them.
 
+All that is written is on strips of label tape: no panels, no borders, and as few words as
+can be. `News.labels` and `News.way` say what is on them, and their tone gives the colour.
+The letters are drawn as dots in `web/font/glyphs.txt`. After a change there,
+`python3 web/font/make.py` puts the font in the page again.
+
 A frame takes less than a millisecond of JavaScript. `test/test_browser.ml` checks that
 people walk evenly even if updates don't come so, and `web/test` that a game is exactly the
 same once compiled to JavaScript.

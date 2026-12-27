@@ -43,6 +43,7 @@ let view
   ?(countdown = 0)
   ?(under = View.Floor)
   ?scent
+  ?hint
   ?task
   cells
   =
@@ -54,6 +55,7 @@ let view
   View.Builder.set_elsewhere builder ~seed ~place;
   Option.iter (fun (dx, dy) -> View.Builder.set_moved builder ~dx ~dy) moved;
   Option.iter (fun (way, dx, dy) -> View.Builder.set_scent builder way ~dx ~dy) scent;
+  Option.iter (fun (way, dx, dy) -> View.Builder.set_hint builder way ~dx ~dy) hint;
   (match (task : View.task option) with
    | None -> ()
    | Some task -> View.Builder.set_task builder (Repair.encode_task task));
@@ -998,7 +1000,7 @@ let test_news () =
   check "not in the lobby" (first (view ~stage:Waiting human) = None);
   check "when it starts" (has "HUMAN" (between (view ~stage:Waiting human) (view human)));
   check "nothing new" (between (view human) (view ~moved:still human) = None);
-  check "caught" (has "caught!" (between (view human) (view ~moved:still zombie)));
+  check "caught" (has "Caught!" (between (view human) (view ~moved:still zombie)));
   check
     "a catch"
     (has "You caught" (between (view zombie) (view ~moved:still ~catches:1 zombie)));
@@ -1012,13 +1014,27 @@ let test_news () =
     "open"
     (has "open" (between (view human) (view ~moved:still ~needed:0 human))
      && has "Stop" (between (view zombie) (view ~moved:still ~needed:0 zombie)));
+  let labels ?stage ?needed cells = News.labels (Scene.of_view (view ?stage ?needed cells)) in
+  let said labels = List.map snd labels in
+  check "what a human reads" (List.mem "Fix 2" (said (labels ~needed:2 human)));
+  check "when to run" (List.mem (News.Way_out, "Get out") (labels ~needed:0 human));
+  check "what a zombie reads"
+    (List.mem (News.Danger, "Zombie") (labels zombie)
+     && List.mem "2 left" (said (labels ~needed:2 zombie))
+     && List.mem "Exits open" (said (labels ~needed:0 zombie)));
+  check "in the lobby" (List.length (labels ~stage:Waiting human) = 1);
+  List.iter
+    (fun cells ->
+      check "short enough for a phone"
+        (List.fold_left (fun sum word -> sum + String.length word) 0 (said (labels cells)) <= 27))
+    [ human; zombie ];
   let out = view ~stage:Watching human in
   check "out" (has "escaped" (between (view human) out));
   check "someone else to watch" (between out out = None);
   let advice ?under (role : View.tile) around = News.advice (Scene.of_view (view ?under (cells ~around role))) in
   let at_side (tile : View.tile) = [ ((0, 1), tile) ] in
   check "nothing on this side"
-    (advice Human (at_side (generator 2)) = Some "Still dark: the side below, the left side");
+    (advice Human (at_side (generator 2)) = Some "Dark: below, left");
   check "repaired" (advice Human (at_side working) = None);
   check
     "no need to any more"
@@ -1078,6 +1094,15 @@ let test_news () =
   check "smell downstairs" (smell By_stairs_down = Some "You smell a human downstairs");
   check "breaking" (has "Breaking" (advice Zombie barricade) && advice Human barricade = None);
   check "light" (has "Safe" (advice ~under:Daylight Human []));
+  let way ?(around = []) role hint =
+    News.way (Scene.of_view (view ~hint (cells ~around role)))
+  in
+  check "where to go" (way Human (Straight, 1, 0) = Some (Way_out, "Go →", (1, 0)));
+  check "by the stairs" (way Human (By_stairs_up, 0, -1) = Some (Way_out, "Up ↑", (0, -1)));
+  check "what they heard" (way Zombie (Straight, -1, 0) = Some (Notice, "Noise ←", (-1, 0)));
+  check "not away from a repair"
+    (way Human (Straight, 1, 0) ~around:(at_side (generator 2)) = None
+     && way Human (Straight, 1, 0) ~around:(at_side working) <> None);
   (* The line and what matters in it fit in 80 columns. *)
   let line ?under ?(needed = 4) ?(countdown = 0) ~hint role around =
     let builder = View.Builder.create ~max_cells:10 in

@@ -8,10 +8,15 @@
 <title>zamlbie</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 6' shape-rendering='crispEdges'><path fill='%239ec47a' d='M2 0h4v3H2zM0 1h1v2H0zM7 1h1v2H7z'/><path fill='%23ff281e' d='M3 1h1v1H3zM5 1h1v1H5z'/><path fill='%23aa0e14' d='M1 3h6v2H1z'/></svg>">
 <style>
+/* The lettering of label makers. It is made from web/font/glyphs.txt, by web/font/make.py. */
+@font-face { font-family: Tape; font-weight: 400; src: url("data:font/woff2;base64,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") format("woff2"); }
+@font-face { font-family: Tape; font-weight: 700; src: url("data:font/woff2;base64,d09GMgABAAAAAAVkAAoAAAAAFtgAAAUWAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAABmAAgUIKoVyfUQE2AiQDgWILfAAEIAVOB4N+G5oUEdWihwBocWAbkwp/kM6yLBs3j42TNI0w//xvvQj+/9GZ3ScNKP8Pg+wZlsN4ekY5BHWqpKjsIFXpACvareSi2zbbEdeCeH93N4Kdrgc/CGwvdRHQAAsCu1XcVDjfpB8wO0w6/K9lzc7Ou9wXg3BZnZAZcAiHMVT3zfza25BmSFnlPL19zdBLbnIU+tQWHk15ylMejc9GcUS3DgpaDFjPH4UwuKYq9dRxTL4KIRCTWF8ViAv3wzhfgdvD1BgJPgjATnbNKe0ddbz8ViO0EdJCkRnms5LVrGc/Vzzjh7g/nizcLNzPcyBmioQFrGI9Gx2D6aoW7hwJ5L/lf7z+Md/nz/Nj+aFvnd+aARAjFJnk+DpDFAExy1xKLGQR85liHpMsYBnLWcoKVsn1P1oDwFoAV8BmaFwGjS8AgAgAgIAQEaBLKoBQbGYIV69MME9J1eJoKIomB1qm49lSx8j0QL5loL2a7cVjdmByfHZ25FI9ivpKs3EpjkZGomja0dDU0LCd3tIw1BA1NfUMHBtbitecHBqhDpd34RxrKVmPTz3gLtnLxhqzjvIZw2G3FriHZcueCAcWRXGs0R0jhM6gxbddUjcILoBCqHWD86elwz6KJRlfIsvyZLo7oKgHwWsK6zizGfxgOjN5sQKtEQ0NOYQum/BneIelBSQx0fZ1k1wuRwK1zL5Mb05T1nU7aEbWkd2hsYQ4nBwpKmp7DEdy33xvdGT0JBuooo9fGiWr5kmPzkcHJCsIoiay7smg1CZp7C85t4MnE/XYOBUSjlkxj+12OX5awOdH4L74uvJ5s6yycQCA/OWjh/LnWywNA2yUk2DBWlfTo5tPputmsMf2A7IwkgO5w+VCOtEquVvJUfaNX6nUe0Q2zZ0rSi2aN2GsgTtUpdKYzzn3UtkokyJAjlq7jc1ypELKY+IVl6mlgo55R6HpJlvYz4DgxDYOA7ok5ExtpdSC2L7vZH/4ABZdqb2Q6ZnVjkiVoboeZ88By+6XsMkh6QM0xeaHGsVR9BYaERjNPYoCAdFwQHzK4YYM5A6lOca1QU7gRCHy7h9YcjU6bdjQnjRZ5szWyhzKCU6JkowejSZlibf5+Sk2c95dvcWLsj3LcbJkw6wumT3A5d6p+XEvfU/d2Z7vqfk3Ba1Ns1UUpHrTylG2Zwl0rGT15bvsnFeP5N8HSI0L7Zoi6JPCf7EZ6sak3rn3bI/d25LErK1xxaZqfLFklcB4arJkI8mmqXKjakrg39jI6drunpPKSlzj2vXh42c/pdSSJgkVAznaqKKvj63yL4MnkKTqGtVAIBbq0LzXLIlFVkmeTPoYezoqlTjQ314AWZKPqGiz0ZNwxVn2APhPugdSK78TvxiyfwMrx1Nap5+y9e9+c6R1zf+Rwp8Afvx45Gr5i/JHwafgExASACD4YcdEKO8TAnuXWIVpFYJPFv3XxsJYNerCYu/Sx0aVKlTL1Gf+R4e3kYyqpwYxbK15hKwgYFgdyxBJ1UEHBGt3J7ygbg4iIhoTwWLbf1nyf/D7F7CTYy47YROXnFcWMH//a0GoQKHqVK8GNSrSHE1Xk5ptUava1K4OdapL3epRr/rUrwENakjDGtGoYhVUdEzjmpjUlNOacVaJSpqreZovIKCaR1bfz3v9IoYSCIXBEUgUGgMTCxufe5gLAEJhcAQShXYHUwFAKAyOQKLcZvxSq9UdTCfgHsZMccTGxEE57VBwSuzdRHOEAFAkArXYAAAA") format("woff2"); }
 :root {
-  --dark: #04070a; --panel: #0b1318e6; --line: #24404a; --pale: #cfe3e6; --dim: #7f9ba1;
-  --teal: #2ba58c; --gold: #facc46; --blood: #d0242a;
-  font: 16px/1.45 ui-monospace, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
+  --dark: #04070a; --black: #262e31; --red: #a3161c; --green: #0e6d49; --yellow: #c99a1c;
+  --pale: #f1efe4; --lit: #facc46; --blood: #c8222a; --machine: #566167;
+  /* A cell of the lab on the screen is 1.5 by 1 of these: see [zoom] in stage.ml. */
+  --row: min(100vw / 19.5, 100vh / 22.5);
+  font: 16px/1.45 ui-monospace, Menlo, Consolas, "DejaVu Sans Mono", monospace;
 }
 * { box-sizing: border-box; margin: 0; }
 html, body {
@@ -21,212 +26,232 @@ html, body {
 }
 #screen { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
 [hidden] { display: none !important; }
-button, select, a.button {
-  font: inherit; color: var(--pale); background: #10202699; border: 1px solid var(--line);
-  border-radius: 6px; padding: .6em 1em; cursor: pointer; touch-action: manipulation;
+
+/* All that is written is on strips of tape, cut by hand and stuck there. Everything is made of
+   dots, which are --dot wide: a whole number of pixels, to stay sharp. */
+.tape, button, select {
+  --dot: 2px; --tape: var(--black); --ink: var(--pale); --shine: #ffffff38;
+  font: 700 calc(10 * var(--dot))/calc(12 * var(--dot)) Tape, ui-monospace, monospace;
+  text-transform: uppercase; color: var(--ink); border: 0; border-radius: 0;
+  padding: calc(3.5 * var(--dot)) calc(5 * var(--dot)) calc(1.5 * var(--dot));
+  background:
+    linear-gradient(var(--shine) 0 0) calc(3 * var(--dot)) 0 / 38% var(--dot) no-repeat,
+    linear-gradient(var(--shine) 0 0) calc(100% - 7 * var(--dot)) 0 / 24% var(--dot) no-repeat,
+    linear-gradient(#0005 0 0) 0 100% / 100% var(--dot) no-repeat,
+    url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='61' height='16' shape-rendering='crispEdges'><path fill='%23000' fill-opacity='.28' d='M4 3h1v1H4zM9 11h2v1H9zM17 6h1v2h-1zM23 13h1v1h-1zM28 2h2v1h-2zM34 9h1v1h-1zM39 12h1v2h-1zM45 5h1v1h-1zM51 10h2v1h-2zM57 4h1v1h-1zM13 2h1v1h-1zM48 14h1v1h-1z'/></svg>") 0 0 / calc(61 * var(--dot)) calc(16 * var(--dot)),
+    repeating-linear-gradient(var(--tape) 0 calc(2 * var(--dot)), #0000 0 calc(4 * var(--dot))) 0 0 / var(--dot) 100% no-repeat,
+    repeating-linear-gradient(#0000 0 calc(2 * var(--dot)), var(--tape) 0 calc(4 * var(--dot))) 100% 0 / var(--dot) 100% no-repeat,
+    linear-gradient(var(--tape) 0 0) 50% 0 / calc(100% - 2 * var(--dot)) 100% no-repeat;
+  image-rendering: pixelated;
 }
-button:hover, select:hover { border-color: var(--teal); }
-button:focus-visible, select:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
-button.main { background: var(--teal); border-color: var(--teal); color: #03110e; font-weight: 700; }
+.red { --tape: var(--red); }
+.green { --tape: var(--green); }
+.yellow { --tape: var(--yellow); --ink: #14181a; }
+/* Sentences: each line is a strip. */
+.lines { line-height: 30px; }
+.lines .tape {
+  font-weight: 400; line-height: 24px; padding: 4px 10px 2px;
+  -webkit-box-decoration-break: clone; box-decoration-break: clone;
+}
+button, select { cursor: pointer; touch-action: manipulation; text-align: left; }
+button:hover, select:hover { filter: brightness(1.25); }
+button:active { transform: translateY(var(--dot)); }
+button:focus-visible, select:focus-visible { outline: 0; --tape: var(--pale); --ink: #14181a; }
+select { appearance: none; -webkit-appearance: none; }
+option { background: var(--black); color: var(--pale); }
+.big { --dot: 4px; }
+.row { display: flex; gap: 10px; flex-wrap: wrap; align-items: flex-start; }
+.tilted { transform: rotate(-1deg); }
 
 /* The menus, over the lab. */
 .over {
-  position: fixed; inset: 0; display: grid; place-items: center; overflow: auto;
-  padding: max(16px, env(safe-area-inset-top)) 16px max(16px, env(safe-area-inset-bottom));
-  background: radial-gradient(ellipse at center, #04070acc, #04070a99 45%, #04070ae6);
+  position: fixed; inset: 0; display: grid; place-content: center; gap: 26px; overflow: auto;
+  padding: max(20px, env(safe-area-inset-top)) 16px max(20px, env(safe-area-inset-bottom));
+  background: #04070ab3;
 }
+.over > * { min-width: 0; max-width: 34rem; }
+#home { background: linear-gradient(#04070a59, #04070acc); }
 @media (min-width: 900px) {
   /* The menu is on the left, and shows the lab on the right. */
-  #home { grid-template-columns: 27rem; justify-content: start; padding-left: 7vw; background: linear-gradient(90deg, #04070acc 25%, #04070a00 60%); }
+  #home { justify-content: start; padding-left: 5vw; background: linear-gradient(90deg, #04070acc 25%, #04070a00 60%); }
   .at-home #screen { transform: translateX(21vw); }
 }
-.panel {
-  width: min(100%, 27rem); background: var(--panel); border: 1px solid var(--line);
-  border-radius: 10px; padding: 1.4rem; display: grid; gap: 1rem;
-}
-h1 { font-size: 2.1rem; line-height: 1; letter-spacing: .12em; }
-h1 span { color: var(--blood); }
-h2 { font-size: .8rem; font-weight: 400; color: var(--dim); }
-.panel p { color: var(--dim); font-size: .9rem; }
-.row { display: flex; gap: .6rem; flex-wrap: wrap; }
-.row > * { flex: 1 1 8rem; }
-#games { display: grid; gap: .5rem; max-height: 30vh; overflow: auto; }
-#games button { display: flex; justify-content: space-between; gap: 1rem; text-align: left; }
-#games span { color: var(--dim); }
-#notice { color: var(--gold); }
-#keys b { color: var(--pale); font-weight: 400; }
+h1 { display: flex; font-size: inherit; }
+h1 .tape { --dot: 6px; }
+h1 .red { margin: -6px -6px 6px; z-index: 1; }
+#menu { display: grid; gap: 26px; }
+#new { display: grid; gap: 12px; }
+#games { display: grid; gap: 6px; justify-items: start; max-height: 32vh; overflow: auto; }
+#games:empty { display: none; }
+#games button { display: flex; gap: 30px; }
+#games button:nth-child(even) { margin-left: 4px; }
 
 /* What is written over the game. */
 #hud { position: fixed; inset: 0; pointer-events: none; }
+#leave, #status { position: absolute; top: max(14px, env(safe-area-inset-top)); }
+#leave { position: fixed; left: max(14px, env(safe-area-inset-left)); }
 #status {
-  position: absolute; top: max(10px, env(safe-area-inset-top)); left: 0; right: 0;
-  display: flex; justify-content: center; flex-wrap: wrap; gap: .3rem .5rem; padding: 0 64px;
+  left: calc(max(14px, env(safe-area-inset-left)) + 44px); right: max(14px, env(safe-area-inset-right));
+  display: flex; flex-wrap: wrap; gap: 6px;
 }
-#status span {
-  background: #04070acc; border-radius: 4px; padding: .1rem .6rem; font-size: .9rem;
-}
+/* What there is to do is on the other side. */
+#status :nth-child(4) { margin-left: auto; }
 #news {
-  position: absolute; top: 16%; left: 50%; transform: translate(-50%, -6px); opacity: 0;
-  width: max-content; max-width: 88vw; text-align: center; background: var(--gold);
-  color: #181200; font-weight: 700; padding: .4rem 1rem; border-radius: 4px;
-  transition: opacity .35s, transform .35s;
+  position: absolute; top: calc(50% - 7.5 * var(--row)); left: 50%; transform: translate(-50%, -8px) rotate(-1deg);
+  width: max-content; max-width: 92vw; text-align: center; opacity: 0; transition: opacity .35s, transform .35s;
 }
-#news.on { opacity: 1; transform: translate(-50%, 0); transition-duration: .12s; }
+#news.on { opacity: 1; transform: translate(-50%, 0) rotate(-1deg); transition-duration: .08s; }
+/* Next to the player, who is in the middle. */
+#way {
+  position: absolute; left: calc(50% + var(--x) * 5 * var(--row)); top: calc(50% + var(--y) * 3.6 * var(--row));
+  transform: translate(calc(-50% + var(--x) * 30%), -50%); white-space: nowrap;
+}
 #advice {
-  position: absolute; left: 50%; transform: translateX(-50%); font-size: .95rem;
-  bottom: max(18px, env(safe-area-inset-bottom)); background: #04070acc; color: var(--gold);
-  border-radius: 4px; padding: .2rem .8rem; white-space: nowrap;
+  position: absolute; right: max(24px, env(safe-area-inset-right)); bottom: max(24px, env(safe-area-inset-bottom));
+  white-space: nowrap;
 }
 /* The generator they repair, up close. */
 #plan {
-  position: absolute; left: 50%; bottom: max(64px, calc(env(safe-area-inset-bottom) + 50px));
-  transform: translateX(-50%); pointer-events: auto; touch-action: none; cursor: pointer;
-  background: #070d0fee; border: 1px solid var(--line); border-radius: 8px; padding: 8px;
+  position: absolute; right: max(24px, env(safe-area-inset-right)); bottom: max(76px, calc(env(safe-area-inset-bottom) + 64px));
+  pointer-events: auto; touch-action: none; cursor: pointer;
 }
 #plan svg { display: block; }
-#plan .tiles { display: grid; grid-template-columns: repeat(3, 52px); gap: 3px; padding: 0 10px; position: relative; }
-#plan .tiles i { position: relative; width: 52px; height: 52px; background: #14211f; border-radius: 3px; }
-#plan .tiles i:hover { background: #1d302d; }
-#plan .tiles i.on { background: #2a4a52; box-shadow: 0 0 0 2px var(--pale); z-index: 1; }
-#plan h3, #plan p { text-align: center; font-size: .8rem; font-weight: 400; color: var(--dim); }
-#plan h3 { color: var(--pale); margin-bottom: 6px; }
-#plan p { margin-top: 6px; }
+#plan .tiles { display: grid; grid-template-columns: repeat(3, 56px); gap: 4px; padding: 8px 12px; margin: 6px 0; position: relative; width: max-content; }
+#plan .tiles i { position: relative; width: 56px; height: 56px; background: var(--black); }
+#plan .tiles i:hover { background: #333d41; }
+#plan .tiles i.on { background: var(--machine); }
 .inside #advice { display: none; }
-#plan .wire { fill: none; stroke: #6d7f7c; stroke-width: 12; }
-#plan .live .wire { stroke: var(--gold); }
-#plan .end { position: absolute; top: 50%; width: 9px; height: 14px; margin-top: -7px; background: var(--gold); }
+#plan .wire { fill: none; stroke: #97a19c; stroke-width: 12; }
+#plan .live .wire { stroke: var(--lit); }
+#plan .end { position: absolute; top: 50%; width: 12px; height: 16px; margin-top: -8px; background: var(--lit); }
 #plan .end.in { left: 0; }
 #plan .end.out { right: 0; background: var(--blood); }
-#plan.solved .end.out { background: var(--gold); }
-#plan.solved { border-color: var(--gold); }
-#plan .machine { fill: #3b4c66; }
-#plan .lamp { fill: #a01b20; }
-#plan .lamp.lit { fill: var(--gold); }
-#pull { height: 8px; margin-top: 4px; border-radius: 4px; background: #14211f; overflow: hidden; }
-#pull i { display: block; height: 100%; width: 0; background: var(--gold); }
+#plan.solved .end.out { background: var(--lit); }
+#plan .machine { fill: var(--machine); }
+#plan .lamp { fill: var(--blood); }
+#plan .lamp.lit { fill: var(--lit); }
+#plan .you { fill: var(--pale); }
+#pull { height: 12px; margin-top: 8px; background: var(--black); }
+#pull i { display: block; height: 100%; width: 0; background: var(--lit); }
 #pull.on i { transition: width .5s linear; }
-#pull.theirs i { background: #6d7f7c; }
-#plan .you { fill: #f2f8f4; }
+#pull.theirs i { background: #97a19c; }
 
 /* The first game. */
 #lesson {
-  position: absolute; left: 50%; transform: translateX(-50%); width: min(92vw, 34rem);
-  top: calc(max(10px, env(safe-area-inset-top)) + 3rem); pointer-events: auto;
-  background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
-  padding: .7rem .7rem .7rem 1rem; display: flex; align-items: center; gap: 1rem;
+  position: absolute; left: max(14px, env(safe-area-inset-left)); width: min(92vw, 30rem);
+  top: calc(max(14px, env(safe-area-inset-top)) + 48px); pointer-events: auto;
 }
-#lesson-text { flex: 1; font-size: .95rem; }
-#lesson-steps { display: flex; gap: .35rem; margin-bottom: .35rem; }
-#lesson-steps i { width: 1.4rem; height: 4px; border-radius: 2px; background: var(--line); }
-#lesson-steps i.on { background: var(--gold); }
-#lesson button { padding: .35rem .8rem; }
+#lesson-steps { display: flex; gap: 4px; margin-bottom: 6px; }
+#lesson-steps i { width: 24px; height: 8px; background: var(--black); }
+#lesson-steps i.on { background: var(--yellow); }
+#lesson button { margin-top: 8px; }
 
-#leave {
-  position: fixed; top: max(8px, env(safe-area-inset-top)); left: max(10px, env(safe-area-inset-left));
-  padding: .2rem .7rem; background: #04070acc;
-}
 #act { display: none; }
 #joystick { position: fixed; left: -56px; top: -56px; width: 112px; height: 112px; opacity: 0;
-  border: 2px solid #cfe3e655; border-radius: 50%; pointer-events: none; transition: opacity .15s; }
-#joystick i { position: absolute; left: 32px; top: 32px; width: 44px; height: 44px;
-  border-radius: 50%; background: #cfe3e677; }
+  background: #f1efe426; pointer-events: none; transition: opacity .15s; }
+#joystick i { position: absolute; left: 34px; top: 34px; width: 44px; height: 44px; background: #f1efe499; }
 #invite {
-  position: fixed; left: 50%; bottom: 5%; transform: translateX(-50%); width: min(92vw, 27rem);
+  position: fixed; left: 50%; bottom: 6%; transform: translateX(-50%); width: min(92vw, 34rem);
+  display: grid; gap: 8px; justify-items: center;
 }
-#link { overflow-wrap: anywhere; color: var(--pale); -webkit-user-select: text; user-select: text; }
-#recap p:first-child { font-size: 1.25rem; color: var(--pale); }
+/* Its letters matter: tape only has capitals. */
+#link { overflow-wrap: anywhere; font-size: 14px; text-align: center; -webkit-user-select: text; user-select: text; }
+#recap, #learned { background: #04070ae0; }
+#recap-text { display: grid; gap: 4px; justify-items: start; }
+#recap-text .title { margin-bottom: 14px; }
+.title .tape { font-weight: 700; --dot: 4px; line-height: 48px; padding: 12px 20px 4px; }
+.title { line-height: 72px; }
+@media (max-width: 600px) {
+  h1 .tape, .big { --dot: 4px; }
+  h1 .red { margin: -4px -4px 4px; }
+  .title { line-height: 54px; }
+  .title .tape { --dot: 3px; line-height: 36px; padding: 9px 15px 3px; }
+  #status .tape { font-weight: 400; padding: 6px 6px 2px; }
+  #status { gap: 4px; }
+}
 @media (pointer: coarse) {
-  #keys { display: none; }
+  button, select { padding-top: calc(6 * var(--dot)); padding-bottom: calc(4 * var(--dot)); }
+  #leave { padding: 6px 10px 2px; }
   #joystick.on { opacity: 1; }
-  #plan .tiles i.on { background: #14211f; box-shadow: none; }
+  #plan .tiles i.on { background: var(--black); }
   /* Not under the button. */
-  #plan { left: 43%; }
+  #plan { right: auto; left: 14px; bottom: max(24px, env(safe-area-inset-bottom)); }
   #act {
-    display: block; position: fixed; right: max(20px, env(safe-area-inset-right));
-    bottom: max(28px, calc(env(safe-area-inset-bottom) + 12px)); width: 92px; height: 92px;
-    border-radius: 50%; padding: 0; font-weight: 700; font-size: .85rem; touch-action: none;
+    --dot: 3px; display: block; position: fixed; right: max(16px, env(safe-area-inset-right));
+    bottom: max(24px, calc(env(safe-area-inset-bottom) + 12px)); min-width: 128px; height: 92px;
+    padding: 9px 15px 3px; text-align: center; touch-action: none;
   }
-  #act.useful { background: #facc4633; border-color: var(--gold); color: var(--gold); }
-  #advice { bottom: max(140px, calc(env(safe-area-inset-bottom) + 130px)); }
+  #act.useful { --tape: var(--yellow); --ink: #14181a; }
+  #advice { right: 16px; bottom: max(128px, calc(env(safe-area-inset-bottom) + 118px)); }
 }
+@media (prefers-reduced-motion: reduce) { #news { transition: none; } }
 </style>
 </head>
 <body>
 <canvas id="screen"></canvas>
 
 <div id="hud" hidden>
+  <div id="way" class="tape" hidden></div>
   <div id="status"></div>
-  <div id="news" role="status"></div>
-  <div id="advice" hidden></div>
+  <div id="news" class="lines" role="status"><span id="news-text" class="tape yellow"></span></div>
+  <div id="advice" class="tape yellow" hidden></div>
   <div id="plan" hidden></div>
   <div id="lesson" hidden>
-    <div id="lesson-text"><div id="lesson-steps"></div><p id="lesson-now" role="status"></p></div>
+    <div id="lesson-steps"></div>
+    <p class="lines"><span id="lesson-now" class="tape" role="status"></span></p>
     <button id="skip">Skip</button>
   </div>
 </div>
 <div id="joystick"><i></i></div>
-<button id="act" hidden>ACT</button>
-<button id="leave" hidden aria-label="Leave the game">✕</button>
+<button id="act" hidden>Act</button>
+<button id="leave" hidden aria-label="Leave the game">×</button>
 
-<div id="invite" class="panel" hidden>
-  <h2>Waiting for other players. Send them this link:</h2>
+<div id="invite" hidden>
+  <button id="copy" class="green">Copy the link</button>
   <div id="link"></div>
-  <button id="copy">Copy the link</button>
 </div>
 
 <div id="recap" class="over" hidden>
-  <div class="panel">
-    <div id="recap-text"></div>
-    <div class="row">
-      <button id="again" class="main">Play again</button>
-      <button id="stop">Leave</button>
-    </div>
+  <div id="recap-text"></div>
+  <div class="row">
+    <button id="again" class="green">Play again</button>
+    <button id="stop">Leave</button>
   </div>
 </div>
 
 <div id="learned" class="over" hidden>
-  <div class="panel">
-    <h1 id="learned-title"></h1>
-    <p id="learned-text"></p>
-    <div class="row">
-      <button id="go-on" class="main">Play</button>
-      <button id="learn-again">Once more</button>
-    </div>
+  <h2 class="title"><span id="learned-title" class="tape green"></span></h2>
+  <p class="lines"><span id="learned-text" class="tape"></span></p>
+  <div class="row">
+    <button id="go-on" class="green">Play</button>
+    <button id="learn-again">Once more</button>
   </div>
 </div>
 
 <main id="home" class="over">
-  <div class="panel">
-    <h1>Z<span>AML</span>BIE</h1>
-    <p>Humans repair generators to open the exits, and get out. The zombie catches them, and
-      whoever is caught becomes one.</p>
-    <p id="notice" role="alert">Loading…</p>
-    <div id="menu" hidden>
-      <div class="panel" style="padding:0;border:0;background:none">
-        <h2>Open games</h2>
-        <div id="games"></div>
-        <h2>New game</h2>
-        <div class="row">
-          <select id="players" aria-label="Players">
-            <option value="2">2 players</option><option value="3">3 players</option>
-            <option value="4" selected>4 players</option><option value="6">6 players</option>
-            <option value="8">8 players</option><option value="12">12 players</option>
-          </select>
-          <select id="map" aria-label="Map">
-            <option value="Mixed" selected>Mixed floors</option><option value="Rooms">Rooms</option>
-            <option value="Maze">Maze</option><option value="Cave">Cave</option>
-            <option value="Warehouse">Warehouse</option>
-          </select>
-          <select id="repair" aria-label="Generators"></select>
-        </div>
-        <div class="row">
-          <button id="create" class="main">Create</button>
-          <button id="practise">Practise</button>
-        </div>
-        <button id="learn">How to play</button>
-        <p id="keys"><b>Arrows</b> or <b>WASD</b> to walk, <b>space</b> to repair, drop a shelf or
-          lunge, <b>esc</b> to leave.</p>
+  <h1 aria-label="Zamlbie"><span class="tape">Z</span><span class="tape red">aml</span><span class="tape">bie</span></h1>
+  <p id="notice-line" class="lines"><span id="notice" class="tape yellow" role="alert">Loading…</span></p>
+  <div id="menu" hidden>
+    <div id="games"></div>
+    <div id="new">
+      <div class="row"><button id="create" class="green big tilted">New game</button></div>
+      <div class="row">
+        <select id="players" aria-label="Players">
+          <option value="2">2 players</option><option value="3">3 players</option>
+          <option value="4" selected>4 players</option><option value="6">6 players</option>
+          <option value="8">8 players</option><option value="12">12 players</option>
+        </select>
+        <select id="map" aria-label="Map">
+          <option value="Mixed" selected>Mixed</option><option value="Rooms">Rooms</option>
+          <option value="Maze">Maze</option><option value="Cave">Cave</option>
+          <option value="Warehouse">Warehouse</option>
+        </select>
+        <select id="repair" aria-label="Generators"></select>
       </div>
+    </div>
+    <div class="row">
+      <button id="practise">Alone</button>
+      <button id="learn">Help</button>
     </div>
   </div>
 </main>

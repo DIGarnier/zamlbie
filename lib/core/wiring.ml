@@ -8,8 +8,8 @@ include (struct
      goes from left to right before it is turned, and a bent one from the top to the right. *)
   type t = int
 
-  let title = "Connect both sides"
-  let how = "Turn the wires to bring the current from the left to the right."
+  let title = "Join both sides"
+  let how = "Bring the current from left to right."
   let has_ends = true
 
   let bits_of_turns = 2 * cells
