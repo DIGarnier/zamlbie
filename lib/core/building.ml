@@ -376,6 +376,43 @@ open struct
       taken_above := place :: !taken_above
   ;;
 
+  (* Nobody can walk across a staircase. In a corridor, the best would often be to take it, then
+     to come back: this digs a way around, between all of the sides that are open. *)
+  let rec go_around_stairs floor =
+    let before = Array.copy floor.tiles in
+    let is_open (x, y) = is_on floor ~x ~y && is_empty floor ~x ~y in
+    let dig_one_of ways =
+      let walls way = List.length (List.filter (fun cell -> not (is_open cell)) way) in
+      List.filter (List.for_all (fun (x, y) -> is_on floor ~x ~y)) ways
+      |> List.sort (fun a b -> Int.compare (walls a) (walls b))
+      |> List.hd
+      |> List.iter (fun cell -> set floor cell Empty)
+    in
+    Array.iteri
+      (fun i tile ->
+        match (tile : Level.tile) with
+        | Stairs_up | Stairs_down ->
+          let x = i mod floor.width
+          and y = i / floor.width in
+          let along d = [ (x + d, y - 1); (x + d, y); (x + d, y + 1) ]
+          and across d = [ (x - 1, y + d); (x, y + d); (x + 1, y + d) ] in
+          let is_open_across () = is_open (x, y - 1) && is_open (x, y + 1) in
+          if is_open_across () then dig_one_of [ along (-1); along 1 ];
+          if is_open (x - 1, y) && is_open (x + 1, y)
+          then (
+            dig_one_of [ across (-1); across 1 ];
+            (* It may have opened the other side. *)
+            if is_open_across () then dig_one_of [ along (-1); along 1 ]);
+          List.iter
+            (fun (dx, dy) ->
+              if is_open (x + dx, y) && is_open (x, y + dy) then set floor (x + dx, y + dy) Empty)
+            [ (-1, -1); (-1, 1); (1, -1); (1, 1) ]
+        | Empty | Shelf | Wall | Glass | Generator | Exit | Outside -> ())
+      before;
+    (* What was dug may be next to another one. *)
+    if floor.tiles <> before then go_around_stairs floor
+  ;;
+
   (* Adds something that is used from the cells next to it. [dug] is how many walls have to go
      for that. *)
   let add_object ?(dug = fun _ -> 0) rng (floor, taken) places tile =
@@ -495,7 +532,8 @@ end
 
 (** Always terminates. All the cells of a floor that are empty or have a shelf are
     connected, without taking any staircase. Staircases, generators and exits are all next to
-    an empty cell, and each staircase leads to the one that goes back. The ground floor has at least
+    an empty cell, and each staircase leads to the one that goes back. There is a short way
+    around those that are in the middle of one. The ground floor has at least
     [max_player_count] of them, all the exits, and there is at least one generator, on a
     floor that can be reached. If there is no room for all the staircases, generators and
     shelves asked for, there are fewer. *)
@@ -552,6 +590,7 @@ let generate ~rng rules =
           connect_without_light rng floor;
           shorten_ways rng ~far floor
         done);
+      go_around_stairs floor;
       (match style z with
        | `Cave -> ()
        | `Rooms | `Maze | `Warehouse | `Open ->

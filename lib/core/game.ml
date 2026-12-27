@@ -1033,7 +1033,22 @@ open struct
     then (
       while !left > 0 do
         let next = !left - 1 in
-        let[@inline] leads ~dx ~dy = steps_from ~x:!x ~y:!y ~dx ~dy = next in
+        let[@inline] is_next ~by_stairs ~dx ~dy =
+          steps_from ~x:!x ~y:!y ~dx ~dy = next
+          &&
+          match Level.get level ~x:(!x + dx) ~y:(!y + dy) ~z with
+          | Stairs_up | Stairs_down -> by_stairs
+          | Empty | Shelf | Wall | Glass | Generator | Exit | Outside -> not by_stairs
+        in
+        (* A staircase is only worth it if it is shorter. *)
+        let by_stairs =
+          not
+            (is_next ~by_stairs:false ~dx:0 ~dy:(-1)
+             || is_next ~by_stairs:false ~dx:0 ~dy:1
+             || is_next ~by_stairs:false ~dx:(-1) ~dy:0
+             || is_next ~by_stairs:false ~dx:1 ~dy:0)
+        in
+        let[@inline] leads ~dx ~dy = is_next ~by_stairs ~dx ~dy in
         if leads ~dx:0 ~dy:(-1)
         then decr y
         else if leads ~dx:0 ~dy:1

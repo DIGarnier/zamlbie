@@ -91,6 +91,7 @@ let test_ways () =
   let things = ref 0
   and shelves = ref 0
   and doorways = ref 0
+  and corridors = ref 0
   and loops = ref 0 in
   for _ = 1 to 1500 do
     let config = random_config () in
@@ -126,8 +127,28 @@ let test_ways () =
           and right = { pos with x = x + 1 }
           and above = { pos with y = y - 1 }
           and below = { pos with y = y + 1 } in
+          (* Between any two open sides, without leaving the 8 cells around. *)
+          let check_around () =
+            let corner x y = if is_empty { pos with x; y } then 1 else 0 in
+            let ring =
+              [ (above, corner (x + 1) (y - 1)); (right, corner (x + 1) (y + 1));
+                (below, corner (x - 1) (y + 1)); (left, corner (x - 1) (y - 1)) ]
+            in
+            let side i = is_empty (fst (List.nth ring (i land 3)))
+            and next i = snd (List.nth ring (i land 3)) = 1 in
+            for i = 0 to 3 do
+              if side i && side (i + 1) then check "around a corner of stairs" (next i);
+              if side i && side (i + 2)
+              then (
+                incr corridors;
+                check "around stairs"
+                  ((next i && side (i + 1) && next (i + 1))
+                   || (next (i + 2) && side (i + 3) && next (i + 3))))
+            done
+          in
           match Level.tile level pos with
-          | Stairs_up | Stairs_down | Generator | Exit ->
+          | (Stairs_up | Stairs_down | Generator | Exit) as tile ->
+            if List.mem tile [ Stairs_up; Stairs_down ] then check_around ();
             incr things;
             check "things can be used" (List.exists is_empty [ left; right; above; below ])
           | Shelf ->
@@ -153,7 +174,7 @@ let test_ways () =
         cells
     done
   done;
-  check "ways were varied" (!things > 5000 && !loops > 5000);
+  check "ways were varied" (!things > 5000 && !loops > 5000 && !corridors > 1000);
   check
     (Printf.sprintf "%d of %d shelves in doorways" !doorways !shelves)
     (!shelves > 3000 && 2 * !doorways > !shelves)
