@@ -48,7 +48,7 @@ let between (before : Scene.t option) now =
         (match (status.needed, role) with
          | 0, Human -> "The exits are open. Run!"
          | 0, Zombie -> "The exits are open. Stop them!"
-         | needed, Human -> "It works! " ^ count needed ^ " to go"
+         | needed, Human -> "One works! " ^ count needed ^ " to go"
          | needed, Zombie -> Printf.sprintf "They repaired one. %d to go" needed)
     else None
 ;;
@@ -178,7 +178,7 @@ let labels scene =
     ]
   | Playing, Zombie ->
     [ time; (Danger, "Zombie"); floor;
-      (if needed = 0 then (Danger, "Exits open") else (Plain, Printf.sprintf "%d left" needed))
+      (if needed = 0 then (Danger, "Exits open") else (Plain, Printf.sprintf "%d to fix" needed))
     ]
 ;;
 
@@ -191,16 +191,22 @@ let way scene =
     when (Scene.player scene).role = Human && needed > 0 && Option.is_some (generator scene) ->
     None
   | Playing, Some (way, dx, dy) ->
-    let tone, word =
-      match ((Scene.player scene).role, (way : View.way)) with
-      | Human, Straight -> (Way_out, "Go ")
-      | Human, By_stairs_up -> (Way_out, "Up ")
-      | Human, By_stairs_down -> (Way_out, "Down ")
-      | Zombie, Straight -> (Notice, "Noise ")
-      | Zombie, By_stairs_up -> (Notice, "Noise up ")
-      | Zombie, By_stairs_down -> (Notice, "Noise down ")
+    (* The arrow is towards the stairs, so "up" next to it could be about the arrow. *)
+    let floor by = Some (Printf.sprintf "Floor %d" (Scene.floor scene + 1 + by)) in
+    let floor =
+      match (way : View.way) with
+      | Straight -> None
+      | By_stairs_up -> floor 1
+      | By_stairs_down -> floor (-1)
     in
-    Some (tone, word ^ arrow ~dx ~dy, (dx, dy))
+    let tone, words =
+      match ((Scene.player scene).role, floor) with
+      | Human, None -> (Way_out, "Go")
+      | Human, Some floor -> (Way_out, floor)
+      | Zombie, None -> (Notice, "Noise")
+      | Zombie, Some floor -> (Notice, "Noise\n" ^ floor)
+    in
+    Some (tone, words ^ " " ^ arrow ~dx ~dy, (dx, dy))
   | (Waiting | Watching | Playing), _ -> None
 ;;
 
@@ -228,7 +234,7 @@ open struct
     | Playing, Human ->
       [ who "HUMAN"; towards (if needed = 0 then "Get out" else "Repair " ^ count needed) ]
     | Playing, Zombie ->
-      [ who "ZOMBIE"; (if needed = 0 then "Exits open" else count needed ^ " left") ]
+      [ who "ZOMBIE"; (if needed = 0 then "Exits open" else count needed ^ " to fix") ]
       @ Option.fold where ~none:[] ~some:(fun where -> [ "Noise: " ^ where ])
   ;;
 end

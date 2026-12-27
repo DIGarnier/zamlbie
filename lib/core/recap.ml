@@ -45,7 +45,7 @@ let others ({ here; ready; starts_in; _ } : Standing.t) ~waited =
     let start =
       match starts_in with
       | None -> ""
-      | Some seconds -> Printf.sprintf ", starts in %d s" (Int.max 0 (seconds - waited))
+      | Some seconds -> Printf.sprintf ", %d s left" (Int.max 0 (seconds - waited))
     in
-    Printf.sprintf "%d of %d are ready%s" ready here start)
+    Printf.sprintf "%d of %d ready%s" ready here start)
 ;;

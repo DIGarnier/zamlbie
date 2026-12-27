@@ -129,6 +129,7 @@ let repair () =
 let on_choice choose =
   List.iter
     (fun (kind, name) ->
+      let name = "Repair: " ^ String.lowercase_ascii name in
       let option = add_child "option" (find "repair") name in
       option##setAttribute (Js.string "value") (Js.string (Repair.word kind)))
     Repair.kinds;
@@ -169,7 +170,7 @@ let show_lobbies lobbies choose =
   | lobbies ->
     List.iter
       (fun ({ game_id; current_players; max_players; _ } : Game_t.lobby_info) ->
-        let button = add_child "button" games (Printf.sprintf "Game %d" game_id) in
+        let button = add_child "button" games (Printf.sprintf "Join game %d" game_id) in
         button##.className := Js.string "yellow";
         button##setAttribute
           (Js.string "aria-label")
@@ -251,6 +252,49 @@ open struct
   let outside = ref "Act"
 end
 
+(** Where the arrow is, from the player, in rows. It moves aside for what matters more. *)
+module Signpost : sig
+  val place : Scene.t -> x:int -> y:int -> #(float * float)
+end = struct
+  (* The pixels of cells are twice as high as they are wide. *)
+  let rows_across = float Cells.width /. float (2 * Cells.height)
+
+  let matters scene ~x ~y =
+    match Scene.remembered scene ~x ~y with
+    | Some (Generator _ | Exit_open | Exit_closed | Stairs_up | Stairs_down) -> true
+    | Some _ | None ->
+      List.exists (fun (who : Scene.character) -> who.x = x && who.y = y) (Scene.characters scene)
+  ;;
+
+  (* Things are drawn from the row above theirs. *)
+  let hides scene ~at_x ~at_y =
+    let is_hidden = ref false in
+    for x = -8 to 8 do
+      for y = -6 to 6 do
+        if Float.abs ((float x *. rows_across) -. at_x) < 3.
+           && float y > at_y -. 1.
+           && float y < at_y +. 1.6
+           && matters scene ~x ~y
+        then is_hidden := true
+      done
+    done;
+    !is_hidden
+  ;;
+
+  let place scene ~x ~y =
+    let at_x = 5. *. float x
+    and at_y = 3.6 *. float y in
+    let aside by = if x = 0 then #(at_x +. (2. *. by), at_y) else #(at_x, at_y +. by) in
+    let rec first = function
+      | [] -> #(at_x, at_y)
+      | by :: others ->
+        let #(at_x, at_y) = aside by in
+        if hides scene ~at_x ~at_y then first others else #(at_x, at_y)
+    in
+    first [ 0.; 2.; -2.; 3.5; -3.5 ]
+  ;;
+end
+
 (** What the player should know about a scene. [link] is for others to come. *)
 let show_status scene ~link =
   let status = find "status"
@@ -277,7 +321,8 @@ let show_status scene ~link =
    | Some (tone, text, (x, y)) ->
      write way text;
      set_tape way tone;
-     let place = Printf.sprintf "--x:%d;--y:%d" x y in
+     let #(at_x, at_y) = Signpost.place scene ~x ~y in
+     let place = Printf.sprintf "--side:%d;--x:%.1f;--y:%.1f" x at_x at_y in
      way##setAttribute (Js.string "style") (Js.string place);
      show way);
   let action = News.action scene in
@@ -428,7 +473,7 @@ let show_learned ~escaped ~goes_on =
   write (find "learned-title") (if escaped then "You got out!" else "Too late");
   write
     (find "learned-text")
-    "Zombies hear breakers, and the edges beat red when one is near. If it catches you, you \
+    "Zombies hear repairs, and the edges beat red when one is near. If it catches you, you \
      turn!";
   write (find "go-on") (if goes_on then "Play" else "Menu");
   show (find "learned")

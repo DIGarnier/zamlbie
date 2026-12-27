@@ -19,8 +19,8 @@ let word (kind : kind) =
 let explain (kind : kind) ~has_fingers =
   match kind with
   | `Breakers ->
-    (if has_fingers then "The button" else "SPACE")
-    ^ " pulls: stay 2 seconds. It flips your lamp and those around the corners. Light them all!"
+    (if has_fingers then "Tap PULL" else "Tap SPACE")
+    ^ ", then stay put. It flips your lamp and the ones beside it. Light them all!"
   | #Panel.kind as kind ->
     (if has_fingers
      then "OPEN the panel and tap in it. "

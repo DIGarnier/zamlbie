@@ -105,8 +105,9 @@ h1 .red { margin: -6px -6px 6px; z-index: 1; }
 #news.on { opacity: 1; transform: translate(-50%, 0) rotate(-1deg); transition-duration: .08s; }
 /* Next to the player, who is in the middle. */
 #way {
-  position: absolute; left: calc(50% + var(--x) * 5 * var(--row)); top: calc(50% + var(--y) * 3.6 * var(--row));
-  transform: translate(calc(-50% + var(--x) * 30%), -50%); white-space: nowrap;
+  --far: 30%;
+  position: absolute; left: calc(50% + var(--x) * var(--row)); top: calc(50% + var(--y) * var(--row));
+  transform: translate(calc(-50% + var(--side) * var(--far)), -50%); white-space: pre; line-height: 26px;
 }
 #advice {
   position: absolute; right: max(24px, env(safe-area-inset-right)); bottom: max(24px, env(safe-area-inset-bottom));
@@ -170,6 +171,9 @@ h1 .red { margin: -6px -6px 6px; z-index: 1; }
   .title .tape { --dot: 3px; line-height: 36px; padding: 9px 15px 3px; }
   #status .tape { font-weight: 400; padding: 6px 6px 2px; }
   #status { gap: 4px; }
+  /* There is no room for all, and they can see who they are. */
+  #status :nth-child(2):nth-last-child(3) { display: none; }
+  #way { --far: 8%; }
 }
 @media (pointer: coarse) {
   button, select { padding-top: calc(6 * var(--dot)); padding-bottom: calc(4 * var(--dot)); }
@@ -244,9 +248,9 @@ h1 .red { margin: -6px -6px 6px; z-index: 1; }
           <option value="8">8 players</option><option value="12">12 players</option>
         </select>
         <select id="map" aria-label="Map">
-          <option value="Mixed" selected>Mixed</option><option value="Rooms">Rooms</option>
-          <option value="Maze">Maze</option><option value="Cave">Cave</option>
-          <option value="Warehouse">Warehouse</option>
+          <option value="Mixed" selected>Map: mixed</option><option value="Rooms">Map: rooms</option>
+          <option value="Maze">Map: maze</option><option value="Cave">Map: cave</option>
+          <option value="Warehouse">Map: warehouse</option>
         </select>
         <select id="repair" aria-label="Generators"></select>
       </div>

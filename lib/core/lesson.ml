@@ -125,7 +125,7 @@ let explain step ~(repair : Game_t.repair) ~has_fingers =
     Repair.explain repair ~has_fingers
   | Drop_shelf ->
     with_ ~keys:"SPACE" ~fingers:"DROP"
-    ^ " in the doorway drops a shelf. You can climb it, zombies can't"
+    ^ " by the shelf makes it fall. It stops zombies, but not you"
   | Get_out ->
     "Run for the daylight!"
 ;;

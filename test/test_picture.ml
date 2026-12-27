@@ -1020,7 +1020,7 @@ let test_news () =
   check "when to run" (List.mem (News.Way_out, "Get out") (labels ~needed:0 human));
   check "what a zombie reads"
     (List.mem (News.Danger, "Zombie") (labels zombie)
-     && List.mem "2 left" (said (labels ~needed:2 zombie))
+     && List.mem "2 to fix" (said (labels ~needed:2 zombie))
      && List.mem "Exits open" (said (labels ~needed:0 zombie)));
   check "in the lobby" (List.length (labels ~stage:Waiting human) = 1);
   List.iter
@@ -1098,8 +1098,9 @@ let test_news () =
     News.way (Scene.of_view (view ~hint (cells ~around role)))
   in
   check "where to go" (way Human (Straight, 1, 0) = Some (Way_out, "Go →", (1, 0)));
-  check "by the stairs" (way Human (By_stairs_up, 0, -1) = Some (Way_out, "Up ↑", (0, -1)));
-  check "what they heard" (way Zombie (Straight, -1, 0) = Some (Notice, "Noise ←", (-1, 0)));
+  check "by the stairs" (way Human (By_stairs_up, 0, -1) = Some (Way_out, "Floor 2 ↑", (0, -1)));
+  check "what they heard" (way Zombie (Straight, -1, 0) = Some (Notice, "Noise ←", (-1, 0))
+     && way Zombie (By_stairs_up, 1, 0) = Some (Notice, "Noise\nFloor 2 →", (1, 0)));
   check "not away from a repair"
     (way Human (Straight, 1, 0) ~around:(at_side (generator 2)) = None
      && way Human (Straight, 1, 0) ~around:(at_side working) <> None);
@@ -1125,7 +1126,7 @@ let test_news () =
     (line ~hint:(By_stairs_down, 1, -1) Human (at_side Shelf));
   is
     "zombie"
-    "12:34 ZOMBIE, floor 1 | 1 generator left | Noise: ← stairs up | Breaking it"
+    "12:34 ZOMBIE, floor 1 | 1 generator to fix | Noise: ← stairs up | Breaking it"
     (line ~needed:1 ~hint:(By_stairs_up, -1, 0) Zombie barricade);
   is
     "longest"
