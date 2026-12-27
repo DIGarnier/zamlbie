@@ -33,6 +33,7 @@ let view
   ?(countdown = 0)
   ?(under = View.Floor)
   ?scent
+  ?needle
   cells
   =
   let builder = View.Builder.create ~max_cells:(1 + (2 * List.length cells)) in
@@ -43,6 +44,7 @@ let view
   View.Builder.set_elsewhere builder ~seed ~place;
   Option.iter (fun (dx, dy) -> View.Builder.set_moved builder ~dx ~dy) moved;
   Option.iter (fun (way, dx, dy) -> View.Builder.set_scent builder way ~dx ~dy) scent;
+  Option.iter (View.Builder.set_needle builder) needle;
   (* As the server does: what people stand on, then people. *)
   let is_someone (_, tile) = tile = View.Human || tile = Zombie in
   let people, grounds = List.partition is_someone cells in
@@ -1002,6 +1004,12 @@ let test_news () =
     "no need to any more"
     (News.advice (Scene.of_view (view ~needed:0 (cells ~around:(at_side (generator 2)) Human)))
      = None);
+  let with_needle =
+    Scene.of_view
+      (view ~needle:(Needle.pick 0.5) (cells ~around:((((1, 0), View.Shelf) :: at_side (generator 2))) Human))
+  in
+  check "needle first" (News.action with_needle = Some Stop_needle);
+  check "how to stop it" (has "SPACE" (News.advice with_needle));
   check "not on the corner" (advice Human [ ((1, 1), generator 2) ] = None);
   check "zombies don't repair" (has "lunges" (advice Zombie (at_side (generator 2))));
   check "shelf" (has "SPACE" (advice Human (at_side Shelf)));

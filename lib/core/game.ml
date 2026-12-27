@@ -57,6 +57,19 @@ type rest =
     ready_at : int
   }
 
+(** A human who repairs a generator, and must stop a needle now and then. *)
+type repairer =
+  { hands : int;  (** Who it is. *)
+    needle : needle
+  }
+
+and needle =
+  | Next_at of int  (** The tick at which there is one. *)
+  | Moving of
+      { zone : Needle.zone;
+        until : int  (** The first tick at which it is too late to answer. *)
+      }
+
 type shelf_state =
   | Standing
   | Fallen of { work : int }  (** What it still takes zombies to break it. *)
@@ -134,6 +147,7 @@ include (struct
       escaped : int list;
       catchers : int list;
       generators : generator iarray;
+      repairers : repairer list;
       shelves : shelf iarray;
       exits : Level.pos iarray;
       from_exits : Level.distances;
@@ -176,6 +190,7 @@ include (struct
       escaped = [];
       catchers = [];
       generators;
+      repairers = [];
       shelves =
         Iarray.map
           (fun shelf_place -> { shelf_place; state = Standing })
@@ -252,22 +267,61 @@ include (struct
 
   let workers t place role ~max =
     let is_there player = player.role = role && is_next_to player.pos place in
-    Int.min max (List.length (List.filter is_there t.players))
+    List.filteri (fun i _ -> i < max) (List.filter is_there t.players)
   ;;
 
-  let repair t generator =
+  (* What the needle of a repairer does in this tick, and what they win or lose by it. *)
+  let turn_needle t ~stops id =
+    let work = Rules.needle_work t.rules in
+    let rest () =
+      let least = Rules.rest_between_needles t.rules in
+      let more = Unboxed.to_float (Noise.chance t.seed t.ticks id) *. float (least + 1) in
+      Next_at (t.ticks + least + Int.min least (Float.to_int more))
+    in
+    let is_same repairer = repairer.hands = id in
+    match (List.find_opt is_same t.repairers, stops id) with
+    (* It no longer matters. *)
+    | _ when t.still_needed = 0 -> (rest (), 0)
+    | None, _ -> (rest (), 0)
+    | Some { needle = Moving { zone; _ }; _ }, Some place ->
+      (rest (), if Needle.is_in zone place then work else -work)
+    | Some { needle = Moving { until; _ }; _ }, None when t.ticks >= until -> (rest (), -work)
+    | Some { needle = Next_at tick; _ }, _ when t.ticks >= tick ->
+      let zone = Needle.pick (Unboxed.to_float (Noise.chance t.seed id t.ticks)) in
+      (Moving { zone; until = t.ticks + Rules.needle_lasts t.rules }, 0)
+    | Some { needle; _ }, _ -> (needle, 0)
+  ;;
+
+  let repair t ~stops generator =
     let quieter =
       { generator with is_busy = false; loud_for = Int.max 0 (generator.loud_for - 1) }
     in
     if is_repaired t generator
-    then quieter
+    then (quieter, [])
     else (
-      let repairers = workers t generator.place Human ~max:max_repairers in
-      let work = generator.work + repairers in
-      let generator = { quieter with work; is_busy = repairers > 0 } in
+      let repairers =
+        List.map
+          (fun { id; _ } ->
+            let needle, gain = turn_needle t ~stops id in
+            ({ hands = id; needle }, gain))
+          (workers t generator.place Human ~max:max_repairers)
+      in
+      let gains = List.map snd repairers in
+      let work = List.fold_left ( + ) (generator.work + List.length gains) gains in
+      let generator =
+        { quieter with
+          work = Int.max 0 work;
+          is_busy = repairers <> [];
+          loud_for =
+            (if List.exists (fun gain -> gain < 0) gains
+             then Rules.racket t.rules
+             else quieter.loud_for)
+        }
+      in
       if is_repaired t generator
-      then { generator with is_busy = false; loud_for = Rules.ticks t.rules ~seconds:3. }
-      else generator)
+      then
+        ({ generator with is_busy = false; loud_for = Rules.ticks t.rules ~seconds:3. }, [])
+      else (generator, List.map fst repairers))
   ;;
 
   (* A shelf falls if a human on it or next to it wants it, unless a zombie is there. *)
@@ -295,7 +349,8 @@ include (struct
     match shelf.state with
     | Standing | Broken -> shelf
     | Fallen { work } ->
-      let work = work - workers t shelf.shelf_place Zombie ~max:max_breakers in
+      let breakers = workers t shelf.shelf_place Zombie ~max:max_breakers in
+      let work = work - List.length breakers in
       { shelf with state = (if work > 0 then Fallen { work } else Broken) }
   ;;
 
@@ -357,7 +412,7 @@ include (struct
       t.players
   ;;
 
-  let step ?(acts = fun _ -> false) t ~moves ~elapsed =
+  let step ?(acts = fun _ -> false) ?(stops = fun _ -> None) t ~moves ~elapsed =
     let t = drop_shelves t ~acts in
     let exits_are_open = t.still_needed = 0 in
     let go_to player target =
@@ -510,13 +565,16 @@ include (struct
         elapsed
       }
     in
-    let generators = Iarray.map (repair t) t.generators in
+    let repairs = Iarray.map (repair t ~stops) t.generators in
+    let generators = Iarray.map fst repairs
+    and repairers = Iarray.fold_left (fun all (_, more) -> more @ all) [] repairs in
     let count generators =
       Iarray.fold_left (fun n g -> if is_repaired t g then n + 1 else n) 0 generators
     in
     let repaired = count generators - count t.generators in
     { t with
       generators;
+      repairers;
       clues = clues t generators;
       shelves = Iarray.map (break t) t.shelves;
       still_needed = Int.max 0 (t.still_needed - repaired)
@@ -538,6 +596,7 @@ sig
       escaped : int list;
       catchers : int list;  (** Who infected someone, once for each time. *)
       generators : generator iarray;
+      repairers : repairer list;
       shelves : shelf iarray;
       exits : Level.pos iarray;
       from_exits : Level.distances;  (** As far as the light of the day comes. *)
@@ -581,9 +640,13 @@ sig
       zombie who does lunges: they go two cells in the direction they move or last moved, and
       infect who is on the way as well. They need some rest before they can again. In the end,
       zombies weaken the barricades next to them. Humans who stay in the light count as out
-      after a while. *)
+      after a while.
+
+      Those who repair must [stop] a needle now and then. The work goes faster if they do it
+      in time. If not some of it is lost, and every zombie hears it. *)
   val step
     :  ?acts:(int -> bool)
+    -> ?stops:(int -> Needle.place option)
     -> t
     -> moves:(int -> move option)
     -> elapsed:float
@@ -592,7 +655,7 @@ sig
   val in_daylight : t -> Level.pos @ local -> bool
   [@@zero_alloc]
 
-  (** Trusts that the level fits the rules and the players the level. For tests. *)
+  (** Trusts that the level fits the rules and the players the level. *)
   val make_unsafe : ?seed:int -> ?shift:int -> Rules.t -> Level.t -> player list -> t
 end)
 
@@ -1037,6 +1100,17 @@ open struct
     Float.to_int (Float.ceil (float ticks *. (Rules.config t.rules).tick_delta))
   ;;
 
+  let[@zero_alloc] rec draw_needle builder id = function
+    | [] -> ()
+    | { hands; needle } :: others ->
+      if Int.equal hands id
+      then (
+        match needle with
+        | Next_at _ -> ()
+        | Moving { zone; _ } -> View.Builder.set_needle builder zone)
+      else draw_needle builder id others
+  ;;
+
   let[@zero_alloc] draw_status builder t viewer (stage : View.stage) =
     let needed = t.still_needed in
     let danger =
@@ -1050,6 +1124,9 @@ open struct
     let countdown = countdown t viewer in
     View.Builder.set_status builder stage ~needed ~danger ~seconds_left ~catches ~countdown;
     if smells t viewer then draw_scent builder t viewer;
+    (match stage with
+     | Playing -> draw_needle builder viewer.id t.repairers
+     | Waiting | Watching -> ());
     if needed = 0 && viewer.role = Human
     then point_to builder t viewer t.to_exits
     else (

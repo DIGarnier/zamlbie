@@ -9,7 +9,7 @@
 
 (** Changes when a client and a server of before and after can't play together. So must the
     one in servers.json, which tells old clients. *)
-let version = 3
+let version = 4
 
 type joining = private Joining_phase
 type playing = private Playing_phase
@@ -138,6 +138,7 @@ let decode (type p) (phase : p phase) message : (p event, string) result =
 type command =
   | Move of Game.move
   | Act  (** Makes the shelf fall next to a human, and a zombie lunge. *)
+  | Stop of Needle.place  (** The needle, where it was. *)
   | Play_again
   | Quit
 
@@ -147,6 +148,7 @@ let encode_command = function
   | Move `Left -> "l"
   | Move `Right -> "r"
   | Act -> "b"
+  | Stop place -> Printf.sprintf "s%c" (Char.chr (Needle.int_of_place place))
   | Play_again -> "p"
   | Quit -> "q"
 ;;
@@ -159,5 +161,7 @@ let decode_command = function
   | "b" -> Some Act
   | "p" -> Some Play_again
   | "q" -> Some Quit
+  | command when String.length command = 2 && command.[0] = 's' ->
+    Option.map (fun place -> Stop place) (Needle.place_of_int (Char.code command.[1]))
   | _ -> None
 ;;

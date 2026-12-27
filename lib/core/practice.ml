@@ -3,8 +3,10 @@
 
 include (struct
   type t =
-    { rng : Random.State.t;
-      rules : Rules.t;
+    { rules : Rules.t;
+      new_game : unit -> Game.t;
+      (* Where those who aren't the player go. *)
+      others : Game.t -> int -> Game.move option;
       canvas : Game.canvas;
       mutable game : Game.t;
       mutable shown : Protocol.playing Protocol.event;
@@ -14,10 +16,11 @@ include (struct
       mutable points : int;
       (* What the player asked for since the last tick. *)
       mutable move : Game.move option;
-      mutable acts : bool
+      mutable acts : bool;
+      mutable stops : Needle.place option
     }
 
-  let player = 0
+  let player = Lesson.player
 
   (* The game must be new, or go on from the one that was shown. *)
   let show t =
@@ -44,31 +47,49 @@ include (struct
            }
   ;;
 
-  let start ~rng rules =
-    let game = Game.start ~rng rules [ player ]
+  let play ~others rules new_game =
+    let game = new_game ()
     and canvas = Game.canvas () in
     let shown : _ Protocol.event = Update (Game.waiting_view canvas rules) in
     let t =
-      { rng; rules; canvas; game; shown; place = None; ticks = 0; round = 1; points = 0;
-        move = None; acts = false }
+      { rules; new_game; others; canvas; game; shown; place = None; ticks = 0; round = 1;
+        points = 0; move = None; acts = false; stops = None }
     in
     show t;
     t
   ;;
 
+  let start ~rng rules =
+    play ~others:(fun _ _ -> None) rules (fun () -> Game.start ~rng rules [ player ])
+  ;;
+
+  let start_lesson () = play ~others:Lesson.zombie_moves Lesson.rules Lesson.game
+  let lesson t = Lesson.step t.game
+
   let now t = t.shown
+
+  let forget_keys t =
+    t.move <- None;
+    t.acts <- false;
+    t.stops <- None
+  ;;
 
   let tick t =
     match t.shown with
     | Game_over _ -> ()
     | Update _ ->
-      let move = t.move
-      and acts = t.acts in
-      t.move <- None;
-      t.acts <- false;
+      let ({ move; acts; stops; _ } : t) = t in
+      forget_keys t;
       t.ticks <- t.ticks + 1;
       let elapsed = float t.ticks *. (Rules.config t.rules).tick_delta in
-      t.game <- Game.step t.game ~moves:(fun _ -> move) ~acts:(fun _ -> acts) ~elapsed;
+      let is_player id = id = player in
+      t.game
+      <- Game.step
+           t.game
+           ~moves:(fun id -> if is_player id then move else t.others t.game id)
+           ~acts:(fun id -> is_player id && acts)
+           ~stops:(fun id -> if is_player id then stops else None)
+           ~elapsed;
       show t
   ;;
 
@@ -76,21 +97,27 @@ include (struct
     match (command, t.shown) with
     | Move move, Update _ -> t.move <- Some move
     | Act, Update _ -> t.acts <- true
+    | Stop place, Update _ -> t.stops <- Some place
     | Play_again, Game_over _ ->
-      t.game <- Game.start ~rng:t.rng t.rules [ player ];
+      t.game <- t.new_game ();
       t.place <- None;
       t.ticks <- 0;
       t.round <- t.round + 1;
-      t.move <- None;
-      t.acts <- false;
+      forget_keys t;
       show t
-    | (Move _ | Act), Game_over _ | Play_again, Update _ | Quit, _ -> ()
+    | (Move _ | Act | Stop _), Game_over _ | Play_again, Update _ | Quit, _ -> ()
   ;;
 end :
 sig
   type t
 
   val start : rng:Random.State.t -> Rules.t -> t
+
+  (** With the game of a {!Lesson}. *)
+  val start_lesson : unit -> t
+
+  (** What comes next, in that one. *)
+  val lesson : t -> Lesson.step
 
   (** What a server would have sent last. *)
   val now : t -> Protocol.playing Protocol.event

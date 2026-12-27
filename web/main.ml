@@ -9,6 +9,7 @@ open struct
   type session =
     | Online of Remote.Seat.t
     | Alone of Practice.t
+    | Learning of Practice.t * Page.choice option  (** With what they wanted to play. *)
     | Nobody_plays of Practice.t  (** Behind the menu, for it to look like the game. *)
 
   type t =
@@ -21,6 +22,7 @@ open struct
       mutable link : string option;
       mutable scene : Scene.t option;
       mutable standing : (Standing.t * float) option;
+      mutable dial : Needle.Dial.t;
       mutable pace : Pace.t;
       quality : Quality.t
     }
@@ -41,8 +43,12 @@ open struct
     Stage.show t.stage scene ~is_next ~now ~duration:(Pace.next_view t.pace ~now);
     if is_played
     then (
+      t.dial <- Needle.Dial.next t.dial (Scene.status scene).needle ~now;
       Page.show_status scene ~link:t.link;
-      Option.iter Page.show_news (News.between before scene);
+      (match t.session with
+       | Some (Learning (practice, _)) -> Page.show_lesson (Practice.lesson practice)
+       | Some (Online _ | Alone _ | Nobody_plays _) | None ->
+         Option.iter Page.show_news (News.between before scene));
       Option.iter Controls.next_view t.controls)
   ;;
 
@@ -51,8 +57,16 @@ open struct
     | Update view -> show_view t view ~is_played:true
     | Game_over standing ->
       t.scene <- None;
-      t.standing <- Some (standing, Controls.now ());
-      Page.show_recap standing ~waited:0
+      t.dial <- Needle.Dial.none;
+      (match t.session with
+       | Some (Learning (_, next)) ->
+         Page.Memory.learned ();
+         Page.show_learned
+           ~escaped:(standing.result.fate = Escaped)
+           ~goes_on:(Option.is_some next)
+       | Some (Online _ | Alone _ | Nobody_plays _) | None ->
+         t.standing <- Some (standing, Controls.now ());
+         Page.show_recap standing ~waited:0)
   ;;
 
   let start t session ~link ~tick =
@@ -61,11 +75,12 @@ open struct
     t.link <- link;
     t.scene <- None;
     t.standing <- None;
+    t.dial <- Needle.Dial.none;
     t.pace <- Pace.create ~tick;
     Stage.hide t.stage;
     let is_played =
       match session with
-      | Online _ | Alone _ -> true
+      | Online _ | Alone _ | Learning _ -> true
       | Nobody_plays _ -> false
     in
     if is_played then Page.show_game ();
@@ -134,12 +149,23 @@ open struct
       keep_going t practice ~number:t.number ~tick ~next:(Controls.now ()) ~show
   ;;
 
+  let start_lesson t ~next =
+    let practice = Practice.start_lesson ()
+    and tick = Rules.default_config.tick_delta in
+    start t (Learning (practice, next)) ~link:None ~tick;
+    let show = show_event t in
+    show (Practice.now practice);
+    keep_going t practice ~number:t.number ~tick ~next:(Controls.now ()) ~show
+  ;;
+
   (* Free hosts stop servers that nobody uses. *)
   let waking_up = "Waking up the server. This can take a minute…"
 
   let rec go_home ?notice t =
     (match t.session with
      | Some (Online seat) -> Remote.Seat.leave seat
+     (* They have seen enough of it. *)
+     | Some (Learning _) -> Page.Memory.learned ()
      | Some (Alone _ | Nobody_plays _) | None -> ());
     Page.forget_link ();
     start_practice t ~is_played:false;
@@ -183,7 +209,18 @@ open struct
     after 3. (fun () ->
       if is_there () && Option.is_none t.scene then Page.show_news waking_up)
 
-  and choose t : Page.choice -> unit = function
+  (* Nobody plays without having seen the lesson, or skipped it. *)
+  and choose t choice =
+    if Page.Memory.has_learned () then play t choice else start_lesson t ~next:(Some choice)
+
+  and go_on t =
+    match t.session with
+    | Some (Learning (_, next)) ->
+      Page.Memory.learned ();
+      Option.fold next ~none:(fun () -> go_home t) ~some:(fun choice () -> play t choice) ()
+    | Some (Online _ | Alone _ | Nobody_plays _) | None -> ()
+
+  and play t : Page.choice -> unit = function
     | Practise -> start_practice t ~is_played:true
     | Join game -> join t game
     | Create config ->
@@ -196,11 +233,28 @@ open struct
           | Error reason -> Page.show_home ~notice:reason ()))
   ;;
 
-  let obey t (command : Protocol.command) =
+  let learn t =
+    let next =
+      match t.session with
+      | Some (Learning (_, next)) -> next
+      | Some (Online _ | Alone _ | Nobody_plays _) | None -> None
+    in
+    start_lesson t ~next
+  ;;
+
+  let rec obey t (command : Protocol.command) =
     match (command, t.session) with
+    | Act, _ when Option.is_some (Needle.Dial.look t.dial ~now:(Controls.now ())) ->
+      (* It is for the needle, and only once. *)
+      Option.iter
+        (fun (dial, place) ->
+          t.dial <- dial;
+          obey t (Stop place))
+        (Needle.Dial.stop t.dial ~now:(Controls.now ()))
+    | Play_again, Some (Learning _) -> if Option.is_none t.scene then go_on t
     | Quit, _ -> go_home t
     | command, Some (Online seat) -> Remote.Seat.send seat command
-    | command, Some (Alone practice) ->
+    | command, Some (Alone practice | Learning (practice, _)) ->
       Practice.obey practice command;
       (match (command, t.standing) with
        | Play_again, Some _ -> show_event t (Practice.now practice)
@@ -237,6 +291,7 @@ open struct
       let now = Js.to_float now /. 1000. in
       if Quality.measure t.quality ~now then resize t;
       Stage.draw t.stage ~now ~leans:(leans t);
+      Page.show_dial (Needle.Dial.look t.dial ~now);
       draw_frames t
     in
     ignore
@@ -263,7 +318,7 @@ open struct
     | Some stage ->
       let t =
         { stage; canvas; controls = None; session = None; number = 0; link = None;
-          scene = None; standing = None; pace = Pace.create ~tick:Rules.default_config.tick_delta;
+          scene = None; standing = None; dial = Needle.Dial.none; pace = Pace.create ~tick:Rules.default_config.tick_delta;
           quality = Quality.create () }
       in
       let controls =
@@ -277,6 +332,8 @@ open struct
       Page.on_leave (fun () -> go_home t);
       Page.on_play_again (fun () -> obey t Play_again);
       Page.on_act (fun () -> obey t Act);
+      Page.on_dial (fun () -> obey t Act);
+      Page.on_lesson ~learn:(fun () -> learn t) ~go_on:(fun () -> go_on t);
       Page.on_copy ();
       window##.onresize
       := Dom_html.handler (fun _ ->
@@ -285,7 +342,7 @@ open struct
       resize t;
       let follow_link () =
         match Page.linked_game () with
-        | Some game -> join t game
+        | Some game -> choose t (Join game)
         | None -> ()
       in
       Remote.find (fun () ->

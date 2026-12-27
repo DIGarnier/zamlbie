@@ -64,15 +64,17 @@ open struct
 end
 
 type action =
+  | Stop_needle
   | Drop_shelf
   | Lunge
 
-(** What [Protocol.Act] would do, if anything. *)
+(** What the space bar would do, if anything. *)
 let action scene =
-  let { View.stage; under; countdown; _ } = Scene.status scene in
+  let { View.stage; under; countdown; needle; _ } = Scene.status scene in
   match (stage, (Scene.player scene).role) with
   | (Waiting | Watching), _ -> None
   | Playing, Zombie -> if countdown > 0 then None else Some Lunge
+  | Playing, Human when Option.is_some needle -> Some Stop_needle
   | Playing, Human ->
     if under <> Daylight && is_near scene ((0, 0) :: sides) ~what:(( = ) Scene.Shelf)
     then Some Drop_shelf
@@ -99,6 +101,7 @@ let advice scene =
      | Some (By_stairs_down, _) -> Some "You smell a human downstairs"
      | None when Option.is_none action -> Some (Printf.sprintf "Lunge in %d s" countdown)
      | None -> Some "SPACE lunges")
+  | Playing, Human, Some Stop_needle -> Some "SPACE in the light"
   | Playing, Human, Some _ -> Some "SPACE drops shelf"
   | Playing, Human, None ->
     if under = Daylight

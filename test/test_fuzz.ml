@@ -21,19 +21,21 @@ let decode phase message =
 ;;
 
 (* The format of updates, written a second time on purpose: 'U', the floor, the motion, or
-   the place and the seed, the stage, what is needed, the danger, the hint, the time, what is under the player, their
-   catches and when they will be out, then the cells. *)
+   the place and the seed, the stage, what is needed, the danger, the hint, the time, what is under the
+   player, their catches, when they will be out, what they smell and their needle, then the
+   cells. *)
 let is_update message =
   let length = String.length message in
   let rec tiles_are_known at =
     at >= length || (Char.code message.[at] <= 23 && tiles_are_known (at + 3))
   in
-  length >= 16
+  length >= 17
   && message.[0] = 'U'
-  && length mod 3 = 1
-  && tiles_are_known 18
+  && length mod 3 = 2
+  && tiles_are_known 19
   && message.[12] <= '\023'
   && message.[15] <= '\018'
+  && Char.code message.[16] <= 41
   && message.[6] <= '\002'
   && message.[8] <= '\003'
   && Char.code message.[9] <= 27
@@ -56,7 +58,7 @@ let attack (type p) (phase : p Protocol.phase) message =
        View.iter view ~f:(fun ~x ~y _ ->
          if abs x > 128 || abs y > 128 then fail "impossible position" message;
          incr cells);
-       if String.length message <> 16 + (3 * !cells) then fail "cells were lost" message;
+       if String.length message <> 17 + (3 * !cells) then fail "cells were lost" message;
        if int 100 = 0
        then (
          let scene = Scene.of_view ~before:!before view in
@@ -149,12 +151,20 @@ let random_view () =
       View.Builder.set_scent builder way ~dx ~dy;
       Some (way, arc))
   in
+  let needle =
+    if int 2 = 0
+    then None
+    else (
+      let zone = Needle.pick (float (int 101) /. 100.) in
+      View.Builder.set_needle builder zone;
+      Some zone)
+  in
   List.iter (fun (x, y, tile) -> View.Builder.add builder ~x ~y tile) cells;
   let view = View.Builder.finish builder in
   let read = ref [] in
   View.iter view ~f:(fun ~x ~y tile -> read := (x, y, tile) :: !read);
   if List.rev !read <> cells || View.floor view <> floor || View.motion view <> motion
-     || View.status view <> { stage; needed; danger; hint; scent; seconds_left; under; catches; countdown }
+     || View.status view <> { stage; needed; danger; hint; scent; seconds_left; under; catches; countdown; needle }
   then failwith "view changed";
   view
 ;;

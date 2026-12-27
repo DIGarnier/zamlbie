@@ -77,6 +77,41 @@ h2 { font-size: .8rem; font-weight: 400; color: var(--dim); }
   bottom: max(18px, env(safe-area-inset-bottom)); background: #04070acc; color: var(--gold);
   border-radius: 4px; padding: .2rem .8rem; white-space: nowrap;
 }
+/* The needle, while they repair. */
+#dial {
+  position: absolute; left: 50%; top: calc(50% + 70px); width: 190px; transform: translateX(-50%);
+  background: #070d0ff2; border: 1px solid var(--line); border-radius: 10px 10px 6px 6px;
+  padding: 10px 10px 4px; pointer-events: auto; cursor: pointer; touch-action: none;
+}
+#dial svg { display: block; width: 100%; }
+#dial path { fill: none; stroke-width: 11; }
+#dial-track { stroke: #22343a; }
+#dial-zone { stroke: var(--gold); stroke-dasharray: 20 100; }
+#dial-needle { stroke: #f2f8f4; stroke-width: 3; stroke-linecap: round; }
+#dial circle { fill: #f2f8f4; }
+#dial.hit { border-color: #5fd68a; }
+#dial.hit #dial-zone { stroke: #5fd68a; }
+#dial.missed { border-color: var(--blood); animation: shake .3s linear; }
+#dial.missed #dial-zone, #dial.missed #dial-needle { stroke: var(--blood); }
+@keyframes shake {
+  20% { transform: translateX(calc(-50% - 6px)); } 40% { transform: translateX(calc(-50% + 5px)); }
+  60% { transform: translateX(calc(-50% - 4px)); } 80% { transform: translateX(calc(-50% + 2px)); }
+}
+@media (prefers-reduced-motion: reduce) { #dial.missed { animation: none; } }
+
+/* The first game. */
+#lesson {
+  position: absolute; left: 50%; transform: translateX(-50%); width: min(92vw, 34rem);
+  top: calc(max(10px, env(safe-area-inset-top)) + 3rem); pointer-events: auto;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+  padding: .7rem .7rem .7rem 1rem; display: flex; align-items: center; gap: 1rem;
+}
+#lesson-text { flex: 1; font-size: .95rem; }
+#lesson-steps { display: flex; gap: .35rem; margin-bottom: .35rem; }
+#lesson-steps i { width: 1.4rem; height: 4px; border-radius: 2px; background: var(--line); }
+#lesson-steps i.on { background: var(--gold); }
+#lesson button { padding: .35rem .8rem; }
+
 #leave {
   position: fixed; top: max(8px, env(safe-area-inset-top)); left: max(10px, env(safe-area-inset-left));
   padding: .2rem .7rem; background: #04070acc;
@@ -111,6 +146,18 @@ h2 { font-size: .8rem; font-weight: 400; color: var(--dim); }
   <div id="status"></div>
   <div id="news" role="status"></div>
   <div id="advice" hidden></div>
+  <div id="dial" hidden>
+    <svg viewBox="0 0 120 66" aria-hidden="true">
+      <path id="dial-track" d="M12 58 A48 48 0 0 1 108 58" />
+      <path id="dial-zone" pathLength="100" d="M12 58 A48 48 0 0 1 108 58" />
+      <line id="dial-needle" x1="60" y1="58" x2="14" y2="58" />
+      <circle cx="60" cy="58" r="5" />
+    </svg>
+  </div>
+  <div id="lesson" hidden>
+    <div id="lesson-text"><div id="lesson-steps"></div><p id="lesson-now" role="status"></p></div>
+    <button id="skip">Skip</button>
+  </div>
 </div>
 <div id="joystick"><i></i></div>
 <button id="act" hidden>ACT</button>
@@ -128,6 +175,17 @@ h2 { font-size: .8rem; font-weight: 400; color: var(--dim); }
     <div class="row">
       <button id="again" class="main">Play again</button>
       <button id="stop">Leave</button>
+    </div>
+  </div>
+</div>
+
+<div id="learned" class="over" hidden>
+  <div class="panel">
+    <h1 id="learned-title"></h1>
+    <p id="learned-text"></p>
+    <div class="row">
+      <button id="go-on" class="main">Play</button>
+      <button id="learn-again">Once more</button>
     </div>
   </div>
 </div>
@@ -159,8 +217,9 @@ h2 { font-size: .8rem; font-weight: 400; color: var(--dim); }
           <button id="create" class="main">Create</button>
           <button id="practise">Practise</button>
         </div>
-        <p id="keys"><b>Arrows</b> or <b>WASD</b> to walk, <b>space</b> to drop a shelf or lunge,
-          <b>esc</b> to leave.</p>
+        <button id="learn">How to play</button>
+        <p id="keys"><b>Arrows</b> or <b>WASD</b> to walk, <b>space</b> to drop a shelf, stop the
+          needle or lunge, <b>esc</b> to leave.</p>
       </div>
     </div>
   </div>

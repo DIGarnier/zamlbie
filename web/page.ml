@@ -65,6 +65,43 @@ let screen () =
 
 let joystick () = find "joystick"
 
+(** What this browser remembers from one visit to the next. *)
+module Memory : sig
+  (** Whether someone has already seen the lesson here. *)
+  val has_learned : unit -> bool
+
+  val learned : unit -> unit
+end = struct
+  let key = Js.string "zamlbie.lesson"
+  let done_ = "seen"
+
+  (* Some browsers refuse to remember anything: it then lasts until the page is closed. *)
+  let is_done = ref false
+
+  let storage () =
+    try Js.Optdef.to_option Dom_html.window##.localStorage with
+    | Js_error.Exn _ -> None
+  ;;
+
+  let has_learned () =
+    !is_done
+    ||
+    match storage () with
+    | None -> false
+    | Some storage ->
+      (try Js.Opt.case (storage##getItem key) (fun () -> false) (fun _ -> true) with
+       | Js_error.Exn _ -> false)
+  ;;
+
+  let learned () =
+    is_done := true;
+    try
+      Option.iter (fun storage -> storage##setItem key (Js.string done_)) (storage ())
+    with
+    | Js_error.Exn _ -> ()
+  ;;
+end
+
 (** Calls [choose] when the player wants to play. *)
 let on_choice choose =
   on_click (find "practise") (fun () -> choose Practise);
@@ -140,7 +177,9 @@ let show_failure reason =
 ;;
 
 let show_game () =
-  List.iter (fun id -> hide (find id)) [ "home"; "invite"; "recap" ];
+  List.iter
+    (fun id -> hide (find id))
+    [ "home"; "invite"; "recap"; "lesson"; "learned"; "dial" ];
   List.iter (fun id -> show (find id)) [ "hud"; "act"; "leave" ];
   write_all "span" (find "status") [];
   hide (find "advice");
@@ -180,6 +219,7 @@ let show_status scene ~link =
   write
     act
     (match action with
+     | Some Stop_needle -> "STOP"
      | Some Drop_shelf -> "DROP SHELF"
      | Some Lunge -> "LUNGE"
      | None -> "ACT");
@@ -189,6 +229,80 @@ let show_status scene ~link =
     write advice text;
     show advice
   | Some _ | None -> hide advice
+;;
+
+open struct
+  (* What is on the page, not to write it again. *)
+  let shown_dial = ref None
+end
+
+(** The needle, as it is now. This is for each frame. *)
+let show_dial look =
+  let dial = find "dial" in
+  let now = Option.map (fun (zone, _, outcome) -> (zone, outcome)) look in
+  if now <> !shown_dial
+  then (
+    shown_dial := now;
+    match now with
+    | None -> hide dial
+    | Some (zone, (outcome : Needle.Dial.outcome)) ->
+      let start, _ = Needle.ends zone in
+      (find "dial-zone")##setAttribute
+        (Js.string "stroke-dashoffset")
+        (Js.string (Printf.sprintf "%.1f" (-100. *. start)));
+      dial##.className
+      := Js.string (match outcome with Moving -> "" | Hit -> "hit" | Missed -> "missed");
+      show dial);
+  Option.iter
+    (fun (_, share, _) ->
+      (find "dial-needle")##setAttribute
+        (Js.string "transform")
+        (Js.string (Printf.sprintf "rotate(%.1f 60 58)" (180. *. share))))
+    look
+;;
+
+(** What to do now, for those who learn. *)
+let show_lesson step =
+  let steps = find "lesson-steps" in
+  let rec count i = function
+    | [] -> i
+    | other :: _ when other = step -> i
+    | _ :: others -> count (i + 1) others
+  in
+  let now = count 0 Lesson.steps in
+  steps##.innerHTML := Js.string "";
+  List.iteri
+    (fun i _ -> if i <= now then add_class (add_child "i" steps "") "on" else ignore (add_child "i" steps ""))
+    Lesson.steps;
+  write (find "lesson-now") (Lesson.explain step ~has_fingers:(has_fingers ()));
+  show (find "lesson")
+;;
+
+(** The end of the lesson. [goes_on] is whether a game comes next. *)
+let show_learned ~escaped ~goes_on =
+  hide (find "lesson");
+  hide (find "advice");
+  write (find "learned-title") (if escaped then "YOU GOT OUT" else "TOO LATE");
+  write
+    (find "learned-text")
+    "Next time the zombie won't be behind glass. The edges of the screen beat red when one is \
+     near. If it catches you, you are a zombie too: then catch the others.";
+  write (find "go-on") (if goes_on then "Play" else "Back to the menu");
+  show (find "learned")
+;;
+
+let on_lesson ~learn ~go_on =
+  List.iter (fun id -> on_click (find id) learn) [ "learn"; "learn-again" ];
+  List.iter (fun id -> on_click (find id) go_on) [ "skip"; "go-on" ]
+;;
+
+let on_dial f =
+  (* As soon as it is touched: a click would only come later. *)
+  (find "dial")##.onpointerdown
+  := Dom_html.handler (fun event ->
+    Dom.preventDefault event;
+    f ();
+    Js._false)
 ;;
 
 (** Between two games. *)

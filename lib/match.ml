@@ -24,6 +24,7 @@ include (struct
         mutable points : int;
         mutable move : Game.move or_null;
         mutable acts : bool;
+        mutable stops : Needle.place or_null;
         (* With the position of the player, in a view of the game. *)
         screens : (screen * Level.pos or_null) Latest.t;
         mutable send_now : (View.Builder.t -> bool) or_null;
@@ -39,6 +40,7 @@ include (struct
         points = 0;
         move = Null;
         acts = false;
+        stops = Null;
         screens = Latest.create ();
         send_now = Null;
         last_seen_from = Null;
@@ -49,11 +51,13 @@ include (struct
     let id t = t.id
     let move t move = t.move <- This move
     let act t = t.acts <- true
+    let stop t place = t.stops <- This place
 
     (* Keys pressed while waiting don't count. *)
     let forget_keys t =
       t.move <- Null;
-      t.acts <- false
+      t.acts <- false;
+      t.stops <- Null
     ;;
 
     let next_screen t =
@@ -91,6 +95,14 @@ include (struct
       | This move ->
         t.move <- Null;
         Some move
+    ;;
+
+    let take_stop t =
+      match t.stops with
+      | Null -> None
+      | This place ->
+        t.stops <- Null;
+        Some place
     ;;
 
     let take_act t =
@@ -361,6 +373,7 @@ include (struct
              running
              ~moves:(ask None Seat.take_move)
              ~acts:(ask false Seat.take_act)
+             ~stops:(ask None Seat.take_stop)
              ~elapsed:(seconds_since start));
         (* After falling behind, don't catch up. A match that is always late must also
            sleep, or the others on its domain would never run. *)
@@ -429,6 +442,9 @@ sig
 
     (** At the next tick. *)
     val act : t -> unit
+
+    (** Where they stopped the needle, for the next tick. *)
+    val stop : t -> Needle.place -> unit
 
     (** Waits for something new to show. A player too slow to see every view
         misses the older ones, but never the final screen. *)

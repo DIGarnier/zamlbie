@@ -79,9 +79,10 @@ type status =
     seconds_left : int;  (** Before the time is up. *)
     under : tile;  (** What the player stands on, where the view shows the player. *)
     catches : int;  (** How many humans they have infected in this game. *)
-    countdown : int
+    countdown : int;
     (** For a human in the daylight, how many seconds before they count as out. For a zombie,
         how many before they can lunge again. 0 for the others. *)
+    needle : Needle.zone option  (** Where they must stop a needle, while they repair. *)
   }
 
 let max_danger = 3
@@ -124,8 +125,8 @@ let max_offset = 10
 include (struct
   (* The floor, the motion as two signed 16 bit numbers, and the status: a byte for each of
      the stage, what is needed, the danger and the hint, then the time as 16 bits, and a byte
-     for each of what is under the player, their catches, their countdown and the scent. Then 3
-     bytes per visible cell: its position relative to the player, as two signed bytes, and
+     for each of what is under the player, their catches, their countdown, the scent and the
+     needle. Then 3 bytes per visible cell: its position relative to the player, as two signed bytes, and
      its tile. Then the same for everyone who stands on one, starting with the player. *)
   type t = string
 
@@ -138,7 +139,8 @@ include (struct
   let at_catches = 12
   let at_countdown = 13
   let at_scent = 14
-  let header = 15
+  let at_needle = 15
+  let header = 16
   let cell_size = 3
   let first_lamp = 10
   let shelf = first_lamp + lamps + 1
@@ -254,6 +256,9 @@ include (struct
     List.nth_opt (None :: all)
   ;;
 
+  (* 0 is no needle. *)
+  let needle_of_int i = if i = 0 then Some None else Option.map Option.some (Needle.zone_of_int (i - 1))
+
   let to_string t = t
 
   let places = pattern_width * pattern_depth
@@ -282,6 +287,7 @@ include (struct
        && Char.code s.[at_danger] <= max_danger
        && Option.is_some (hint_of_int (Char.code s.[at_hint]))
        && Option.is_some (scent_of_int (Char.code s.[at_scent]))
+       && Option.is_some (needle_of_int (Char.code s.[at_needle]))
        && Option.is_some (tile_of_int (Char.code s.[at_under]))
        && Seq.for_all is_valid (Seq.init cells Fun.id)
     then Some s
@@ -300,7 +306,8 @@ include (struct
       seconds_left = String.get_uint16_be t at_seconds;
       under = Option.get (tile_of_int (byte at_under));
       catches = byte at_catches;
-      countdown = byte at_countdown
+      countdown = byte at_countdown;
+      needle = Option.get (needle_of_int (byte at_needle))
     }
   ;;
 
@@ -356,6 +363,10 @@ include (struct
 
     let[@zero_alloc] set_scent t way ~dx ~dy =
       set_byte t at_scent (int_of_scent way (arc_towards ~dx ~dy)) ~max:255
+    ;;
+
+    let[@zero_alloc] set_needle t zone =
+      set_byte t at_needle (1 + Needle.int_of_zone zone) ~max:255
     ;;
 
     let[@zero_alloc] set_elsewhere t ~seed ~place =
@@ -438,7 +449,7 @@ sig
     val create : max_cells:int -> t
 
     (** Unless set, the motion is [Elsewhere] with only zeros, the status is to be waiting on
-        the floor, and there is no hint and no scent. *)
+        the floor, and there is no hint, no scent and no needle. *)
     val start : t -> floor:int -> unit [@@zero_alloc]
 
     val set_elsewhere : t -> seed:int -> place:int -> unit [@@zero_alloc]
@@ -460,6 +471,7 @@ sig
     (** From how many cells away it comes. *)
     val set_scent : t -> way -> dx:int -> dy:int -> unit [@@zero_alloc]
 
+    val set_needle : t -> Needle.zone -> unit [@@zero_alloc]
     val add : t -> x:int -> y:int -> tile -> unit [@@zero_alloc]
 
     (** The same as adding a [Generator], without having to make one. *)

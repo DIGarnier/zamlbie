@@ -119,7 +119,7 @@ open struct
       { ink = Color.rgb ~r:24 ~g:18 ~b:0; paper = Color.rgb ~r:250 ~g:206 ~b:70 }
   ;;
 
-  let render drawing terminal ~status ~news ~progress ~age ~time scene =
+  let render drawing terminal ~status ~news ~needle ~progress ~age ~time scene =
     let { picture; display } = drawing in
     clear drawing terminal;
     (* The last row is for the status. *)
@@ -143,6 +143,7 @@ open struct
     Option.iter
       (fun news -> Display.centered display ~y:1 news_style ("  " ^ news ^ "  "))
       news;
+    Option.iter (Gauge.draw display ~y:(row - 3)) needle;
     (* Nothing is sent if it looks the same as before. *)
     Notty_eio.Term.show terminal display
   ;;
@@ -173,6 +174,7 @@ open struct
         drawing : drawing;
         status : string;
         mutable last : (shown * Mtime.t) option;
+        mutable dial : Needle.Dial.t;
         (* Only the newest is worth drawing. With when it was received. *)
         latest : (shown * Mtime.t) Latest.t
       }
@@ -183,8 +185,22 @@ open struct
         drawing = start_drawing ();
         status;
         last = None;
+        dial = Needle.Dial.none;
         latest = Latest.create ()
       }
+    ;;
+
+    let seconds time = Mtime.Span.to_float_ns (Mtime.span Mtime.min_stamp time) /. 1e9
+    let now t = seconds (Eio.Time.Mono.now t.clock)
+
+    (* What the space bar is for depends on what the player sees. *)
+    let act t : Protocol.command option =
+      match (t.last, Needle.Dial.stop t.dial ~now:(now t)) with
+      | _, Some (dial, place) ->
+        t.dial <- dial;
+        Some (Stop place)
+      | Some (Scene (scene, _), _), None when News.action scene = Some Stop_needle -> None
+      | _ -> Some Act
     ;;
 
     let show t shown =
@@ -201,6 +217,7 @@ open struct
         | Some (Standing _, _) | None -> (None, None)
       in
       let scene = Scene.of_view ?before view in
+      t.dial <- Needle.Dial.next t.dial (Scene.status scene).needle ~now:(seconds now);
       let news =
         match (News.between before scene, old_news) with
         | Some text, _ ->
@@ -237,11 +254,9 @@ open struct
       in
       let text = Option.map (fun { text; _ } -> text) news in
       let age = elapsed ()
-      and time =
-        let now = Eio.Time.Mono.now t.clock in
-        Mtime.Span.to_float_ns (Mtime.span Mtime.min_stamp now) /. 1e9
-      in
-      render t.drawing t.terminal ~status:t.status ~news:text ~progress ~age ~time scene;
+      and time = now t in
+      let needle = Needle.Dial.look t.dial ~now:time in
+      render t.drawing t.terminal ~status:t.status ~news:text ~needle ~progress ~age ~time scene;
       let glows =
         Option.is_some (Scene.scent scene)
         || (Scene.status scene).danger > 0
@@ -249,7 +264,7 @@ open struct
             && (Option.is_some (Scene.scent_before scene) || Scene.danger_before scene > 0))
       in
       let duration =
-        if progress < 1. || glows then frame_duration else slow_frame_duration
+        if progress < 1. || glows || Option.is_some needle then frame_duration else slow_frame_duration
       in
       Eio.Fiber.first
         (fun () -> Eio.Time.Mono.sleep t.clock duration)
@@ -337,7 +352,10 @@ open struct
         match next_key events with
         | Command Quit -> Quit
         | Command command ->
-          Ws.Client.send conn (Protocol.encode_command command);
+          let command = if command = Act then Screen.act screen else Some command in
+          Option.iter
+            (fun command -> Ws.Client.send conn (Protocol.encode_command command))
+            command;
           send_commands ()
         | Resize ->
           Screen.redraw screen;
@@ -400,7 +418,8 @@ let offline_game ~env config =
         match next_key events with
         | Command Quit -> ()
         | Command command ->
-          Practice.obey practice command;
+          let command = if command = Act then Screen.act screen else Some command in
+          Option.iter (Practice.obey practice) command;
           Latest.put again ();
           handle_keys ()
         | Resize ->

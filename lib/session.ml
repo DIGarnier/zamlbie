@@ -63,6 +63,9 @@ open struct
          | Some Act ->
            Match.Seat.act seat;
            handle_commands ()
+         | Some (Stop place) ->
+           Match.Seat.stop seat place;
+           handle_commands ()
          | Some Play_again ->
            Match.play_again game_match seat;
            handle_commands ()

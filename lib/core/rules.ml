@@ -127,6 +127,20 @@ let scent_lasts t = ticks t ~seconds:2.
 (** The work to repair a generator, in ticks for one human. *)
 let repair_work t = ticks t ~seconds:8.
 
+(** For how long a human can answer a {!Needle}. *)
+let needle_lasts t = ticks t ~seconds:(Needle.sweep +. Needle.grace)
+
+(** How long they repair in peace before the first and between two of them: this, and up to as
+    much again. *)
+let rest_between_needles t = ticks t ~seconds:1.5
+
+(** What they win when they stop it where they should, and lose when they don't: the work that
+    someone does in this many ticks. *)
+let needle_work t = ticks t ~seconds:1.
+
+(** For how long zombies hear it everywhere when they don't. *)
+let racket t = ticks t ~seconds:2.
+
 (** The work to break a barricade, in ticks for one zombie. *)
 let barricade_work t = ticks t ~seconds:4.
 

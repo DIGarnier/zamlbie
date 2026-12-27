@@ -740,6 +740,157 @@ let check_hint level (from : Level.pos) goals hint =
     true
 ;;
 
+(* Someone alone next to a generator, a tick after the other. *)
+let test_needle () =
+  let rules = rules { open_field with width = 40; height = 8; tick_delta = 0.5 } in
+  let level =
+    Level.init ~width:40 ~height:8 ~floors:1 (fun { x; y; _ } ->
+      if (x, y) = (1, 0) || (x, y) = (20, 7) then Generator else Empty)
+  in
+  let canvas = Game.canvas () in
+  let status game id = View.status (Option.get (Game.view game canvas id)) in
+  let next ?place game =
+    Game.step game ~moves:(fun _ -> None) ~stops:(fun id -> if id = 1 then place else None)
+      ~elapsed:0.
+  in
+  let work (game : Game.t) = (Iarray.get game.generators 0).work in
+  let rec wait n game =
+    match (status game 1).needle with
+    | Some zone -> (n, zone, game)
+    | None -> if n > 7 then failf "no needle" else wait (n + 1) (next game)
+  in
+  for seed = 0 to 200 do
+    let start =
+      Game.make_unsafe ~seed rules level [ player 1 Human 0 0; player 2 Zombie 39 7 ]
+    in
+    let waited, zone, game = wait 0 start in
+    check "not at once" (waited >= 4 && waited <= 7);
+    check "work goes on" (work game = waited);
+    check "nobody else sees it" ((status game 2).needle = None && (status game 2).hint = None);
+    let place = Option.get (Needle.place_of_int (seed mod 100)) in
+    let is_hit = Needle.is_in zone place in
+    let after = next ~place game in
+    check "what it is worth" (work after = waited + 1 + if is_hit then 2 else -2);
+    check "it is over" ((status after 1).needle = None);
+    check "heard if missed" (Option.is_some (status after 2).hint = not is_hit);
+    check "for a while" (Option.is_some (status (next (next (next after))) 2).hint = not is_hit);
+    check "no longer" ((status (next (next (next (next after)))) 2).hint = None);
+    (* If not, it can be repaired before. *)
+    if not is_hit
+    then (
+      let again, _, _ = wait 0 (next ~place after) in
+      check "another one, later" (again >= 2 && again <= 5));
+    (* Someone who doesn't answer. *)
+    let late = next (next (next game)) in
+    check "there is still time" ((status late 1).needle = Some zone && work late = waited + 3);
+    let late = next late in
+    check "too late" ((status late 1).needle = None && work late = waited + 2);
+    check "an answer that comes then does nothing" (work (next ~place late) = waited + 3);
+    (* Nobody has to stay for it. *)
+    let away =
+      Game.step game ~moves:(fun id -> if id = 1 then Some `Down else None) ~elapsed:0.
+    in
+    check "gone" ((status away 1).needle = None && work away = waited);
+    check "in silence" ((status away 2).hint = None)
+  done
+;;
+
+(* What a client shows and answers, for all zones. *)
+let test_dial () =
+  let open Needle in
+  for i = 0 to 40 do
+    let zone = Option.get (zone_of_int i) in
+    let start, stop = ends zone in
+    check "neither early nor late" (start >= 0.3 && stop <= 0.96 && stop -. start > 0.15);
+    let dial = Dial.next Dial.none (Some zone) ~now:100. in
+    let outcome_at far =
+      let now = 100. +. (far *. sweep) in
+      match Dial.stop dial ~now with
+      | None -> None
+      | Some (dial, place) ->
+        check "only once" (Dial.stop dial ~now:(now +. 0.01) = None);
+        let sent = Option.get (Protocol.decode_command (Protocol.encode_command (Stop place))) in
+        check "sent" (sent = Stop place);
+        let _, share, outcome = Option.get (Dial.look dial ~now:(now +. 0.1)) in
+        check "it stays there" (Float.abs (share -. far) < 0.011);
+        check "the server agrees" ((outcome = Hit) = is_in zone place);
+        (* Until the server has seen it, and a moment after. *)
+        let kept = Dial.next (Dial.next dial (Some zone) ~now:(now +. 0.2)) None ~now:(now +. 0.4) in
+        check "the same" (kept = dial && Dial.look kept ~now:(now +. 0.7) = None);
+        Some outcome
+    in
+    check "middle" (outcome_at ((start +. stop) /. 2.) = Some Hit);
+    check "before" (outcome_at (start -. 0.02) = Some Missed);
+    check "after" (outcome_at (stop +. 0.02) = Some Missed);
+    check "no longer moves" (outcome_at 1.01 = None);
+    let look now = Option.map (fun (_, _, outcome) -> outcome) (Dial.look dial ~now) in
+    check "moves" (look 101. = Some Moving);
+    check "missed alone" (look (100.1 +. sweep) = Some Missed && look 103. = None);
+    check "walked away" (Dial.look (Dial.next dial None ~now:100.5) ~now:100.5 = None)
+  done
+;;
+
+(* Someone who does what the lesson says learns everything. *)
+let test_lesson () =
+  let learn ~drops =
+    let practice = Practice.start_lesson () in
+    let seen = ref []
+    and ticks = ref 0 in
+    let rec go () =
+      match Practice.now practice with
+      | Game_over { result; _ } -> result.fate
+      | Update view ->
+        incr ticks;
+        check "it has an end" (!ticks < 200);
+        let step = Practice.lesson practice in
+        if not (List.mem step !seen) then seen := step :: !seen;
+        List.iter
+          (fun has_fingers -> check "told" (Lesson.explain step ~has_fingers <> ""))
+          [ true; false ];
+        let status = View.status view in
+        let follow () =
+          Option.iter
+            (fun (_, dx, dy) ->
+              (* A diagonal goes by whichever side is free. *)
+              let is_free (x, y) =
+                match Scene.ground (Scene.of_view view) ~x ~y with
+                | Some (Wall | Glass | Generator _) | None -> false
+                | Some _ -> (x, y) <> (0, 0)
+              in
+              let x, y = List.find is_free [ (dx, 0); (0, dy) ] in
+              let move : Game.move =
+                match (x, y) with
+                | 1, _ -> `Right
+                | -1, _ -> `Left
+                | _, 1 -> `Down
+                | _ -> `Up
+              in
+              Practice.obey practice (Move move))
+            status.hint
+        in
+        (match (step, status.needle) with
+         | Stop_needle, None -> ()
+         | Stop_needle, Some zone ->
+           let start, stop = Needle.ends zone in
+           Practice.obey
+             practice
+             (Stop (Needle.place ~after:((start +. stop) /. 2. *. Needle.sweep)))
+         | Drop_shelf, _ when drops && News.action (Scene.of_view view) = Some Drop_shelf ->
+           Practice.obey practice Act
+         | (Walk | Go_to_generator | Drop_shelf | Get_out), _ -> follow ());
+        Practice.tick practice;
+        go ()
+    in
+    let fate = go () in
+    check "out" (fate = Escaped);
+    (List.rev !seen, !ticks)
+  in
+  let seen, ticks = learn ~drops:true in
+  check "all the steps, in order" (seen = Lesson.steps);
+  check "tiny" (float ticks *. 0.5 < 30.);
+  check "without the shelf" (fst (learn ~drops:false) = Lesson.steps)
+;;
+
 let test_escape () =
   let rules = rules { default with width = 12; height = 8; tick_delta = 1. } in
   let rows =
@@ -1403,6 +1554,8 @@ let test_objectives () =
   and broken = ref 0
   and tracked = ref 0
   and rested = ref 0
+  and hit = ref 0
+  and missed = ref 0
   and lunged = ref 0 in
   let canvas = Game.canvas () in
   for _ = 1 to 150 do
@@ -1422,7 +1575,8 @@ let test_objectives () =
     let generators = Iarray.to_list (Level.find_all level Generator) in
     let work = Hashtbl.create 4 in
     let work_on place = Option.value (Hashtbl.find_opt work place) ~default:0 in
-    let ended = Hashtbl.create 4 in
+    (* The first tick at which each is no longer heard everywhere. *)
+    let loud_until = Hashtbl.create 4 in
     let shelves = Iarray.to_list (Level.find_all level Shelf) in
     (* The work to break those that fell. *)
     let fallen = Hashtbl.create 4 in
@@ -1467,7 +1621,16 @@ let test_objectives () =
             incr drops;
             Hashtbl.add fallen place 4))
         shelves;
-      game := Game.step before ~moves ~acts:(List.nth wants) ~elapsed:(float !ticks);
+      let stops =
+        List.init 9 (fun _ -> if int 4 = 0 then Needle.place_of_int (35 + int 65) else None)
+      in
+      game
+      := Game.step
+           before
+           ~moves
+           ~acts:(List.nth wants)
+           ~stops:(List.nth stops)
+           ~elapsed:(float !ticks);
       let new_zombies =
         List.filter
           (fun (p : Game.player) ->
@@ -1610,13 +1773,44 @@ let test_objectives () =
       let busy = Hashtbl.create 4 in
       List.iter
         (fun place ->
-          let repairers = List.length (List.filter (next_to place) humans) in
-          if work_on place < 8 && repairers > 0
+          let repairers =
+            List.filteri (fun i _ -> i < 2) (List.filter (next_to place) humans)
+          in
+          (* What the needle they had is worth. *)
+          let gain (p : Game.player) =
+            let had = List.find_opt (fun (r : Game.repairer) -> r.hands = p.id) before.repairers in
+            match (had, List.nth stops p.id) with
+            | Some { needle = Moving { zone; _ }; _ }, Some place when not were_open ->
+              if Needle.is_in zone place then 1 else -1
+            | Some { needle = Moving { until; _ }; _ }, None when (not were_open) && !ticks >= until
+              -> -1
+            | _ -> 0
+          in
+          if work_on place < 8 && repairers <> []
           then (
-            Hashtbl.replace work place (work_on place + min 2 repairers);
-            if work_on place >= 8
-            then Hashtbl.replace ended place !ticks
-            else Hashtbl.replace busy place ()))
+            let gains = List.map gain repairers in
+            let is_missed = List.mem (-1) gains in
+            if is_missed then incr missed;
+            if List.mem 1 gains then incr hit;
+            let work_now =
+              max 0 (List.fold_left ( + ) (work_on place + List.length repairers) gains)
+            in
+            Hashtbl.replace work place work_now;
+            if is_missed then Hashtbl.replace loud_until place (!ticks + 2);
+            if work_now >= 8
+            then Hashtbl.replace loud_until place (!ticks + 3)
+            else (
+              Hashtbl.replace busy place ();
+              (* Everyone who repairs has a needle, or will, and nobody else. *)
+              List.iter
+                (fun (p : Game.player) ->
+                  match List.find_opt (fun (r : Game.repairer) -> r.hands = p.id) !game.repairers with
+                  | Some { needle = Next_at tick; _ } ->
+                    check "soon" (tick > !ticks && tick <= !ticks + 4)
+                  | Some { needle = Moving { until; _ }; _ } ->
+                    check "in time" (until > !ticks && until <= !ticks + 2)
+                  | None -> check "a needle for each" false)
+                repairers)))
         generators;
       let repaired = List.length (List.filter (fun place -> work_on place >= 8) generators) in
       check "needed" (!game.still_needed = max 0 (min 4 (List.length generators) - repaired));
@@ -1678,6 +1872,15 @@ let test_objectives () =
             else 3
           in
           check "danger" (status.danger = danger);
+          let moving =
+            List.find_map
+              (fun ({ hands; needle } : Game.repairer) ->
+                match needle with
+                | Moving { zone; _ } when hands = p.id -> Some zone
+                | Moving _ | Next_at _ -> None)
+              !game.repairers
+          in
+          check "needle" (status.needle = moving);
           if danger > 0 then incr beats;
           check "time" (status.seconds_left = config.time_limit - !ticks);
           let steps (q : Level.pos) = max (abs (q.x - p.pos.x)) (abs (q.y - p.pos.y)) in
@@ -1690,9 +1893,9 @@ let test_objectives () =
                   match p.role with
                   | Human -> work_on place < 8
                   | Zombie ->
-                    (match Hashtbl.find_opt ended place with
-                     | Some tick -> !ticks - tick < 3
-                     | None ->
+                    (match Hashtbl.find_opt loud_until place with
+                     | Some tick when !ticks < tick -> true
+                     | Some _ | None ->
                        Hashtbl.mem busy place && place.z = p.pos.z && steps place <= 7))
                 generators
           in
@@ -1731,6 +1934,8 @@ let test_objectives () =
     (List.for_all (fun count -> !count > 50) [ opened; escaped; refused; drops; climbed; lunged ]
      && !broken > 0
      && !rested > 5
+     && !hit > 50
+     && !missed > 50
      && !tracked > 1000
      && List.for_all (fun count -> !count > 1000) [ hints; beats; lit ])
 ;;
@@ -1838,7 +2043,7 @@ let test_lifecycle () =
         | _, Running _ ->
           let moves _ = Some (List.nth [ `Up; `Down; `Left; `Right ] (int 4)) in
           let elapsed = float (int 8) in
-          continue (Lifecycle.tick t ~moves ~acts:(fun _ -> int 2 = 0) ~elapsed))
+          continue (Lifecycle.tick t ~moves ~acts:(fun _ -> int 2 = 0) ~stops:(fun _ -> None) ~elapsed))
     in
     go (Lifecycle.create (rules config)) ~last:[] 100
   done;
@@ -2098,6 +2303,9 @@ let () =
   test_largest_view ();
   test_game ();
   test_escape ();
+  test_needle ();
+  test_dial ();
+  test_lesson ();
   test_stairs ();
   test_barricades ();
   test_lunges ();
