@@ -102,6 +102,9 @@ end = struct
   ;;
 end
 
+(** What humans do to generators, as chosen in the menu. *)
+let repair () = if value "repair" = "Panels" then `Panels else `Breakers
+
 (** Calls [choose] when the player wants to play. *)
 let on_choice choose =
   on_click (find "practise") (fun () -> choose Practise);
@@ -114,7 +117,7 @@ let on_choice choose =
       | "Warehouse" -> `Warehouse
       | _ -> `Mixed
     and max_player_count = Option.value (int_of_string_opt (value "players")) ~default:4 in
-    choose (Create { Rules.default_config with map; max_player_count }))
+    choose (Create { Rules.default_config with map; max_player_count; repair = repair () }))
 ;;
 
 open struct
@@ -179,7 +182,7 @@ let show_failure reason =
 let show_game () =
   List.iter
     (fun id -> hide (find id))
-    [ "home"; "invite"; "recap"; "lesson"; "learned"; "dial" ];
+    [ "home"; "invite"; "recap"; "lesson"; "learned"; "plan" ];
   List.iter (fun id -> show (find id)) [ "hud"; "act"; "leave" ];
   write_all "span" (find "status") [];
   hide (find "advice");
@@ -219,13 +222,17 @@ let show_status scene ~link =
   write
     act
     (match action with
-     | Some Stop_needle -> "STOP"
+     | Some Flip_breaker -> "FLIP"
      | Some Drop_shelf -> "DROP SHELF"
      | Some Lunge -> "LUNGE"
      | None -> "ACT");
   (if Option.is_some action then add_class else remove_class) act "useful";
   match News.advice scene with
-  | Some text when not (String.starts_with ~prefix:"SPACE" text && has_fingers ()) ->
+  | Some text when not
+                   (has_fingers ()
+                    && List.exists
+                         (fun prefix -> String.starts_with ~prefix text)
+                         [ "SPACE"; "1 to 9" ]) ->
     write advice text;
     show advice
   | Some _ | None -> hide advice
@@ -233,36 +240,93 @@ let show_status scene ~link =
 
 open struct
   (* What is on the page, not to write it again. *)
-  let shown_dial = ref None
+  let shown_plan : Plan.t option ref = ref None
+
+  let picture_of_breakers lamps side =
+    let flipped = Sides.flipped_by lamps side in
+    let place side = (75 + (46 * Sides.dx side), 60 + (40 * Sides.dy side)) in
+    let lamp other =
+      match Sides.get lamps other with
+      | No_lamp -> ""
+      | (Dark | Lit) as lamp ->
+        let x, y = place other in
+        Printf.sprintf
+          {|<rect class="lamp%s" x="%d" y="%d" width="28" height="18" rx="3"/>%s|}
+          (if lamp = Lit then " lit" else "")
+          (x - 14)
+          (y - 9)
+          (if List.mem other flipped
+           then
+             Printf.sprintf
+               {|<rect class="turns" x="%d" y="%d" width="36" height="26" rx="5"/>|}
+               (x - 18)
+               (y - 13)
+           else "")
+    in
+    let x, y = place side in
+    Printf.sprintf
+      {|<svg width="150" height="120" viewBox="-12 -12 174 144"><rect class="machine" x="50" y="40" width="50" height="40" rx="4"/>%s<circle class="you" cx="%d" cy="%d" r="6"/></svg>|}
+      (String.concat "" (List.map lamp Sides.all))
+      (x + (24 * Sides.dx side))
+      (y + (20 * Sides.dy side))
+  ;;
+
+  let picture_of_panel wiring =
+    let live = Wiring.live wiring in
+    let tile i =
+      Printf.sprintf
+        {|<i data-tile="%d"%s><svg width="52" height="52" viewBox="0 0 52 52" style="transform:rotate(%ddeg)"><path class="wire" d="%s"/></svg><b>%d</b></i>|}
+        i
+        (if List.mem i live then {| class="live"|} else "")
+        (90 * Wiring.quarters wiring i)
+        (if Wiring.is_bent wiring i then "M26 0V26H52" else "M0 26H52")
+        (i + 1)
+    in
+    Printf.sprintf
+      {|<div class="tiles"><span class="end in"></span>%s<span class="end out"></span></div>|}
+      (String.concat "" (List.init Wiring.tiles tile))
+  ;;
 end
 
-(** The needle, as it is now. This is for each frame. *)
-let show_dial look =
-  let dial = find "dial" in
-  let now = Option.map (fun (zone, _, outcome) -> (zone, outcome)) look in
-  if now <> !shown_dial
+(** The generator that the player repairs, up close. This is for each frame. *)
+let show_plan (now : Plan.t option) =
+  if now <> !shown_plan
   then (
-    shown_dial := now;
+    shown_plan := now;
+    let plan = find "plan" in
     match now with
-    | None -> hide dial
-    | Some (zone, (outcome : Needle.Dial.outcome)) ->
-      let start, _ = Needle.ends zone in
-      (find "dial-zone")##setAttribute
-        (Js.string "stroke-dashoffset")
-        (Js.string (Printf.sprintf "%.1f" (-100. *. start)));
-      dial##.className
-      := Js.string (match outcome with Moving -> "" | Hit -> "hit" | Missed -> "missed");
-      show dial);
-  Option.iter
-    (fun (_, share, _) ->
-      (find "dial-needle")##setAttribute
-        (Js.string "transform")
-        (Js.string (Printf.sprintf "rotate(%.1f 60 58)" (180. *. share))))
-    look
+    | None -> hide plan
+    | Some now ->
+      (match now with
+       | Breakers { lamps; side } -> plan##.innerHTML := Js.string (picture_of_breakers lamps side)
+       | Panel wiring ->
+         plan##.innerHTML := Js.string (picture_of_panel wiring);
+         (if Wiring.is_solved wiring then add_class else remove_class) plan "solved");
+      show plan)
+;;
+
+(** Calls [flip] when the player touches the breakers, and [turn] with the wire they touch. *)
+let on_plan ~flip ~turn =
+  (* As soon as it is touched: a click would only come later. *)
+  (find "plan")##.onpointerdown
+  := Dom_html.handler (fun event ->
+    Dom.preventDefault event;
+    let tile =
+      Js.Opt.bind event##.target (fun target ->
+        (Js.Unsafe.coerce target)##closest (Js.string "[data-tile]"))
+    in
+    (match !shown_plan with
+     | Some (Breakers _) -> flip ()
+     | Some (Panel _) ->
+       Js.Opt.iter tile (fun (tile : Dom_html.element Js.t) ->
+         let tile = Js.Opt.to_option (tile##getAttribute (Js.string "data-tile")) in
+         Option.iter turn (Option.bind tile (fun tile -> int_of_string_opt (Js.to_string tile))))
+     | None -> ());
+    Js._false)
 ;;
 
 (** What to do now, for those who learn. *)
-let show_lesson step =
+let show_lesson step ~repair =
   let steps = find "lesson-steps" in
   let rec count i = function
     | [] -> i
@@ -274,7 +338,7 @@ let show_lesson step =
   List.iteri
     (fun i _ -> if i <= now then add_class (add_child "i" steps "") "on" else ignore (add_child "i" steps ""))
     Lesson.steps;
-  write (find "lesson-now") (Lesson.explain step ~has_fingers:(has_fingers ()));
+  write (find "lesson-now") (Lesson.explain step ~repair ~has_fingers:(has_fingers ()));
   show (find "lesson")
 ;;
 
@@ -294,15 +358,6 @@ let show_learned ~escaped ~goes_on =
 let on_lesson ~learn ~go_on =
   List.iter (fun id -> on_click (find id) learn) [ "learn"; "learn-again" ];
   List.iter (fun id -> on_click (find id) go_on) [ "skip"; "go-on" ]
-;;
-
-let on_dial f =
-  (* As soon as it is touched: a click would only come later. *)
-  (find "dial")##.onpointerdown
-  := Dom_html.handler (fun event ->
-    Dom.preventDefault event;
-    f ();
-    Js._false)
 ;;
 
 (** Between two games. *)

@@ -22,20 +22,20 @@ let decode phase message =
 
 (* The format of updates, written a second time on purpose: 'U', the floor, the motion, or
    the place and the seed, the stage, what is needed, the danger, the hint, the time, what is under the
-   player, their catches, when they will be out, what they smell and their needle, then the
+   player, their catches, when they will be out, what they smell and their task in 4 bytes, then the
    cells. *)
 let is_update message =
   let length = String.length message in
   let rec tiles_are_known at =
-    at >= length || (Char.code message.[at] <= 23 && tiles_are_known (at + 3))
+    at >= length || (Char.code message.[at] <= 97 && tiles_are_known (at + 3))
   in
-  length >= 17
+  length >= 20
   && message.[0] = 'U'
   && length mod 3 = 2
-  && tiles_are_known 19
-  && message.[12] <= '\023'
+  && tiles_are_known 22
+  && message.[12] <= '\097'
   && message.[15] <= '\018'
-  && Char.code message.[16] <= 41
+  && Int32.to_int (String.get_int32_be message 16) land 0xffffffff < 2 + (1 lsl 27)
   && message.[6] <= '\002'
   && message.[8] <= '\003'
   && Char.code message.[9] <= 27
@@ -58,7 +58,7 @@ let attack (type p) (phase : p Protocol.phase) message =
        View.iter view ~f:(fun ~x ~y _ ->
          if abs x > 128 || abs y > 128 then fail "impossible position" message;
          incr cells);
-       if String.length message <> 17 + (3 * !cells) then fail "cells were lost" message;
+       if String.length message <> 20 + (3 * !cells) then fail "cells were lost" message;
        if int 100 = 0
        then (
          let scene = Scene.of_view ~before:!before view in
@@ -97,7 +97,7 @@ let random_view () =
   let builder = View.Builder.create ~max_cells:(count + 1) in
   let tiles =
     [| View.Floor; Wall; Glass; Stairs_up; Stairs_down; Human; Zombie; Exit_closed; Exit_open;
-       Daylight; Generator { lamps = int 7 }; Shelf; Barricade { planks = 1 + int 3 };
+       Daylight; Generator { lamps = Option.get (Sides.of_int (int 81)) }; Shelf; Barricade { planks = 1 + int 3 };
        Tracks { freshness = 1 + int 3 }
     |]
   in
@@ -151,20 +151,23 @@ let random_view () =
       View.Builder.set_scent builder way ~dx ~dy;
       Some (way, arc))
   in
-  let needle =
-    if int 2 = 0
-    then None
-    else (
-      let zone = Needle.pick (float (int 101) /. 100.) in
-      View.Builder.set_needle builder zone;
-      Some zone)
+  let task =
+    match int 3 with
+    | 0 -> View.No_task
+    | 1 ->
+      View.Builder.set_breaker builder;
+      Breaker
+    | _ ->
+      let wiring = Option.get (Wiring.of_int (int (1 lsl 27))) in
+      View.Builder.set_panel builder wiring;
+      Panel wiring
   in
   List.iter (fun (x, y, tile) -> View.Builder.add builder ~x ~y tile) cells;
   let view = View.Builder.finish builder in
   let read = ref [] in
   View.iter view ~f:(fun ~x ~y tile -> read := (x, y, tile) :: !read);
   if List.rev !read <> cells || View.floor view <> floor || View.motion view <> motion
-     || View.status view <> { stage; needed; danger; hint; scent; seconds_left; under; catches; countdown; needle }
+     || View.status view <> { stage; needed; danger; hint; scent; seconds_left; under; catches; countdown; task }
   then failwith "view changed";
   view
 ;;

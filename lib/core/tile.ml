@@ -29,6 +29,7 @@ open struct
   let steel () = Light.rgb 60 124 154
   let lamp_on () = Light.rgb 255 214 96
   let lamp_off () = Light.rgb 34 32 42
+  let lamp_dark () = Light.rgb 206 30 34
   let sunlight () = Light.rgb 255 232 150
   let spilled () = Light.rgb 60 200 120
   let bloody () = Light.rgb 236 36 40
@@ -561,14 +562,26 @@ include (struct
 
   (* A machine with lamps at the top, where someone in front of it doesn't hide them. *)
   let draw_generator (paint @ local) ~lamps =
-    let works = lamps = View.lamps
+    let works = Sides.works lamps
     and rows = Array.length generator in
     for row = 0 to rows - 1 do
       for dx = 0 to cell_width - 1 do
+        (* Those of the sides are where the sides are, from above. *)
+        let lamp : Sides.side option =
+          match (row, dx) with
+          | 0, (0 | 1 | 2) -> Some Left
+          | 0, (5 | 6) -> Some Up
+          | 0, (9 | 10 | 11) -> Some Right
+          | 2, (4 | 5 | 6 | 7) -> Some Down
+          | _ -> None
+        in
+        let lamp = Option.fold lamp ~none:Sides.No_lamp ~some:(Sides.get lamps) in
         let color =
-          if row = 0
-          then if dx / 2 < lamps then lamp_on () else lamp_off ()
-          else (
+          match lamp with
+          | Lit -> lamp_on ()
+          | Dark -> lamp_dark ()
+          | No_lamp when row = 0 -> lamp_off ()
+          | No_lamp -> (
             let color = ink generator.(row).[dx] in
             if works && row < rows - 1
             then Light.mix color (lamp_on ()) ~amount:0.4

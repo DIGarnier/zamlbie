@@ -8,8 +8,7 @@ type tile =
   | Stairs_down
   | Human
   | Zombie
-  | Generator of { lamps : int }
-  (** Its lamps are lit one by one as it is repaired. With all [View.lamps] it works. *)
+  | Generator of { lamps : Sides.t }  (** It works when all of them are lit. *)
   | Exit_closed
   | Exit_open
   | Shelf  (** Standing: it can be walked past, and a human can make it fall. *)
@@ -20,9 +19,6 @@ type tile =
   | Tracks of { freshness : int }
   (** The floor where a human walked, which only zombies can tell. From 1 to
       [View.freshest]. *)
-
-(** How many lamps a generator has. *)
-let lamps = 6
 
 (** How many planks a barricade has at first. *)
 let planks = 3
@@ -64,6 +60,12 @@ let[@zero_alloc] arc_towards ~dx ~dy =
     | false, false -> Down_right)
 ;;
 
+(** What a human can do to the generator next to them. *)
+type task =
+  | No_task
+  | Breaker  (** Flip the one on their side. *)
+  | Panel of Wiring.t  (** Turn the wires of the one on their side. *)
+
 (** What the player knows besides what they see. *)
 type status =
   { stage : stage;
@@ -82,7 +84,7 @@ type status =
     countdown : int;
     (** For a human in the daylight, how many seconds before they count as out. For a zombie,
         how many before they can lunge again. 0 for the others. *)
-    needle : Needle.zone option  (** Where they must stop a needle, while they repair. *)
+    task : task
   }
 
 let max_danger = 3
@@ -125,8 +127,8 @@ let max_offset = 10
 include (struct
   (* The floor, the motion as two signed 16 bit numbers, and the status: a byte for each of
      the stage, what is needed, the danger and the hint, then the time as 16 bits, and a byte
-     for each of what is under the player, their catches, their countdown, the scent and the
-     needle. Then 3 bytes per visible cell: its position relative to the player, as two signed bytes, and
+     for each of what is under the player, their catches, their countdown and the scent. The
+     task is in 4 bytes. Then 3 bytes per visible cell: its position relative to the player, as two signed bytes, and
      its tile. Then the same for everyone who stands on one, starting with the player. *)
   type t = string
 
@@ -139,12 +141,12 @@ include (struct
   let at_catches = 12
   let at_countdown = 13
   let at_scent = 14
-  let at_needle = 15
-  let header = 16
+  let at_task = 15
+  let header = 19
   let cell_size = 3
-  let first_lamp = 10
-  let shelf = first_lamp + lamps + 1
+  let shelf = 10
   let tracks = shelf + planks
+  let generator = tracks + freshest + 1
 
   let[@zero_alloc] int_of_tile = function
     | Floor -> 0
@@ -157,7 +159,7 @@ include (struct
     | Exit_closed -> 7
     | Exit_open -> 8
     | Daylight -> 9
-    | Generator { lamps } -> first_lamp + lamps
+    | Generator { lamps } -> generator + Sides.to_int lamps
     | Shelf -> shelf
     | Barricade { planks } -> shelf + planks
     | Tracks { freshness } -> tracks + freshness
@@ -174,13 +176,11 @@ include (struct
     | 7 -> Some Exit_closed
     | 8 -> Some Exit_open
     | 9 -> Some Daylight
-    | i when i >= first_lamp && i <= first_lamp + lamps ->
-      Some (Generator { lamps = i - first_lamp })
     | i when i = shelf -> Some Shelf
     | i when i > shelf && i <= shelf + planks -> Some (Barricade { planks = i - shelf })
     | i when i > tracks && i <= tracks + freshest ->
       Some (Tracks { freshness = i - tracks })
-    | _ -> None
+    | i -> Option.map (fun lamps -> Generator { lamps }) (Sides.of_int (i - generator))
   ;;
 
   let[@zero_alloc] int_of_stage = function
@@ -256,8 +256,19 @@ include (struct
     List.nth_opt (None :: all)
   ;;
 
-  (* 0 is no needle. *)
-  let needle_of_int i = if i = 0 then Some None else Option.map Option.some (Needle.zone_of_int (i - 1))
+  (* Then all panels. *)
+  let no_task = 0
+  let breaker = 1
+  let first_panel = 2
+
+  let task t =
+    let i = (String.get_uint16_be t at_task lsl 16) lor String.get_uint16_be t (at_task + 2) in
+    if i = no_task
+    then Some No_task
+    else if i = breaker
+    then Some Breaker
+    else Option.map (fun wiring -> Panel wiring) (Wiring.of_int (i - first_panel))
+  ;;
 
   let to_string t = t
 
@@ -287,7 +298,7 @@ include (struct
        && Char.code s.[at_danger] <= max_danger
        && Option.is_some (hint_of_int (Char.code s.[at_hint]))
        && Option.is_some (scent_of_int (Char.code s.[at_scent]))
-       && Option.is_some (needle_of_int (Char.code s.[at_needle]))
+       && Option.is_some (task s)
        && Option.is_some (tile_of_int (Char.code s.[at_under]))
        && Seq.for_all is_valid (Seq.init cells Fun.id)
     then Some s
@@ -307,7 +318,7 @@ include (struct
       under = Option.get (tile_of_int (byte at_under));
       catches = byte at_catches;
       countdown = byte at_countdown;
-      needle = Option.get (needle_of_int (byte at_needle))
+      task = Option.get (task t)
     }
   ;;
 
@@ -365,9 +376,13 @@ include (struct
       set_byte t at_scent (int_of_scent way (arc_towards ~dx ~dy)) ~max:255
     ;;
 
-    let[@zero_alloc] set_needle t zone =
-      set_byte t at_needle (1 + Needle.int_of_zone zone) ~max:255
+    let[@zero_alloc] set_task t i =
+      Bytes.set_uint16_be t.bytes (headroom + at_task) (i lsr 16);
+      Bytes.set_uint16_be t.bytes (headroom + at_task + 2) (i land 0xffff)
     ;;
+
+    let[@zero_alloc] set_breaker t = set_task t breaker
+    let[@zero_alloc] set_panel t wiring = set_task t (first_panel + Wiring.to_int wiring)
 
     let[@zero_alloc] set_elsewhere t ~seed ~place =
       if seed < 0 || seed > 65535 || place < 0 || place >= places
@@ -412,9 +427,8 @@ include (struct
       add_byte t ~x ~y (tracks + freshness)
     ;;
 
-    let[@zero_alloc] add_generator t ~x ~y ~lamps:lit =
-      if lit < 0 || lit > lamps then invalid_arg "View.Builder.add_generator";
-      add_byte t ~x ~y (first_lamp + lit)
+    let[@zero_alloc] add_generator t ~x ~y ~lamps =
+      add_byte t ~x ~y (generator + Sides.to_int lamps)
     ;;
 
     let[@zero_alloc] length t = t.at - headroom
@@ -449,7 +463,7 @@ sig
     val create : max_cells:int -> t
 
     (** Unless set, the motion is [Elsewhere] with only zeros, the status is to be waiting on
-        the floor, and there is no hint, no scent and no needle. *)
+        the floor, and there is no hint, no scent and no task. *)
     val start : t -> floor:int -> unit [@@zero_alloc]
 
     val set_elsewhere : t -> seed:int -> place:int -> unit [@@zero_alloc]
@@ -471,11 +485,14 @@ sig
     (** From how many cells away it comes. *)
     val set_scent : t -> way -> dx:int -> dy:int -> unit [@@zero_alloc]
 
-    val set_needle : t -> Needle.zone -> unit [@@zero_alloc]
+    (** The task. *)
+    val set_breaker : t -> unit [@@zero_alloc]
+
+    val set_panel : t -> Wiring.t -> unit [@@zero_alloc]
     val add : t -> x:int -> y:int -> tile -> unit [@@zero_alloc]
 
     (** The same as adding a [Generator], without having to make one. *)
-    val add_generator : t -> x:int -> y:int -> lamps:int -> unit [@@zero_alloc]
+    val add_generator : t -> x:int -> y:int -> lamps:Sides.t -> unit [@@zero_alloc]
 
     (** The same for a [Barricade]. *)
     val add_barricade : t -> x:int -> y:int -> planks:int -> unit [@@zero_alloc]

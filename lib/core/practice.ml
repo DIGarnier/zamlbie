@@ -17,7 +17,7 @@ include (struct
       (* What the player asked for since the last tick. *)
       mutable move : Game.move option;
       mutable acts : bool;
-      mutable stops : Needle.place option
+      mutable wires : Wiring.turns option
     }
 
   let player = Lesson.player
@@ -53,7 +53,7 @@ include (struct
     let shown : _ Protocol.event = Update (Game.waiting_view canvas rules) in
     let t =
       { rules; new_game; others; canvas; game; shown; place = None; ticks = 0; round = 1;
-        points = 0; move = None; acts = false; stops = None }
+        points = 0; move = None; acts = false; wires = None }
     in
     show t;
     t
@@ -63,7 +63,8 @@ include (struct
     play ~others:(fun _ _ -> None) rules (fun () -> Game.start ~rng rules [ player ])
   ;;
 
-  let start_lesson () = play ~others:Lesson.zombie_moves Lesson.rules Lesson.game
+  let start_lesson repair =
+    play ~others:Lesson.zombie_moves (Lesson.rules repair) (Lesson.game repair)
   let lesson t = Lesson.step t.game
 
   let now t = t.shown
@@ -71,14 +72,14 @@ include (struct
   let forget_keys t =
     t.move <- None;
     t.acts <- false;
-    t.stops <- None
+    t.wires <- None
   ;;
 
   let tick t =
     match t.shown with
     | Game_over _ -> ()
     | Update _ ->
-      let ({ move; acts; stops; _ } : t) = t in
+      let ({ move; acts; wires; _ } : t) = t in
       forget_keys t;
       t.ticks <- t.ticks + 1;
       let elapsed = float t.ticks *. (Rules.config t.rules).tick_delta in
@@ -88,7 +89,7 @@ include (struct
            t.game
            ~moves:(fun id -> if is_player id then move else t.others t.game id)
            ~acts:(fun id -> is_player id && acts)
-           ~stops:(fun id -> if is_player id then stops else None)
+           ~wires:(fun id -> if is_player id then wires else None)
            ~elapsed;
       show t
   ;;
@@ -97,7 +98,7 @@ include (struct
     match (command, t.shown) with
     | Move move, Update _ -> t.move <- Some move
     | Act, Update _ -> t.acts <- true
-    | Stop place, Update _ -> t.stops <- Some place
+    | Wire turns, Update _ -> t.wires <- Some turns
     | Play_again, Game_over _ ->
       t.game <- t.new_game ();
       t.place <- None;
@@ -105,7 +106,7 @@ include (struct
       t.round <- t.round + 1;
       forget_keys t;
       show t
-    | (Move _ | Act | Stop _), Game_over _ | Play_again, Update _ | Quit, _ -> ()
+    | (Move _ | Act | Wire _), Game_over _ | Play_again, Update _ | Quit, _ -> ()
   ;;
 end :
 sig
@@ -114,7 +115,7 @@ sig
   val start : rng:Random.State.t -> Rules.t -> t
 
   (** With the game of a {!Lesson}. *)
-  val start_lesson : unit -> t
+  val start_lesson : Game_t.repair -> t
 
   (** What comes next, in that one. *)
   val lesson : t -> Lesson.step

@@ -33,7 +33,10 @@ type result =
 type generator =
   { place : Level.pos;
     ways : Level.ways;  (** To go there. *)
-    work : int;  (** Done so far. It is repaired at [Rules.repair_work]. *)
+    lamps : Sides.t;  (** It works when all are lit. *)
+    panels : (Sides.side * Wiring.t) list;
+        (** Each lights the lamp of its side when it is solved. There are none if there are
+            breakers. *)
     is_busy : bool;  (** Someone is repairing it. *)
     loud_for : int  (** The ticks during which it is still heard, after it was repaired. *)
   }
@@ -56,19 +59,6 @@ type rest =
   { lunger : int;
     ready_at : int
   }
-
-(** A human who repairs a generator, and must stop a needle now and then. *)
-type repairer =
-  { hands : int;  (** Who it is. *)
-    needle : needle
-  }
-
-and needle =
-  | Next_at of int  (** The tick at which there is one. *)
-  | Moving of
-      { zone : Needle.zone;
-        until : int  (** The first tick at which it is too late to answer. *)
-      }
 
 type shelf_state =
   | Standing
@@ -129,7 +119,6 @@ open struct
   ;;
 
   (* More get in each other's way. *)
-  let max_repairers = 2
   let max_breakers = 3
 
   (* Looking for more would take long, in games with hundreds of players. *)
@@ -147,7 +136,6 @@ include (struct
       escaped : int list;
       catchers : int list;
       generators : generator iarray;
-      repairers : repairer list;
       shelves : shelf iarray;
       exits : Level.pos iarray;
       from_exits : Level.distances;
@@ -165,18 +153,47 @@ include (struct
       scent_after : int;
       scent_lasts : int;
       max_ticks_in_light : int;
-      repair_work : int;
       barricade_work : int;
       still_needed : int;
       elapsed : float
     }
 
-  let make_unsafe ?(seed = 0) ?(shift = 0) rules level players =
+  let next_to_generator (place : Level.pos) side : Level.pos =
+    { place with x = place.x + Sides.dx side; y = place.y + Sides.dy side }
+  ;;
+
+  (* Its puzzle, on the sides that humans can go to. *)
+  let make_generator ~rng rules level place =
+    let sides =
+      List.filter
+        (fun side ->
+          match Level.tile level (next_to_generator place side) with
+          | Empty | Shelf -> true
+          | Wall | Glass | Generator | Exit | Stairs_up | Stairs_down | Outside -> false)
+        Sides.all
+    in
+    let lamps, panels =
+      match (Rules.config rules).repair with
+      | `Breakers -> (Sides.scramble rng sides, [])
+      | `Panels ->
+        (* On opposite sides if it can be: a human alone has to walk around. *)
+        let is_pair pair = List.for_all (fun side -> List.mem side sides) pair in
+        let sides =
+          match List.filter is_pair Sides.[ [ Left; Right ]; [ Up; Down ] ] with
+          | [] -> List.filteri (fun i _ -> i < 2) sides
+          | pairs -> List.nth pairs (Random.State.int rng (List.length pairs))
+        in
+        ( List.fold_left (fun lamps side -> Sides.set lamps side Dark) Sides.none sides,
+          List.map (fun side -> (side, Wiring.make rng)) sides )
+    in
+    { place; ways = Level.ways level [ place ]; lamps; panels; is_busy = false; loud_for = 0 }
+  ;;
+
+  let make_unsafe ?(seed = 0) ?(shift = 0) ?rng rules level players =
+    let rng = Option.value rng ~default:(Random.State.make [| seed |]) in
     let generators =
       Iarray.map
-        (fun place ->
-          let ways = Level.ways level [ place ] in
-          { place; ways; work = 0; is_busy = false; loud_for = 0 })
+        (make_generator ~rng rules level)
         (Level.find_all level Generator)
     in
     let is_zombie player = player.role = Zombie in
@@ -190,7 +207,6 @@ include (struct
       escaped = [];
       catchers = [];
       generators;
-      repairers = [];
       shelves =
         Iarray.map
           (fun shelf_place -> { shelf_place; state = Standing })
@@ -211,7 +227,6 @@ include (struct
       scent_lasts = Rules.scent_lasts rules;
       max_age_of_tracks = Rules.max_age_of_tracks rules;
       max_ticks_in_light = Rules.max_ticks_in_light rules;
-      repair_work = Rules.repair_work rules;
       barricade_work = Rules.barricade_work rules;
       still_needed = Int.min (Rules.generators_needed rules) (Iarray.length generators);
       elapsed = 0.
@@ -253,6 +268,7 @@ include (struct
     make_unsafe
       ~seed:(Random.State.int rng 65536)
       ~shift:(Random.State.int rng (View.pattern_width * View.pattern_depth))
+      ~rng
       rules
       level
       (List.map2 (fun id pos -> { id; role = Human; pos }) humans taken
@@ -263,65 +279,104 @@ include (struct
     { t with players = List.filter (fun player -> player.id <> id) t.players }
   ;;
 
-  let is_repaired t generator = generator.work >= t.repair_work
+  (* Whether they are at a side with something to do, and which one. *)
+  let is_at generator side player =
+    player.role = Human
+    && player.pos = next_to_generator generator.place side
+    &&
+    match Sides.get generator.lamps side with
+    | No_lamp -> false
+    | Dark -> true
+    (* What is on a panel no longer changes. *)
+    | Lit -> generator.panels = []
+  ;;
+
+  (* Between two generators, they see the first one, and only do things to it. *)
+  let sees t generator player =
+    let is_there { place; lamps; _ } =
+      is_next_to player.pos place && not (Sides.works lamps)
+    in
+    match List.find_opt is_there (Iarray.to_list t.generators) with
+    | Some first -> first.place = generator.place
+    | None -> false
+  ;;
+
+  let flip t ~acts generator =
+    let is_flipped side =
+      List.exists
+        (fun player ->
+          acts player.id && is_at generator side player && sees t generator player)
+        t.players
+    in
+    List.fold_left
+      (fun generator side ->
+        let is_wrong = not (List.mem side (Sides.solution generator.lamps)) in
+        { generator with
+          lamps = Sides.flip generator.lamps side;
+          loud_for =
+            (if is_wrong
+             then Int.max generator.loud_for (Rules.racket t.rules)
+             else generator.loud_for)
+        })
+      generator
+      (List.filter is_flipped Sides.all)
+  ;;
+
+  let wire t ~wires generator =
+    let panels =
+      List.map
+        (fun (side, wiring) ->
+          let turn wiring player =
+            match wires player.id with
+            | Some turns when is_at generator side player && sees t generator player ->
+              Wiring.with_turns wiring turns
+            | Some _ | None -> wiring
+          in
+          (side, List.fold_left turn wiring t.players))
+        generator.panels
+    in
+    let light lamps (side, wiring) =
+      if Wiring.is_solved wiring then Sides.set lamps side Lit else lamps
+    in
+    { generator with panels; lamps = List.fold_left light generator.lamps panels }
+  ;;
+
+  (* Humans do what they do from where they were [before], and are heard where they are. *)
+  let repair ~before t ~acts ~wires generator =
+    let quieter = { generator with is_busy = false; loud_for = Int.max 0 (generator.loud_for - 1) } in
+    if Sides.works generator.lamps || before.still_needed = 0
+    then quieter
+    else (
+      let generator =
+        match (Rules.config t.rules).repair with
+        | `Breakers -> flip before ~acts quieter
+        | `Panels -> wire before ~wires quieter
+      in
+      if Sides.works generator.lamps
+      then { generator with loud_for = Rules.ticks t.rules ~seconds:3. }
+      else (
+        let is_busy =
+          List.exists
+            (fun player -> List.exists (fun side -> is_at generator side player) Sides.all)
+            t.players
+        in
+        { generator with is_busy }))
+  ;;
 
   let workers t place role ~max =
     let is_there player = player.role = role && is_next_to player.pos place in
-    List.filteri (fun i _ -> i < max) (List.filter is_there t.players)
+    List.length (List.filteri (fun i _ -> i < max) (List.filter is_there t.players))
   ;;
 
-  (* What the needle of a repairer does in this tick, and what they win or lose by it. *)
-  let turn_needle t ~stops id =
-    let work = Rules.needle_work t.rules in
-    let rest () =
-      let least = Rules.rest_between_needles t.rules in
-      let more = Unboxed.to_float (Noise.chance t.seed t.ticks id) *. float (least + 1) in
-      Next_at (t.ticks + least + Int.min least (Float.to_int more))
-    in
-    let is_same repairer = repairer.hands = id in
-    match (List.find_opt is_same t.repairers, stops id) with
-    (* It no longer matters. *)
-    | _ when t.still_needed = 0 -> (rest (), 0)
-    | None, _ -> (rest (), 0)
-    | Some { needle = Moving { zone; _ }; _ }, Some place ->
-      (rest (), if Needle.is_in zone place then work else -work)
-    | Some { needle = Moving { until; _ }; _ }, None when t.ticks >= until -> (rest (), -work)
-    | Some { needle = Next_at tick; _ }, _ when t.ticks >= tick ->
-      let zone = Needle.pick (Unboxed.to_float (Noise.chance t.seed id t.ticks)) in
-      (Moving { zone; until = t.ticks + Rules.needle_lasts t.rules }, 0)
-    | Some { needle; _ }, _ -> (needle, 0)
-  ;;
-
-  let repair t ~stops generator =
-    let quieter =
-      { generator with is_busy = false; loud_for = Int.max 0 (generator.loud_for - 1) }
-    in
-    if is_repaired t generator
-    then (quieter, [])
-    else (
-      let repairers =
-        List.map
-          (fun { id; _ } ->
-            let needle, gain = turn_needle t ~stops id in
-            ({ hands = id; needle }, gain))
-          (workers t generator.place Human ~max:max_repairers)
-      in
-      let gains = List.map snd repairers in
-      let work = List.fold_left ( + ) (generator.work + List.length gains) gains in
-      let generator =
-        { quieter with
-          work = Int.max 0 work;
-          is_busy = repairers <> [];
-          loud_for =
-            (if List.exists (fun gain -> gain < 0) gains
-             then Rules.racket t.rules
-             else quieter.loud_for)
-        }
-      in
-      if is_repaired t generator
-      then
-        ({ generator with is_busy = false; loud_for = Rules.ticks t.rules ~seconds:3. }, [])
-      else (generator, List.map fst repairers))
+  (* Whether what they do is for a breaker. *)
+  let has_breaker t player =
+    t.still_needed > 0
+    && Iarray.exists
+         (fun generator ->
+           generator.panels = []
+           && (not (Sides.works generator.lamps))
+           && List.exists (fun side -> is_at generator side player) Sides.all)
+         t.generators
   ;;
 
   (* A shelf falls if a human on it or next to it wants it, unless a zombie is there. *)
@@ -332,7 +387,8 @@ include (struct
         (fun player ->
           player.role = Human
           && (player.pos = place || is_next_to player.pos place)
-          && acts player.id)
+          && acts player.id
+          && not (has_breaker t player))
         t.players
       && not (List.exists (fun p -> p.role = Zombie && p.pos = place) t.players)
     in
@@ -349,8 +405,7 @@ include (struct
     match shelf.state with
     | Standing | Broken -> shelf
     | Fallen { work } ->
-      let breakers = workers t shelf.shelf_place Zombie ~max:max_breakers in
-      let work = work - List.length breakers in
+      let work = work - workers t shelf.shelf_place Zombie ~max:max_breakers in
       { shelf with state = (if work > 0 then Fallen { work } else Broken) }
   ;;
 
@@ -412,7 +467,14 @@ include (struct
       t.players
   ;;
 
-  let step ?(acts = fun _ -> false) ?(stops = fun _ -> None) t ~moves ~elapsed =
+  let step ?(acts = fun _ -> false) ?(wires = fun _ -> None) t ~moves ~elapsed =
+    let before = t in
+    (* Asking a second time could give another answer. *)
+    let ids = List.map (fun player -> player.id) t.players in
+    let acting = List.filter acts ids
+    and wired = List.map (fun id -> (id, wires id)) ids in
+    let acts id = List.mem id acting
+    and wires id = List.assoc id wired in
     let t = drop_shelves t ~acts in
     let exits_are_open = t.still_needed = 0 in
     let go_to player target =
@@ -565,16 +627,13 @@ include (struct
         elapsed
       }
     in
-    let repairs = Iarray.map (repair t ~stops) t.generators in
-    let generators = Iarray.map fst repairs
-    and repairers = Iarray.fold_left (fun all (_, more) -> more @ all) [] repairs in
+    let generators = Iarray.map (repair ~before t ~acts ~wires) t.generators in
     let count generators =
-      Iarray.fold_left (fun n g -> if is_repaired t g then n + 1 else n) 0 generators
+      Iarray.fold_left (fun n g -> if Sides.works g.lamps then n + 1 else n) 0 generators
     in
     let repaired = count generators - count t.generators in
     { t with
       generators;
-      repairers;
       clues = clues t generators;
       shelves = Iarray.map (break t) t.shelves;
       still_needed = Int.max 0 (t.still_needed - repaired)
@@ -596,7 +655,6 @@ sig
       escaped : int list;
       catchers : int list;  (** Who infected someone, once for each time. *)
       generators : generator iarray;
-      repairers : repairer list;
       shelves : shelf iarray;
       exits : Level.pos iarray;
       from_exits : Level.distances;  (** As far as the light of the day comes. *)
@@ -617,7 +675,6 @@ sig
       scent_after : int;
       scent_lasts : int;
       max_ticks_in_light : int;
-      repair_work : int;  (** What it takes to repair a generator. *)
       barricade_work : int;  (** What it takes to break a shelf that fell. *)
       still_needed : int;  (** The generators to repair before the exits open. *)
       elapsed : float  (** Seconds since the start. *)
@@ -642,11 +699,12 @@ sig
       zombies weaken the barricades next to them. Humans who stay in the light count as out
       after a while.
 
-      Those who repair must [stop] a needle now and then. The work goes faster if they do it
-      in time. If not some of it is lost, and every zombie hears it. *)
+      Humans next to a generator who [act] flip the breaker on their side, instead of a
+      shelf. If it isn't one that had to be, every zombie hears it. If there are panels, the
+      [wires] of the one in front of them are as they say. *)
   val step
     :  ?acts:(int -> bool)
-    -> ?stops:(int -> Needle.place option)
+    -> ?wires:(int -> Wiring.turns option)
     -> t
     -> moves:(int -> move option)
     -> elapsed:float
@@ -655,8 +713,13 @@ sig
   val in_daylight : t -> Level.pos @ local -> bool
   [@@zero_alloc]
 
-  (** Trusts that the level fits the rules and the players the level. *)
-  val make_unsafe : ?seed:int -> ?shift:int -> Rules.t -> Level.t -> player list -> t
+  (** Trusts that the level fits the rules and the players the level. Generators are drawn
+      with [rng], or else from the seed. *)
+  val make_unsafe
+    :  ?seed:int
+    -> ?shift:int
+    -> ?rng:Random.State.t
+    -> Rules.t -> Level.t -> player list -> t
 end)
 
 open struct
@@ -758,15 +821,14 @@ open struct
 
   let[@zero_alloc] is_at (pos : Level.pos) ~x ~y ~z = pos.x = x && pos.y = y && pos.z = z
 
-  (* The lamps of the generator there. The last is only lit when it works. *)
-  let[@zero_alloc] rec lamps generators ~work ~x ~y ~z i =
+  let[@zero_alloc] rec lamps generators ~x ~y ~z i =
     if i = Iarray.length generators
-    then 0
+    then Sides.none
     else (
       let generator = Iarray.get generators i in
       if is_at generator.place ~x ~y ~z
-      then Int.min generator.work work * View.lamps / work
-      else lamps generators ~work ~x ~y ~z (i + 1))
+      then generator.lamps
+      else lamps generators ~x ~y ~z (i + 1))
   ;;
 
   (* What is left of the shelf there. *)
@@ -791,7 +853,7 @@ open struct
     and dy = y - from.y in
     match Level.get t.level ~x ~y ~z with
     | Generator ->
-      let lamps = lamps t.generators ~work:t.repair_work ~x ~y ~z 0 in
+      let lamps = lamps t.generators ~x ~y ~z 0 in
       View.Builder.add_generator builder ~x:dx ~y:dy ~lamps
     | Shelf -> draw_shelf t builder ~dx ~dy ~x ~y ~z 0
     | Exit ->
@@ -939,7 +1001,7 @@ open struct
       let steps = Level.steps t.level generator.ways ~x ~y ~z in
       let matters =
         match viewer.role with
-        | Human -> generator.work < t.repair_work
+        | Human -> not (Sides.works generator.lamps)
         | Zombie -> is_heard generator viewer.pos
       in
       if matters && steps < least
@@ -1100,15 +1162,31 @@ open struct
     Float.to_int (Float.ceil (float ticks *. (Rules.config t.rules).tick_delta))
   ;;
 
-  let[@zero_alloc] rec draw_needle builder id = function
+  let[@zero_alloc] rec draw_panel builder side = function
     | [] -> ()
-    | { hands; needle } :: others ->
-      if Int.equal hands id
+    | (other, wiring) :: others ->
+      if other == side
+      then View.Builder.set_panel builder wiring
+      else draw_panel builder side others
+  ;;
+
+  (* What the viewer can do to the generator that they are next to. *)
+  let[@zero_alloc] rec draw_task builder t (viewer : Level.pos) i =
+    if i < Iarray.length t.generators
+    then (
+      let { place; lamps; panels; _ } = Iarray.get t.generators i in
+      let dx = viewer.x - place.x
+      and dy = viewer.y - place.y in
+      if viewer.z = place.z && abs dx + abs dy = 1 && not (Sides.works lamps)
       then (
-        match needle with
-        | Next_at _ -> ()
-        | Moving { zone; _ } -> View.Builder.set_needle builder zone)
-      else draw_needle builder id others
+        let side : Sides.side =
+          if dx = 0 then if dy < 0 then Up else Down else if dx > 0 then Right else Left
+        in
+        match (Sides.get lamps side, panels) with
+        | No_lamp, _ | Lit, _ :: _ -> ()
+        | (Dark | Lit), [] -> View.Builder.set_breaker builder
+        | Dark, panels -> draw_panel builder side panels)
+      else draw_task builder t viewer (i + 1))
   ;;
 
   let[@zero_alloc] draw_status builder t viewer (stage : View.stage) =
@@ -1124,9 +1202,9 @@ open struct
     let countdown = countdown t viewer in
     View.Builder.set_status builder stage ~needed ~danger ~seconds_left ~catches ~countdown;
     if smells t viewer then draw_scent builder t viewer;
-    (match stage with
-     | Playing -> draw_needle builder viewer.id t.repairers
-     | Waiting | Watching -> ());
+    (match (stage, viewer.role) with
+     | Playing, Human when needed > 0 -> draw_task builder t viewer.pos 0
+     | (Playing | Waiting | Watching), _ -> ());
     if needed = 0 && viewer.role = Human
     then point_to builder t viewer t.to_exits
     else (

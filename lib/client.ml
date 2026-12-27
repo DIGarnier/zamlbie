@@ -119,7 +119,7 @@ open struct
       { ink = Color.rgb ~r:24 ~g:18 ~b:0; paper = Color.rgb ~r:250 ~g:206 ~b:70 }
   ;;
 
-  let render drawing terminal ~status ~news ~needle ~progress ~age ~time scene =
+  let render drawing terminal ~status ~news ~plan ~progress ~age ~time scene =
     let { picture; display } = drawing in
     clear drawing terminal;
     (* The last row is for the status. *)
@@ -143,7 +143,7 @@ open struct
     Option.iter
       (fun news -> Display.centered display ~y:1 news_style ("  " ^ news ^ "  "))
       news;
-    Option.iter (Gauge.draw display ~y:(row - 3)) needle;
+    Option.iter (Plan.draw display) plan;
     (* Nothing is sent if it looks the same as before. *)
     Notty_eio.Term.show terminal display
   ;;
@@ -174,7 +174,7 @@ open struct
         drawing : drawing;
         status : string;
         mutable last : (shown * Mtime.t) option;
-        mutable dial : Needle.Dial.t;
+        mutable board : Wiring.Board.t;
         (* Only the newest is worth drawing. With when it was received. *)
         latest : (shown * Mtime.t) Latest.t
       }
@@ -185,7 +185,7 @@ open struct
         drawing = start_drawing ();
         status;
         last = None;
-        dial = Needle.Dial.none;
+        board = Wiring.Board.none;
         latest = Latest.create ()
       }
     ;;
@@ -193,14 +193,12 @@ open struct
     let seconds time = Mtime.Span.to_float_ns (Mtime.span Mtime.min_stamp time) /. 1e9
     let now t = seconds (Eio.Time.Mono.now t.clock)
 
-    (* What the space bar is for depends on what the player sees. *)
-    let act t : Protocol.command option =
-      match (t.last, Needle.Dial.stop t.dial ~now:(now t)) with
-      | _, Some (dial, place) ->
-        t.dial <- dial;
-        Some (Stop place)
-      | Some (Scene (scene, _), _), None when News.action scene = Some Stop_needle -> None
-      | _ -> Some Act
+    let turn t tile : Protocol.command option =
+      Option.map
+        (fun (board, turns) ->
+          t.board <- board;
+          Protocol.Wire turns)
+        (Wiring.Board.turn t.board tile ~now:(now t))
     ;;
 
     let show t shown =
@@ -217,7 +215,12 @@ open struct
         | Some (Standing _, _) | None -> (None, None)
       in
       let scene = Scene.of_view ?before view in
-      t.dial <- Needle.Dial.next t.dial (Scene.status scene).needle ~now:(seconds now);
+      let wiring =
+        match (Scene.status scene).task with
+        | Panel wiring -> Some wiring
+        | No_task | Breaker -> None
+      in
+      t.board <- Wiring.Board.next t.board wiring ~now:(seconds now);
       let news =
         match (News.between before scene, old_news) with
         | Some text, _ ->
@@ -255,8 +258,8 @@ open struct
       let text = Option.map (fun { text; _ } -> text) news in
       let age = elapsed ()
       and time = now t in
-      let needle = Needle.Dial.look t.dial ~now:time in
-      render t.drawing t.terminal ~status:t.status ~news:text ~needle ~progress ~age ~time scene;
+      let plan = News.plan scene ~board:t.board ~now:time in
+      render t.drawing t.terminal ~status:t.status ~news:text ~plan ~progress ~age ~time scene;
       let glows =
         Option.is_some (Scene.scent scene)
         || (Scene.status scene).danger > 0
@@ -264,7 +267,7 @@ open struct
             && (Option.is_some (Scene.scent_before scene) || Scene.danger_before scene > 0))
       in
       let duration =
-        if progress < 1. || glows || Option.is_some needle then frame_duration else slow_frame_duration
+        if progress < 1. || glows then frame_duration else slow_frame_duration
       in
       Eio.Fiber.first
         (fun () -> Eio.Time.Mono.sleep t.clock duration)
@@ -316,12 +319,14 @@ open struct
 
   type key =
     | Command of Protocol.command
+    | Turn of int  (** A tile of the panel. *)
     | Resize
 
   let rec next_key events =
     match Eio.Stream.take events with
     | `Key (`Arrow move, _) -> Command (Move move)
     | `Key (`ASCII ' ', _) -> Command Act
+    | `Key (`ASCII ('1' .. '9' as digit), _) -> Turn (Char.code digit - Char.code '1')
     | `Key (`Enter, _) -> Command Play_again
     | `Key (`Escape, []) | `Key (`ASCII 'C', [ `Ctrl ]) -> Command Quit
     | `Resize -> Resize
@@ -352,10 +357,12 @@ open struct
         match next_key events with
         | Command Quit -> Quit
         | Command command ->
-          let command = if command = Act then Screen.act screen else Some command in
+          Ws.Client.send conn (Protocol.encode_command command);
+          send_commands ()
+        | Turn tile ->
           Option.iter
             (fun command -> Ws.Client.send conn (Protocol.encode_command command))
-            command;
+            (Screen.turn screen tile);
           send_commands ()
         | Resize ->
           Screen.redraw screen;
@@ -418,9 +425,11 @@ let offline_game ~env config =
         match next_key events with
         | Command Quit -> ()
         | Command command ->
-          let command = if command = Act then Screen.act screen else Some command in
-          Option.iter (Practice.obey practice) command;
+          Practice.obey practice command;
           Latest.put again ();
+          handle_keys ()
+        | Turn tile ->
+          Option.iter (Practice.obey practice) (Screen.turn screen tile);
           handle_keys ()
         | Resize ->
           Screen.redraw screen;

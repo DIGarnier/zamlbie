@@ -64,33 +64,48 @@ open struct
 end
 
 type action =
-  | Stop_needle
+  | Flip_breaker
   | Drop_shelf
   | Lunge
 
 (** What the space bar would do, if anything. *)
 let action scene =
-  let { View.stage; under; countdown; needle; _ } = Scene.status scene in
+  let { View.stage; under; countdown; task; _ } = Scene.status scene in
   match (stage, (Scene.player scene).role) with
   | (Waiting | Watching), _ -> None
   | Playing, Zombie -> if countdown > 0 then None else Some Lunge
-  | Playing, Human when Option.is_some needle -> Some Stop_needle
+  | Playing, Human when task = Breaker -> Some Flip_breaker
   | Playing, Human ->
     if under <> Daylight && is_near scene ((0, 0) :: sides) ~what:(( = ) Scene.Shelf)
     then Some Drop_shelf
     else None
 ;;
 
+(** The generator that the player can repair, with the side of it that they are on. *)
+let generator scene =
+  List.find_map
+    (fun side ->
+      match Scene.ground scene ~x:(-Sides.dx side) ~y:(-Sides.dy side) with
+      | Some (Generator { lamps }) when not (Sides.works lamps) -> Some (lamps, side)
+      | Some _ | None -> None)
+    Sides.all
+;;
+
+(** What to show of it up close. *)
+let plan scene ~board ~now : Plan.t option =
+  match (Wiring.Board.look board ~now, (Scene.status scene).task, generator scene) with
+  | Some wiring, _, _ -> Some (Panel wiring)
+  | None, Breaker, Some (lamps, side) -> Some (Breakers { lamps; side })
+  | None, _, _ -> None
+;;
+
 (** What the player is doing, or could do, where they are now. *)
 let advice scene =
-  let is_broken : Scene.ground -> bool = function
-    | Generator { lamps } -> lamps < View.lamps
-    | _ -> false
-  and is_barricade : Scene.ground -> bool = function
+  let is_barricade : Scene.ground -> bool = function
     | Barricade _ -> true
     | _ -> false
   in
-  let { View.stage; needed; under; countdown; scent; _ } = Scene.status scene in
+  let { View.stage; needed; under; countdown; scent; task; _ } = Scene.status scene in
   match (stage, (Scene.player scene).role, action scene) with
   | (Waiting | Watching), _, _ -> None
   | Playing, Zombie, action ->
@@ -101,14 +116,17 @@ let advice scene =
      | Some (By_stairs_down, _) -> Some "You smell a human downstairs"
      | None when Option.is_none action -> Some (Printf.sprintf "Lunge in %d s" countdown)
      | None -> Some "SPACE lunges")
-  | Playing, Human, Some Stop_needle -> Some "SPACE in the light"
+  | Playing, Human, Some Flip_breaker -> Some "SPACE flips this breaker"
   | Playing, Human, Some _ -> Some "SPACE drops shelf"
   | Playing, Human, None ->
     if under = Daylight
     then Some (Printf.sprintf "Safe here, out in %d s" countdown)
-    else if needed > 0 && is_near scene sides ~what:is_broken
-    then Some "Repairing"
-    else None
+    else (
+      match task with
+      | Panel _ -> Some "1 to 9 turn the wires"
+      | No_task when needed > 0 && Option.is_some (generator scene) ->
+        Some "The panel is on another side"
+      | No_task | Breaker -> None)
 ;;
 
 (** How things are for the player, in a few parts. *)

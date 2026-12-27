@@ -137,8 +137,8 @@ let decode (type p) (phase : p phase) message : (p event, string) result =
 (** Commands are the same in every phase. *)
 type command =
   | Move of Game.move
-  | Act  (** Makes the shelf fall next to a human, and a zombie lunge. *)
-  | Stop of Needle.place  (** The needle, where it was. *)
+  | Act  (** Flips a breaker, or makes a shelf fall. Zombies lunge. *)
+  | Wire of Wiring.turns  (** How all the wires of the panel are turned now. *)
   | Play_again
   | Quit
 
@@ -148,7 +148,7 @@ let encode_command = function
   | Move `Left -> "l"
   | Move `Right -> "r"
   | Act -> "b"
-  | Stop place -> Printf.sprintf "s%c" (Char.chr (Needle.int_of_place place))
+  | Wire turns -> "w" ^ Wiring.string_of_turns turns
   | Play_again -> "p"
   | Quit -> "q"
 ;;
@@ -161,7 +161,8 @@ let decode_command = function
   | "b" -> Some Act
   | "p" -> Some Play_again
   | "q" -> Some Quit
-  | command when String.length command = 2 && command.[0] = 's' ->
-    Option.map (fun place -> Stop place) (Needle.place_of_int (Char.code command.[1]))
+  | command when String.starts_with ~prefix:"w" command ->
+    let turns = String.sub command 1 (String.length command - 1) in
+    Option.map (fun turns -> Wire turns) (Wiring.turns_of_string turns)
   | _ -> None
 ;;

@@ -372,11 +372,14 @@ open struct
       taken_above := down :: !taken_above
   ;;
 
-  (* Adds something that is used from the cells next to it. *)
-  let add_object rng (floor, taken) places tile =
+  (* Adds something that is used from the cells next to it. [dug] is how many walls have to go
+     for that. *)
+  let add_object ?(dug = fun _ -> 0) rng (floor, taken) places tile =
     let alike = List.filter (fun (x, y) -> floor.tiles.((y * floor.width) + x) = tile) !taken in
     let score place =
-      if fits !taken place then Some (score floor !taken place ~alike) else None
+      if fits !taken place
+      then Some (score floor !taken place ~alike - (2 * dug place))
+      else None
     in
     match find_place rng places ~score with
     | None -> ()
@@ -429,10 +432,32 @@ open struct
     List.iter (fun i -> floor.tiles.(i) <- Level.Empty) lit
   ;;
 
-  let add_generator rng ((floor, _) as on) =
-    let places = Array.init (area floor) (fun i -> (i mod floor.width, i / floor.width)) in
-    add_object rng on places Generator
+  (* Humans walk around it, so there is free floor all around, but for the edge of the map. It
+     is never in a corner, where it would only have two sides. *)
+  let add_generator rng ((floor, taken) as on) =
+    let is_corner (x, y) =
+      (x = 0 || x = floor.width - 1) && (y = 0 || y = floor.height - 1)
+    in
+    let places =
+      Seq.init (area floor) (fun i -> (i mod floor.width, i / floor.width))
+      |> Seq.filter (fun place -> not (is_corner place))
+      |> Array.of_seq
+    in
+    let around (x, y) =
+      List.concat_map
+        (fun dy -> List.map (fun dx -> (x + dx, y + dy)) [ -1; 0; 1 ])
+        [ -1; 0; 1 ]
+      |> List.filter (fun ((x', y') as cell) ->
+        cell <> (x, y) && is_on floor ~x:x' ~y:y' && not (is_empty floor ~x:x' ~y:y'))
+    in
+    let before = !taken in
+    add_object rng on places Generator ~dug:(fun place -> List.length (around place));
+    match !taken with
+    | place :: others when others == before ->
+      List.iter (fun cell -> set floor cell Empty) (around place)
+    | _ -> ()
   ;;
+
   (* Shelves go where they are the most useful: between two walls, or else anywhere. They
      don't take the last places that players can start from, and are of no use in the light,
      where zombies don't go. *)

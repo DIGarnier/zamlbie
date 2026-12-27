@@ -238,7 +238,10 @@ include (struct
                 string_of_int config.height;
                 ", ";
                 string_of_int config.number_of_floor;
-                " floors"
+                " floors, ";
+                (match config.repair with
+                 | `Breakers -> "breakers"
+                 | `Panels -> "panels")
               ]
         }
         :: acc

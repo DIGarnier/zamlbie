@@ -34,7 +34,7 @@ let choose_move view : Game.move option =
       steps
   in
   let is_broken = function
-    | View.Generator { lamps } -> lamps < View.lamps
+    | View.Generator { lamps } -> not (Sides.works lamps)
     | _ -> false
   in
   let is_way_out tile = tile = View.Exit_open in
@@ -113,8 +113,13 @@ let take_part ~stays ~rest game_match seat =
        | _ -> failwith "stages out of order");
       if stage view = Playing && role view = Human && not stays
       then (
-        if Random.int 10 = 0 then Match.Seat.act seat;
-        Option.iter (Match.Seat.move seat) (choose_move view))
+        (match Repairer.next view with
+         | Some (Go move) when role view = Game.Human -> Match.Seat.move seat move
+         | Some Flip -> Match.Seat.act seat
+         | Some (Turn turns) -> Match.Seat.wire seat turns
+         | Some (Go _) | None ->
+           if Random.int 10 = 0 then Match.Seat.act seat;
+           Option.iter (Match.Seat.move seat) (choose_move view)))
       else if stage view = Playing && role view = Human
       then (
         let is_still =

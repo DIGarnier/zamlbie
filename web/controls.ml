@@ -14,6 +14,7 @@ include (struct
 
   type t =
     { send : Protocol.command -> unit;
+      turn : int -> unit;
       joystick : Dom_html.element Js.t;
       (* The last one first. *)
       mutable held : direction list;
@@ -94,6 +95,20 @@ include (struct
     | _ -> None
   ;;
 
+  (* The digits of a keypad are where the tiles are. *)
+  let tile_of_key key =
+    let digit prefix =
+      let length = String.length prefix in
+      if String.starts_with ~prefix key && String.length key = length + 1
+      then Some (Char.code key.[length] - Char.code '1')
+      else None
+    in
+    match (digit "Digit", digit "Numpad") with
+    | Some i, _ when i >= 0 -> Some i
+    | _, Some i when i >= 0 -> Some ((3 * (2 - (i / 3))) + (i mod 3))
+    | _ -> None
+  ;;
+
   let on target name f =
     ignore
       (Dom_events.listen target (Dom_events.Typ.make name) (fun _ event ->
@@ -123,7 +138,7 @@ include (struct
           if is_first then t.send Act
         | ("Enter" | "NumpadEnter"), None -> if is_first then t.send Play_again
         | "Escape", None -> t.send Quit
-        | _ -> ()));
+        | key, None -> if is_first then Option.iter t.turn (tile_of_key key)));
     on window "keyup" (fun event ->
       Option.iter (release t) (move_of_key (code event)));
     (* It will never know when the keys were released. *)
@@ -190,8 +205,8 @@ include (struct
     on Dom_html.window "pointercancel" lift
   ;;
 
-  let create ~screen ~joystick ~send =
-    let t = { send; joystick; held = []; asked = None; is_on = false; finger = None } in
+  let create ~screen ~joystick ~send ~turn =
+    let t = { send; turn; joystick; held = []; asked = None; is_on = false; finger = None } in
     listen_to_keys t;
     listen_to_fingers t screen;
     t
@@ -214,6 +229,7 @@ sig
     :  screen:Dom_html.element Js.t
     -> joystick:Dom_html.element Js.t
     -> send:(Protocol.command -> unit)
+    -> turn:(int -> unit)  (** A tile of the panel. *)
     -> t
 
   val turn : t -> on:bool -> unit

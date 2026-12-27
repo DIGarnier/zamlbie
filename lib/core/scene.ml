@@ -11,7 +11,7 @@ type ground =
   | Glass
   | Stairs_up
   | Stairs_down
-  | Generator of { lamps : int }
+  | Generator of { lamps : Sides.t }
   | Exit_closed
   | Exit_open
   | Daylight

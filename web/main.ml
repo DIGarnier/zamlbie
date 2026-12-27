@@ -22,7 +22,7 @@ open struct
       mutable link : string option;
       mutable scene : Scene.t option;
       mutable standing : (Standing.t * float) option;
-      mutable dial : Needle.Dial.t;
+      mutable board : Wiring.Board.t;
       mutable pace : Pace.t;
       quality : Quality.t
     }
@@ -43,10 +43,16 @@ open struct
     Stage.show t.stage scene ~is_next ~now ~duration:(Pace.next_view t.pace ~now);
     if is_played
     then (
-      t.dial <- Needle.Dial.next t.dial (Scene.status scene).needle ~now;
+      let wiring =
+        match (Scene.status scene).task with
+        | Panel wiring -> Some wiring
+        | No_task | Breaker -> None
+      in
+      t.board <- Wiring.Board.next t.board wiring ~now;
       Page.show_status scene ~link:t.link;
       (match t.session with
-       | Some (Learning (practice, _)) -> Page.show_lesson (Practice.lesson practice)
+       | Some (Learning (practice, _)) ->
+         Page.show_lesson (Practice.lesson practice) ~repair:(Page.repair ())
        | Some (Online _ | Alone _ | Nobody_plays _) | None ->
          Option.iter Page.show_news (News.between before scene));
       Option.iter Controls.next_view t.controls)
@@ -57,7 +63,7 @@ open struct
     | Update view -> show_view t view ~is_played:true
     | Game_over standing ->
       t.scene <- None;
-      t.dial <- Needle.Dial.none;
+      t.board <- Wiring.Board.none;
       (match t.session with
        | Some (Learning (_, next)) ->
          Page.Memory.learned ();
@@ -75,7 +81,7 @@ open struct
     t.link <- link;
     t.scene <- None;
     t.standing <- None;
-    t.dial <- Needle.Dial.none;
+    t.board <- Wiring.Board.none;
     t.pace <- Pace.create ~tick;
     Stage.hide t.stage;
     let is_played =
@@ -125,7 +131,7 @@ open struct
   ;;
 
   let start_practice t ~is_played =
-    let config = Rules.default_config in
+    let config = { Rules.default_config with repair = Page.repair () } in
     match Rules.validate config with
     | Error reason -> failwith reason
     | Ok rules ->
@@ -150,7 +156,7 @@ open struct
   ;;
 
   let start_lesson t ~next =
-    let practice = Practice.start_lesson ()
+    let practice = Practice.start_lesson (Page.repair ())
     and tick = Rules.default_config.tick_delta in
     start t (Learning (practice, next)) ~link:None ~tick;
     let show = show_event t in
@@ -242,15 +248,8 @@ open struct
     start_lesson t ~next
   ;;
 
-  let rec obey t (command : Protocol.command) =
+  let obey t (command : Protocol.command) =
     match (command, t.session) with
-    | Act, _ when Option.is_some (Needle.Dial.look t.dial ~now:(Controls.now ())) ->
-      (* It is for the needle, and only once. *)
-      Option.iter
-        (fun (dial, place) ->
-          t.dial <- dial;
-          obey t (Stop place))
-        (Needle.Dial.stop t.dial ~now:(Controls.now ()))
     | Play_again, Some (Learning _) -> if Option.is_none t.scene then go_on t
     | Quit, _ -> go_home t
     | command, Some (Online seat) -> Remote.Seat.send seat command
@@ -260,6 +259,14 @@ open struct
        | Play_again, Some _ -> show_event t (Practice.now practice)
        | _ -> ())
     | _, (Some (Nobody_plays _) | None) -> ()
+  ;;
+
+  let turn t tile =
+    Option.iter
+      (fun (board, turns) ->
+        t.board <- board;
+        obey t (Wire turns))
+      (Wiring.Board.turn t.board tile ~now:(Controls.now ()))
   ;;
 
   (* Players lean where they are about to go, as the server only moves them once in a while:
@@ -291,7 +298,11 @@ open struct
       let now = Js.to_float now /. 1000. in
       if Quality.measure t.quality ~now then resize t;
       Stage.draw t.stage ~now ~leans:(leans t);
-      Page.show_dial (Needle.Dial.look t.dial ~now);
+      Page.show_plan
+        (match (t.scene, t.session) with
+         | Some scene, Some (Online _ | Alone _ | Learning _) ->
+           News.plan scene ~board:t.board ~now
+         | _ -> None);
       draw_frames t
     in
     ignore
@@ -318,7 +329,7 @@ open struct
     | Some stage ->
       let t =
         { stage; canvas; controls = None; session = None; number = 0; link = None;
-          scene = None; standing = None; dial = Needle.Dial.none; pace = Pace.create ~tick:Rules.default_config.tick_delta;
+          scene = None; standing = None; board = Wiring.Board.none; pace = Pace.create ~tick:Rules.default_config.tick_delta;
           quality = Quality.create () }
       in
       let controls =
@@ -326,13 +337,14 @@ open struct
           ~screen:(canvas :> Dom_html.element Js.t)
           ~joystick:(Page.joystick ())
           ~send:(obey t)
+          ~turn:(turn t)
       in
       t.controls <- Some controls;
       Page.on_choice (choose t);
       Page.on_leave (fun () -> go_home t);
       Page.on_play_again (fun () -> obey t Play_again);
       Page.on_act (fun () -> obey t Act);
-      Page.on_dial (fun () -> obey t Act);
+      Page.on_plan ~flip:(fun () -> obey t Act) ~turn:(turn t);
       Page.on_lesson ~learn:(fun () -> learn t) ~go_on:(fun () -> go_on t);
       Page.on_copy ();
       window##.onresize

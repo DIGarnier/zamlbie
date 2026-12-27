@@ -39,14 +39,15 @@ open struct
   let zombie = 1
 end
 
-let rules =
+let rules repair =
   let config =
     { Rules.default_config with
       width;
       height;
       number_of_floor = 1;
       staircases_per_floor = 0;
-      time_limit = 600
+      time_limit = 600;
+      repair
     }
   in
   match Rules.validate config with
@@ -57,10 +58,10 @@ let rules =
 (** Whoever learns. *)
 let player = 0
 
-let game () =
+let game repair () =
   Game.make_unsafe
     ~seed:7
-    rules
+    (rules repair)
     level
     [ { id = player; role = Human; pos = start };
       { id = zombie; role = Zombie; pos = find 'Z' }
@@ -87,11 +88,11 @@ let zombie_moves game id : Game.move option =
 type step =
   | Walk
   | Go_to_generator
-  | Stop_needle
+  | Repair
   | Drop_shelf
   | Get_out
 
-let steps = [ Walk; Go_to_generator; Stop_needle; Drop_shelf; Get_out ]
+let steps = [ Walk; Go_to_generator; Repair; Drop_shelf; Get_out ]
 
 let step (game : Game.t) =
   let pos = Option.value (place game player) ~default:start in
@@ -99,16 +100,19 @@ let step (game : Game.t) =
   then (
     let is_standing (shelf : Game.shelf) = shelf.state = Standing in
     if pos.x <= door.x && Iarray.exists is_standing game.shelves then Drop_shelf else Get_out)
-  else if Iarray.exists (fun (generator : Game.generator) -> generator.is_busy) game.generators
-  then Stop_needle
+  else if Iarray.exists
+            (fun ({ place; _ } : Game.generator) ->
+              (* They may be on their way around it. *)
+              Int.max (abs (pos.x - place.x)) (abs (pos.y - place.y)) = 1)
+            game.generators
+  then Repair
   else if abs (pos.x - start.x) + abs (pos.y - start.y) >= 2
-          || Iarray.exists (fun (generator : Game.generator) -> generator.work > 0) game.generators
   then Go_to_generator
   else Walk
 ;;
 
 (** What to tell the player, whether they have a keyboard or only their fingers. *)
-let explain step ~has_fingers =
+let explain step ~(repair : Game_t.repair) ~has_fingers =
   let with_ ~keys ~fingers = if has_fingers then fingers else keys in
   match step with
   | Walk ->
@@ -117,9 +121,16 @@ let explain step ~has_fingers =
       ~fingers:"Put a finger down and drag it to walk."
   | Go_to_generator ->
     "The exit is shut until a generator runs. Follow the arrow, and stand next to it."
-  | Stop_needle ->
-    with_ ~keys:"Press SPACE" ~fingers:"Tap STOP"
-    ^ " when the needle is in the light. Miss it, and every zombie hears you."
+  | Repair ->
+    (match repair with
+     | `Breakers ->
+       with_ ~keys:"SPACE" ~fingers:"FLIP"
+       ^ " flips the breaker on your side, and those around the corners. Light all the lamps. \
+          A wrong one makes a noise that every zombie hears."
+     | `Panels ->
+       with_ ~keys:"Click the wires, or press 1 to 9," ~fingers:"Tap the wires"
+       ^ " to bring the current from the left to the right. There is another panel on the \
+          other side.")
   | Drop_shelf ->
     "The exit is open. Go to the doorway, and "
     ^ with_ ~keys:"press SPACE" ~fingers:"tap DROP SHELF"

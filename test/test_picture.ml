@@ -6,11 +6,21 @@ open Zamlbie
 let check what ok = if not ok then failwith what
 let rng = Random.State.make [| 25 |]
 let int bound = Random.State.int rng bound
-let generator lamps = View.Generator { lamps }
+(* With so many lamps lit, out of four. *)
+let sides_lit count =
+  List.fold_left
+    (fun (i, lamps) side -> (i + 1, Sides.set lamps side (if i < count then Lit else Dark)))
+    (0, Sides.none)
+    Sides.all
+  |> snd
+;;
+
+let generator count = View.Generator { lamps = sides_lit count }
+let working = generator 4
 
 let tiles =
   [ View.Floor; Wall; Glass; Stairs_up; Stairs_down; Human; Zombie; Exit_closed; Exit_open;
-    Daylight; generator 0; generator View.lamps; Shelf;
+    Daylight; generator 0; working; Shelf;
     Barricade { planks = 1 }; Barricade { planks = View.planks };
     Tracks { freshness = 1 }; Tracks { freshness = View.freshest }
   ]
@@ -33,7 +43,7 @@ let view
   ?(countdown = 0)
   ?(under = View.Floor)
   ?scent
-  ?needle
+  ?task
   cells
   =
   let builder = View.Builder.create ~max_cells:(1 + (2 * List.length cells)) in
@@ -44,7 +54,10 @@ let view
   View.Builder.set_elsewhere builder ~seed ~place;
   Option.iter (fun (dx, dy) -> View.Builder.set_moved builder ~dx ~dy) moved;
   Option.iter (fun (way, dx, dy) -> View.Builder.set_scent builder way ~dx ~dy) scent;
-  Option.iter (View.Builder.set_needle builder) needle;
+  (match (task : View.task option) with
+   | None | Some No_task -> ()
+   | Some Breaker -> View.Builder.set_breaker builder
+   | Some (Panel wiring) -> View.Builder.set_panel builder wiring);
   (* As the server does: what people stand on, then people. *)
   let is_someone (_, tile) = tile = View.Human || tile = Zombie in
   let people, grounds = List.partition is_someone cells in
@@ -233,7 +246,7 @@ let test_nothing_is_hidden () =
 let test_see_through () =
   (* How many of its pixels make a difference, at least. *)
   let things =
-    [ (generator 0, 32); (generator View.lamps, 32); (Stairs_up, 20); (Stairs_down, 20);
+    [ (generator 0, 32); (working, 32); (Stairs_up, 20); (Stairs_down, 20);
       (Shelf, 32); (Barricade { planks = View.planks }, 20)
     ]
   in
@@ -269,7 +282,7 @@ let test_lamps () =
       |> scene
       |> draw_small
     in
-    for lamps = 1 to View.lamps do
+    for lamps = 1 to 4 do
       check "a lamp can be seen" (differences (picture (lamps - 1)) (picture lamps) >= 1)
     done
   done
@@ -929,9 +942,16 @@ let test_memory () =
       | Some _ when count = 0 -> ()
       | Some me ->
         look me;
-        let hint id = (View.status (Option.get (Game.view !game canvas id))).hint in
+        let views =
+          List.map
+            (fun (p : Game.player) -> (p.id, Option.get (Game.view !game canvas p.id)))
+            !game.players
+        in
+        let repairs = List.map (fun (id, view) -> (id, Repairer.next view)) views in
         let moves id : Game.move option =
-          match hint id with
+          match (View.status (List.assoc id views)).hint with
+          | _ when (match List.assoc id repairs with Some (Go _) -> true | _ -> false) ->
+            (match List.assoc id repairs with Some (Go move) -> Some move | _ -> None)
           | _ when int 4 = 0 -> Some (List.nth [ `Up; `Down; `Left; `Right ] (int 4))
           | None -> None
           | Some (_, dx, dy) ->
@@ -939,7 +959,7 @@ let test_memory () =
             then Some (if dx > 0 then `Right else `Left)
             else Some (if dy > 0 then `Down else `Up)
         in
-        game := Game.step !game ~moves ~acts:(fun _ -> int 5 = 0) ~elapsed:0.;
+        game := Game.step !game ~moves ~acts:(fun id -> int 5 = 0 || List.assoc id repairs = Some Flip) ~elapsed:0.;
         walk (count - 1)
     in
     walk 100
@@ -998,18 +1018,39 @@ let test_news () =
   check "someone else to watch" (between out out = None);
   let advice ?under (role : View.tile) around = News.advice (Scene.of_view (view ?under (cells ~around role))) in
   let at_side (tile : View.tile) = [ ((0, 1), tile) ] in
-  check "repairing" (advice Human (at_side (generator 2)) = Some "Repairing");
-  check "repaired" (advice Human (at_side (generator View.lamps)) = None);
+  check "nothing on this side" (has "another side" (advice Human (at_side (generator 2))));
+  check "repaired" (advice Human (at_side working) = None);
   check
     "no need to any more"
     (News.advice (Scene.of_view (view ~needed:0 (cells ~around:(at_side (generator 2)) Human)))
      = None);
-  let with_needle =
-    Scene.of_view
-      (view ~needle:(Needle.pick 0.5) (cells ~around:((((1, 0), View.Shelf) :: at_side (generator 2))) Human))
+  let doing ?(around = []) task =
+    Scene.of_view (view ~task (cells ~around:(around @ at_side (generator 2)) Human))
   in
-  check "needle first" (News.action with_needle = Some Stop_needle);
-  check "how to stop it" (has "SPACE" (News.advice with_needle));
+  let breaker = doing Breaker ~around:[ ((1, 0), Shelf) ] in
+  check "the breaker first" (News.action breaker = Some Flip_breaker);
+  check "how to flip it" (has "SPACE flips" (News.advice breaker));
+  let plan ?(board = Wiring.Board.none) scene = News.plan scene ~board ~now:0. in
+  check "its plan" (plan breaker = Some (Breakers { lamps = sides_lit 2; side = Up }));
+  let wiring = Wiring.make rng in
+  let panel = doing (Panel wiring) in
+  check "nothing for space" (News.action panel = None);
+  check "how to turn wires" (has "1 to 9" (News.advice panel));
+  let board = Wiring.Board.next Wiring.Board.none (Some wiring) ~now:0. in
+  check "the panel" (plan ~board panel = Some (Panel wiring));
+  check "nothing else" (plan (doing No_task) = None);
+  (* It shows what it is made of, and changes with each turn. *)
+  let shown plan =
+    let display = Display.create () in
+    Display.clear display ~columns:80 ~rows:24;
+    Plan.draw display plan;
+    List.init (80 * 24) (fun i -> Display.get display ~x:(i mod 80) ~y:(i / 80))
+  in
+  for i = 0 to 8 do
+    check "a wire is turned" (shown (Panel wiring) <> shown (Panel (Wiring.turn wiring i)))
+  done;
+  let breakers side = shown (Breakers { lamps = sides_lit 2; side }) in
+  check "where one is" (breakers Up <> breakers Left);
   check "not on the corner" (advice Human [ ((1, 1), generator 2) ] = None);
   check "zombies don't repair" (has "lunges" (advice Zombie (at_side (generator 2))));
   check "shelf" (has "SPACE" (advice Human (at_side Shelf)));

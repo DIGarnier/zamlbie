@@ -24,7 +24,7 @@ include (struct
         mutable points : int;
         mutable move : Game.move or_null;
         mutable acts : bool;
-        mutable stops : Needle.place or_null;
+        mutable wires : Wiring.turns or_null;
         (* With the position of the player, in a view of the game. *)
         screens : (screen * Level.pos or_null) Latest.t;
         mutable send_now : (View.Builder.t -> bool) or_null;
@@ -40,7 +40,7 @@ include (struct
         points = 0;
         move = Null;
         acts = false;
-        stops = Null;
+        wires = Null;
         screens = Latest.create ();
         send_now = Null;
         last_seen_from = Null;
@@ -51,13 +51,13 @@ include (struct
     let id t = t.id
     let move t move = t.move <- This move
     let act t = t.acts <- true
-    let stop t place = t.stops <- This place
+    let wire t turns = t.wires <- This turns
 
     (* Keys pressed while waiting don't count. *)
     let forget_keys t =
       t.move <- Null;
       t.acts <- false;
-      t.stops <- Null
+      t.wires <- Null
     ;;
 
     let next_screen t =
@@ -97,12 +97,12 @@ include (struct
         Some move
     ;;
 
-    let take_stop t =
-      match t.stops with
+    let take_wires t =
+      match t.wires with
       | Null -> None
-      | This place ->
-        t.stops <- Null;
-        Some place
+      | This turns ->
+        t.wires <- Null;
+        Some turns
     ;;
 
     let take_act t =
@@ -373,7 +373,7 @@ include (struct
              running
              ~moves:(ask None Seat.take_move)
              ~acts:(ask false Seat.take_act)
-             ~stops:(ask None Seat.take_stop)
+             ~wires:(ask None Seat.take_wires)
              ~elapsed:(seconds_since start));
         (* After falling behind, don't catch up. A match that is always late must also
            sleep, or the others on its domain would never run. *)
@@ -443,8 +443,8 @@ sig
     (** At the next tick. *)
     val act : t -> unit
 
-    (** Where they stopped the needle, for the next tick. *)
-    val stop : t -> Needle.place -> unit
+    (** How the wires in front of them are, from the next tick on. *)
+    val wire : t -> Wiring.turns -> unit
 
     (** Waits for something new to show. A player too slow to see every view
         misses the older ones, but never the final screen. *)
