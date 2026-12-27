@@ -271,7 +271,7 @@ You can customize various aspects of the game when creating a new session:
 | `--time-limit`           | Game time limit in seconds           | 180     |
 | `--tick-delta`           | Time between game updates in seconds | 0.5     |
 | `--map`                  | What floors look like: `rooms`, `maze`, `cave`, `warehouse`, `open`, or `mixed` for a different one of the first four on each | mixed   |
-| `--repair` / `-r`        | How generators are [repaired](#repairs): `breakers`, `wires` or `fuses` | breakers |
+| `--repair` / `-r`        | How generators are [repaired](#repairs): `breakers` or `wires`          | breakers |
 | `--staircases-per-floor` | Number of staircases between floors  | 2       |
 | `--number-of-floor`      | Total number of floors in the game   | 3       |
 | `--server-url` / `-u`    | Server to play on                    | The public one, see [below](#moving-the-server) |
@@ -386,8 +386,9 @@ game must not let them.
    is on the first. They must rest for 5 seconds before they can again, and so must those
    who have just been infected. It catches who runs straight ahead, not who steps aside, and
    it stops at a barricade
-8. Zombies **hear** repairs within 7 cells on their floor, and everywhere when a generator
-   starts to work, or when someone pulls the wrong breaker. An arrow tells them which way
+8. Zombies **hear** repairs within 7 cells on their floor, and breakers being pulled from
+   anywhere on it. All of them hear a generator that starts to work, or a wrong breaker. An
+   arrow tells them which way
 9. Zombies see the **tracks** of humans, for 3 seconds: red feet on the floor, brighter as
    they are fresh. Humans don't see them
 10. Humans feel their **heart** beat when a zombie is near on their floor, even behind a wall:
@@ -426,7 +427,7 @@ the time they see a zombie, about a third of them escape. It is a quarter with 8
 players, and two fifths with 2 or 3.
 
 ### Repairs
-There are three ways, to try them out:
+There are two ways, to try them out:
 
 - `breakers`: there is one on each side of the generator that can be reached. The space bar
   pulls the one where the player stands. It is heavy: it flips after 2 seconds, with those
@@ -435,14 +436,13 @@ There are three ways, to try them out:
   can each pull their own
 - `wires`: two sides of the generator have a panel, on opposite sides if there is room. Its
   nine wires must bring the current from left to right, and turn when they are pressed
-- `fuses`: the same with nine fuses to light. Pressing one also flips those next to it
 
 The space bar opens a panel. The arrows then move in it, and the space bar presses. Holding
 it gets out, which undoes what it pressed on its way down, and so does `esc`. The panel
 closes when it is solved. The game goes on around it all the while.
 
 Panels are all the same for the server, the protocol and what draws them. A new puzzle is a
-module of type `Puzzle.S` (`lib/core/puzzle.ml`), such as `Fuses`, a line in the list of
+module of type `Puzzle.S` (`lib/core/puzzle.ml`), such as `Wiring`, a line in the list of
 `Panel`, and its name in `game.atd` and `Repair`.
 
 ### Playing again

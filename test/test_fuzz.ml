@@ -156,7 +156,7 @@ let random_view () =
     match int 3 with
     | 0 -> No_task
     | 1 -> Breaker { pulled = int 101 }
-    | _ -> Panel (Panel.make rng (if int 2 = 0 then `Wires else `Fuses))
+    | _ -> Panel (Panel.make rng `Wires)
   in
   View.Builder.set_task builder (Repair.encode_task task);
   List.iter (fun (x, y, tile) -> View.Builder.add builder ~x ~y tile) cells;

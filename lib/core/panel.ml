@@ -1,13 +1,10 @@
 (** A panel, whatever its puzzle is: a number, that says which one and how it is now. *)
 
-type kind =
-  [ `Wires
-  | `Fuses
-  ]
+type kind = [ `Wires ]
 
 open struct
   let puzzles : (kind * (module Puzzle.S)) iarray =
-    [: (`Wires, (module Wiring)); (`Fuses, (module Fuses)) :]
+    [: (`Wires, (module Wiring)) :]
   ;;
 end
 

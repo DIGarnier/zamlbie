@@ -13,7 +13,6 @@ let count = 1 lsl 27
 type face =
   | Straight  (** A wire from left to right, before it is turned. *)
   | Bent  (** A wire from the top to the right, before it is turned. *)
-  | Bulb
 
 type cell =
   { face : face;

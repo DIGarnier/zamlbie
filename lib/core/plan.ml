@@ -57,17 +57,11 @@ open struct
       match face with
       | Bent -> direction = quarters || direction = (quarters + 1) land 3
       | Straight -> direction land 1 <> quarters land 1
-      | Bulb -> false
     in
     for row = 0 to 2 do
       write display ~x ~y:(y + row) ~ink:dark ~paper:ground "      "
     done;
-    (match face with
-     | Straight | Bent -> wire ~x:(x + 2) ~y:(y + 1)
-     | Bulb ->
-       let paper = if is_lit then light else red in
-       write display ~x:(x + 1) ~y ~ink:dark ~paper "    ";
-       write display ~x:(x + 1) ~y:(y + 1) ~ink:dark ~paper "    ");
+    wire ~x:(x + 2) ~y:(y + 1);
     if has 0 then wire ~x:(x + 2) ~y;
     if has 1 then wire ~x:(x + 4) ~y:(y + 1);
     if has 2 then wire ~x:(x + 2) ~y:(y + 2);

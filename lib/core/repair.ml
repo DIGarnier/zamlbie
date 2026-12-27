@@ -5,7 +5,7 @@ type kind = Game_t.repair
 
 (** All of them, by the names that players choose from. *)
 let kinds : (kind * string) list =
-  [ (`Breakers, "Breakers"); (`Wires, "Wiring panels"); (`Fuses, "Fuse panels") ]
+  [ (`Breakers, "Breakers"); (`Wires, "Wiring panels") ]
 ;;
 
 (** In a single word. *)
@@ -13,7 +13,6 @@ let word (kind : kind) =
   match kind with
   | `Breakers -> "breakers"
   | `Wires -> "wires"
-  | `Fuses -> "fuses"
 ;;
 
 (** For those who have never done it. *)
@@ -22,7 +21,8 @@ let explain (kind : kind) ~has_fingers =
   | `Breakers ->
     (if has_fingers then "The button" else "SPACE")
     ^ " pulls the breaker on your side. It is heavy: stay for 2 seconds. Your lamp changes, and \
-       those around the corners. Light them all. Every zombie hears a wrong one."
+       those around the corners. Light them all. Zombies on your floor hear you pull, and \
+       all of them hear a wrong one."
   | #Panel.kind as kind ->
     (if has_fingers
      then "OPEN the panel and tap in it. "
@@ -115,8 +115,11 @@ include (struct
 
   let task t side ~heavy = Option.get (decode_task (encoded_task t side ~heavy))
 
+  let has_breakers t = Option.is_none t.panels
+  let is_pulled t = t.pulls <> []
+
   let has_breaker t side =
-    Option.is_none t.panels && Sides.get t.lamps side <> No_lamp && not (works t)
+    has_breakers t && Sides.get t.lamps side <> No_lamp && not (works t)
   ;;
 
   let start t side =
@@ -170,6 +173,12 @@ sig
 
   val encode_task : task -> int
   val decode_task : int -> task option
+
+  (** Rather than panels. *)
+  val has_breakers : t -> bool
+
+  (** Whether someone is pulling any of them. *)
+  val is_pulled : t -> bool
 
   (** Whether there is a breaker, that can be pulled. *)
   val has_breaker : t -> Sides.side -> bool

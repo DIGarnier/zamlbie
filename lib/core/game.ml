@@ -30,12 +30,18 @@ type result =
     catches : int  (** How many humans this player infected. *)
   }
 
+(** From how far zombies hear a generator, until it is loud enough for all of them. *)
+type noise =
+  | Silence
+  | Nearby  (** Someone is next to it. *)
+  | On_its_floor  (** Someone pulls a breaker. *)
+
 type generator =
   { place : Level.pos;
     ways : Level.ways;  (** To go there. *)
     repair : Repair.t;  (** How far that is. *)
-    is_busy : bool;  (** Someone is repairing it. *)
-    loud_for : int  (** The ticks during which it is still heard, after it was repaired. *)
+    noise : noise;  (** What those who repair it make. *)
+    loud_for : int  (** The ticks during which it is still heard everywhere. *)
   }
 
 (** Where a human was, and at which tick. *)
@@ -102,11 +108,15 @@ open struct
     a.z = b.z && abs (a.x - b.x) + abs (a.y - b.y) = 1
   ;;
 
-  let[@zero_alloc] is_heard { place; is_busy; loud_for; _ } (by : Level.pos) =
+  let[@zero_alloc] is_heard { place; noise; loud_for; _ } (by : Level.pos) =
     loud_for > 0
-    || (is_busy
-        && place.z = by.z
-        && Int.max (abs (place.x - by.x)) (abs (place.y - by.y)) <= Rules.hearing)
+    ||
+    match noise with
+    | Silence -> false
+    | Nearby ->
+      place.z = by.z
+      && Int.max (abs (place.x - by.x)) (abs (place.y - by.y)) <= Rules.hearing
+    | On_its_floor -> place.z = by.z
   ;;
 
   let[@zero_alloc] squared_distance (a : Level.pos) (b : Level.pos) =
@@ -173,7 +183,7 @@ include (struct
     { place;
       ways = Level.ways level [ place ];
       repair = Repair.make (Rules.config rules).repair rng sides;
-      is_busy = false;
+      noise = Silence;
       loud_for = 0
     }
   ;;
@@ -317,20 +327,24 @@ include (struct
 
   (* Humans do what they do from where they were [before], and are heard where they are. *)
   let repair ~before t ~acts ~panels generator =
-    let quieter = { generator with is_busy = false; loud_for = Int.max 0 (generator.loud_for - 1) } in
+    let quieter = { generator with noise = Silence; loud_for = Int.max 0 (generator.loud_for - 1) } in
     if Repair.works generator.repair || before.still_needed = 0
     then quieter
     else (
+      let was = Repair.lamps generator.repair in
       let generator = work before ~acts ~panels quieter in
       if Repair.works generator.repair
       then { generator with loud_for = Rules.ticks t.rules ~seconds:3. }
+      else if Repair.is_pulled generator.repair
+              || (Repair.has_breakers generator.repair && Repair.lamps generator.repair <> was)
+      then { generator with noise = On_its_floor }
       else (
         let is_busy =
           List.exists
             (fun player -> List.exists (fun side -> is_at generator side player) Sides.all)
             t.players
         in
-        { generator with is_busy }))
+        { generator with noise = (if is_busy then Nearby else Silence) }))
   ;;
 
   let workers t place role ~max =

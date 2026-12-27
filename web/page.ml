@@ -302,8 +302,7 @@ open struct
         (90 * quarters)
         (match face with
          | Straight -> {|<path class="wire" d="M0 26H52"/>|}
-         | Bent -> {|<path class="wire" d="M26 0V26H52"/>|}
-         | Bulb -> {|<rect class="bulb" x="12" y="12" width="28" height="28" rx="6"/>|})
+         | Bent -> {|<path class="wire" d="M26 0V26H52"/>|})
     in
     let ends = {|<span class="end in"></span><span class="end out"></span>|} in
     Printf.sprintf

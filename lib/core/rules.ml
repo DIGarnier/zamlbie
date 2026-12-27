@@ -114,7 +114,8 @@ let rest_after_stairs t = ticks t ~seconds:1.
 (** For how long zombies can't lunge again, nor those who have just been infected. *)
 let rest_after_lunge t = ticks t ~seconds:5.
 
-(** How far zombies hear someone repair a generator on their floor, in cells. *)
+(** How far zombies hear someone next to a generator on their floor, in cells. They hear a
+    breaker being pulled from anywhere on it. *)
 let hearing = 7
 
 (** After how long with nobody as close as they can see, and no noise, a zombie is lost and

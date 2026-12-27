@@ -6,7 +6,7 @@ type map = [ Rooms | Maze | Cave | Warehouse | Open | Mixed ]
 
 (* What humans do to a generator: flip the breakers around it, or solve what is on its two
    panels. *)
-type repair = [ Breakers | Wires | Fuses ]
+type repair = [ Breakers | Wires ]
 
 type config =
   { human_view_radius : int;

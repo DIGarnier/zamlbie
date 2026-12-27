@@ -807,21 +807,12 @@ let test_panels () =
           check "a press is seen" (cells (Panel.cell panel) <> cells (Panel.cell (Panel.press panel i)))
         done
       done)
-    [ `Wires; `Fuses ];
+    [ `Wires ];
   let longest kind = List.fold_left max 0 (List.filter_map (fun (k, n) -> if k = kind then Some n else None) !presses) in
-  let wires = longest `Wires
-  and fuses = longest `Fuses in
-  check (Printf.sprintf "tiny: %d and %d presses" wires fuses) (wires <= 17 && fuses <= 4);
-  check "not another one" (not (Panel.is_same (Panel.make rng `Wires) (Panel.make rng `Fuses)));
-  check "no such panel"
-    (Panel.of_int (-1) = None && Panel.of_int Panel.count = None && Panel.of_int (Panel.count - 1) = None);
-  (* Fuses light those next to them. *)
-  let lit panel = List.init 9 (fun i -> (Panel.cell panel i).is_lit) in
-  let panel = Panel.make rng `Fuses in
-  let changed i = List.map2 ( <> ) (lit panel) (lit (Panel.press panel i)) in
-  let only cells = List.init 9 (fun i -> List.mem i cells) in
-  check "in the middle" (changed 4 = only [ 1; 3; 4; 5; 7 ]);
-  check "in a corner" (changed 0 = only [ 0; 1; 3 ] && changed 8 = only [ 5; 7; 8 ]);
+  let wires = longest `Wires in
+  check (Printf.sprintf "tiny: %d presses" wires) (wires <= 17);
+  check "not another one" (not (Panel.is_same (Panel.make rng `Wires) (Panel.make rng `Wires)));
+  check "no such panel" (Panel.of_int (-1) = None && Panel.of_int Panel.count = None);
   (* The current goes from left to right. *)
   let panel = Repairer.solved (Panel.make rng `Wires) in
   let is_lit i = (Panel.cell panel i).is_lit in
@@ -883,7 +874,7 @@ let test_board () =
         check "they can walk" (snd (play solved [ Move `Up ] ~now:20.) = [ Move `Up ]);
         check "away" (next steered None ~now:12. = none)
       done)
-    [ `Wires; `Fuses ]
+    [ `Wires ]
 ;;
 
 (* The space bar in a terminal, by when it comes. *)
@@ -959,8 +950,10 @@ let test_breakers () =
         check "not before" (lamps (wait 2 started) = lamps game);
         check "only once" (lamps (wait 9 started) = lamps after);
         let is_right = List.mem side solution in
-        check "heard if wrong" (hears after = not is_right);
-        check "for two seconds" (hears (wait 3 after) = not is_right && not (hears (wait 4 after)));
+        check "heard all along" (List.for_all (fun n -> hears (wait n started)) [ 0; 1; 2; 3 ]);
+        check "for two seconds more if wrong"
+          (List.for_all (fun n -> hears (wait n after) = not is_right) [ 1; 2; 3 ]
+           && not (hears (wait 4 after)));
         check "not the shelf" ((Iarray.get after.shelves 0).state = Standing);
         (* It is pulled from where they were. *)
         let gone = step (wait 2 started) ~moves:[ (id, `Up); (id, `Left) ] in
@@ -974,6 +967,7 @@ let test_breakers () =
           | Right -> (`Right, `Left)
         in
         let away = step (wait 1 started) ~moves:[ (id, out) ] in
+        check "quiet once let go" (hears started && not (hears (step away)));
         let back = step away ~moves:[ (id, back) ] in
         check "all the way"
           (lamps (wait 9 back) = lamps game && (status back id).task = Breaker { pulled = 0 });
@@ -1045,7 +1039,7 @@ let test_lesson () =
       let seen, ticks = learn ~repair ~drops:true () in
       check "all the steps, in order" (seen = Lesson.steps);
       check "tiny" (float ticks *. 0.5 < 30.))
-    [ `Breakers; `Wires; `Fuses ];
+    [ `Breakers; `Wires ];
   check "without the shelf" (fst (learn ~drops:false ()) = Lesson.steps)
 ;;
 
@@ -1744,7 +1738,7 @@ let test_objectives () =
   and solved = ref 0
   and lunged = ref 0 in
   let canvas = Game.canvas () in
-  for _ = 1 to 200 do
+  for _ = 1 to 260 do
     let config =
       { (random_config ()) with
         width = 8;
@@ -1754,7 +1748,7 @@ let test_objectives () =
         number_of_floor = 1 + int 2;
         staircases_per_floor = 1;
         map = `Open;
-        repair = [| `Breakers; `Wires; `Fuses |].(int 3)
+        repair = [| `Breakers; `Wires |].(int 2)
       }
     in
     let game = ref (Game.start ~rng (rules config) (List.init 9 Fun.id)) in
@@ -2012,6 +2006,8 @@ let test_objectives () =
         shelves;
       let humans = List.filter (fun (p : Game.player) -> p.role = Human) !game.players in
       let busy = Hashtbl.create 4 in
+      (* Those with a breaker that is pulled, heard on their floor. *)
+      let creaking = Hashtbl.create 4 in
       List.iter
         (fun place ->
           let is_at (cell, _) (p : Game.player) = p.role = Human && p.pos = cell in
@@ -2059,6 +2055,7 @@ let test_objectives () =
                    match List.find_opt (fun (other, _) -> other = cell) lamps with
                    (* Nothing can stop it once it works. *)
                    | Some lamp when (not (works place)) && is_flipped lamp ->
+                     Hashtbl.replace creaking place ();
                      let now = lamps_of place in
                      let after = flip now cell in
                      if fewest 0 [ after ] < fewest 0 [ now ]
@@ -2069,9 +2066,10 @@ let test_objectives () =
                        Hashtbl.replace loud_until place (max until (!ticks + 2)));
                      while Hashtbl.mem lamps_at place do Hashtbl.remove lamps_at place done;
                      List.iter (Hashtbl.add lamps_at place) (List.rev after)
-                   | Some _ | None -> ())
+                   | Some _ | None -> ();
+                   if Hashtbl.mem pulled (place, cell) then Hashtbl.replace creaking place ())
                  order
-             | `Wires | `Fuses ->
+             | `Wires ->
                let now =
                  List.map
                    (fun ((cell, is_lit) as lamp) ->
@@ -2171,7 +2169,8 @@ let test_objectives () =
                     (match Hashtbl.find_opt loud_until place with
                      | Some tick when !ticks < tick -> true
                      | Some _ | None ->
-                       Hashtbl.mem busy place && place.z = p.pos.z && steps place <= 7))
+                       place.z = p.pos.z
+                       && (Hashtbl.mem creaking place || (Hashtbl.mem busy place && steps place <= 7))))
                 generators
           in
           if check_hint level p.pos goals status.hint then incr hints)

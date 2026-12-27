@@ -1055,7 +1055,7 @@ let test_news () =
         check "a press is seen" (picture panel <> picture (Panel.press panel i));
         check "so is the cursor" (picture panel <> picture ~cursor:i panel)
       done)
-    [ `Wires; `Fuses ];
+    [ `Wires ];
   check "nothing else" (plan (doing No_task) = None);
   let breakers ?(pulled = 0) side = shown (Breakers { lamps = sides_lit 2; side; pulled }) in
   let pictures = List.map (fun pulled -> breakers ~pulled Up) [ 0; 50; 75; 100 ] in
