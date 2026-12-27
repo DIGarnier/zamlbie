@@ -171,15 +171,17 @@ Every message is a byte telling what it is, followed by its content
 | `U` floor motion status cells | what the player sees: the floor, how far they went in x and y since their last update (two signed 16 bit numbers; in the first update of a game, -32768 plus their place in the pattern of lights and stains, then the seed of the game), the status, then 3 bytes per visible cell, its x and y relative to the player (signed) and its tile, then the same for each visible player, who hides nothing (`lib/core/view.ml`) |
 | `G` standing | game over: what became of the player (`E`scaped, `I`nfected, `L`eft behind, or first `Z`ombie), whether they are ready for the next game (`R` or `-`), then 10 numbers of 16 bits: how many escaped, were infected and were left behind, how many humans the player caught, the games played, their points, the most points anyone has, how many players are there, how many are ready, and in how many seconds the next game starts (65535 if it waits). Sent again when any of it changes. A `U` means that the next game has started |
 
-The status is what players know besides what they see, in 10 bytes: whether they wait, play or
+The status is what players know besides what they see, in 14 bytes: whether they wait, play or
 watch, the generators to repair, how close danger is, which way to go, the seconds left
 (16 bits), the tile they stand on, how many humans they caught, in how many seconds the
-daylight gets them out, and what they smell. As the client must never be told where things are,
+daylight gets them out, what they smell, and the breaker or the whole panel in front of them (4
+bytes). As the client must never be told where things are,
 danger is only a number from 0 to 3, a way to go is one of 8 directions, sometimes by a
 staircase, and a scent is one of 6.
 
-The client sends `u`, `d`, `l` or `r` to move, `b` to drop a shelf or lunge, `p` to play again and `q`
-to quit.
+The client sends `u`, `d`, `l` or `r` to move, `b` to flip a breaker, drop a
+shelf or lunge, `w` and a number to say how the panel in front of them is now, `p` to play
+again and `q` to quit.
 
 `test/test_fuzz.ml` checks that arbitrary bytes are either refused or are the only
 encoding of a valid message.
@@ -269,6 +271,7 @@ You can customize various aspects of the game when creating a new session:
 | `--time-limit`           | Game time limit in seconds           | 180     |
 | `--tick-delta`           | Time between game updates in seconds | 0.5     |
 | `--map`                  | What floors look like: `rooms`, `maze`, `cave`, `warehouse`, `open`, or `mixed` for a different one of the first four on each | mixed   |
+| `--repair` / `-r`        | How generators are [repaired](#repairs): `breakers`, `wires` or `fuses` | breakers |
 | `--staircases-per-floor` | Number of staircases between floors  | 2       |
 | `--number-of-floor`      | Total number of floors in the game   | 3       |
 | `--server-url` / `-u`    | Server to play on                    | The public one, see [below](#moving-the-server) |
@@ -365,9 +368,9 @@ game must not let them.
 
 1. Two **generators** must be repaired to open the exits, three from 4 players on, and four
    from 8 on. There are always two more than that in the building
-2. A human **repairs** the generator they stand next to, in 8 seconds. Two
-   together need 4, and more are no faster. What was done is kept if they leave. Its lamps
-   show how far it is
+2. Humans **repair** a generator from next to it. It works once its lamps are all lit, and
+   what was done is kept if they leave. How they light them is chosen when the game is
+   created, see [below](#repairs)
 3. The 4 **exits** are at the edges of the ground floor. Once they are open, a human who walks
    into one is out, and watches the others. **Daylight** comes in, 2 steps far: humans are
    safe in it, and zombies can't go there. They can't just wait in front of the exits.
@@ -384,7 +387,7 @@ game must not let them.
    who have just been infected. It catches who runs straight ahead, not who steps aside, and
    it stops at a barricade
 8. Zombies **hear** repairs within 7 cells on their floor, and everywhere when a generator
-   starts to work. An arrow tells them which way
+   starts to work, or when someone flips the wrong breaker. An arrow tells them which way
 9. Zombies see the **tracks** of humans, for 3 seconds: red feet on the floor, brighter as
    they are fresh. Humans don't see them
 10. Humans feel their **heart** beat when a zombie is near on their floor, even behind a wall:
@@ -417,10 +420,28 @@ can't tell where they are on the map. Two who compare only learn how far apart t
 What happens is announced at the top: who you are, that a generator works, that you caught
 someone.
 
-How many generators there are and how long they take is in `Rules`. Simulated players chose
-the numbers, some with zombies that wait near the exits: when humans hesitate a quarter of
+How many generators there are is in `Rules`. Simulated players chose the number, when a repair
+took 8 seconds, some with zombies that wait near the exits: when humans hesitate a quarter of
 the time they see a zombie, about a third of them escape. It is a quarter with 8 to 12
 players, and two fifths with 2 or 3.
+
+### Repairs
+There are three ways, to try them out:
+
+- `breakers`: there is one on each side of the generator that can be reached. The space bar
+  flips the one where the player stands, and those around its corners. There is a single set
+  of breakers to flip, and all zombies hear the ones that aren't in it
+- `wires`: two sides of the generator have a panel, on opposite sides if there is room. Its
+  nine wires must bring the current from left to right, and turn when they are pressed
+- `fuses`: the same with nine fuses to light. Pressing one also flips those next to it
+
+The space bar opens a panel. The arrows then move in it, and the space bar presses. Holding
+it gets out, which undoes what it pressed on its way down, and so does `esc`. The panel
+closes when it is solved. The game goes on around it all the while.
+
+Panels are all the same for the server, the protocol and what draws them. A new puzzle is a
+module of type `Puzzle.S` (`lib/core/puzzle.ml`), such as `Fuses`, a line in the list of
+`Panel`, and its name in `game.atd` and `Repair`.
 
 ### Playing again
 

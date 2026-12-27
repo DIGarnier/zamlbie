@@ -128,8 +128,9 @@ include (struct
   (* The floor, the motion as two signed 16 bit numbers, and the status: a byte for each of
      the stage, what is needed, the danger and the hint, then the time as 16 bits, and a byte
      for each of what is under the player, their catches, their countdown and the scent. The
-     task is in 4 bytes. Then 3 bytes per visible cell: its position relative to the player, as two signed bytes, and
-     its tile. Then the same for everyone who stands on one, starting with the player. *)
+     task is in 4 bytes. Then 3 bytes per visible cell: its position relative to the player, as
+     two signed bytes, and its tile. Then the same for everyone who stands on one, starting
+     with the player. *)
   type t = string
 
   let at_stage = 5

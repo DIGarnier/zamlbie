@@ -158,5 +158,12 @@ let status scene =
     @ Option.fold where ~none:[] ~some:(fun where -> [ "Noise: " ^ where ])
 ;;
 
-(** All of it, in a line that fits in a usual terminal. *)
-let status_line scene = String.concat " | " (status scene @ Option.to_list (advice scene))
+(** All of it, in a line that fits in a usual terminal. The [plan] that is shown says what to do
+    in a panel. *)
+let status_line ?(plan : Plan.t option) scene =
+  let advice =
+    match plan with
+    | Some (Panel _) -> None
+    | Some (Breakers _) | None -> advice scene
+  in
+  String.concat " | " (status scene @ Option.to_list advice)

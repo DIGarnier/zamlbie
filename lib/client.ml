@@ -133,7 +133,7 @@ open struct
       ~columns:(Display.columns display)
       ~height:(2 * row);
     Picture.show picture display;
-    let status = News.status_line scene ^ " | " ^ status in
+    let status = News.status_line ?plan scene ^ " | " ^ status in
     let status =
       if progress < 1. || Picture.is_whole picture scene
       then status
