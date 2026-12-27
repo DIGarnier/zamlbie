@@ -50,13 +50,6 @@ type track =
     left_at : int
   }
 
-(** Who took a staircase, from which floor, and at which tick. *)
-type climb =
-  { climber : int;
-    from_floor : int;
-    climbed_at : int
-  }
-
 (** A zombie who can't lunge before a tick. *)
 type rest =
   { lunger : int;
@@ -87,19 +80,15 @@ open struct
       let compare = compare
     end)
 
-  (* Exits, once open, are for humans only. No staircase leads back for a while. *)
-  let move level ~exits_are_open ~climbs player (move : move) =
+  (* Exits, once open, are for humans only. *)
+  let move level ~exits_are_open player (move : move) =
     let pos = player.pos in
     let moved = Level.next_to pos move in
-    let leads_back () =
-      let ({ z; _ } : Level.pos) = Level.follow_stairs level moved in
-      List.exists (fun climb -> climb.climber = player.id && climb.from_floor = z) climbs
-    in
     let can_enter =
       match Level.tile level moved with
       | Exit -> exits_are_open && player.role = Human
-      | Stairs_up | Stairs_down -> not (leads_back ())
-      | (Empty | Shelf | Wall | Glass | Generator | Outside) as tile -> Level.walkable tile
+      | (Empty | Shelf | Stairs_up | Stairs_down | Wall | Glass | Generator | Outside) as tile ->
+        Level.walkable tile
     in
     if can_enter then moved else pos
   ;;
@@ -149,7 +138,6 @@ include (struct
       to_exits : Level.ways;
       tracks : track list;
       in_light : (int * int) list;
-      stairs_taken : climb list;
       lunges : rest list;
       facing : (int * move) list;
       clues : (int * int) list;
@@ -215,7 +203,6 @@ include (struct
       to_exits = Level.ways level (Iarray.to_list exits);
       tracks = [];
       in_light = [];
-      stairs_taken = [];
       lunges = [];
       facing = [];
       clues = [];
@@ -463,13 +450,14 @@ include (struct
     let t = drop_shelves t ~acts in
     let exits_are_open = t.still_needed = 0 in
     let go_to player target =
-      let arrival = Level.follow_stairs t.level target in
+      (* Staircases don't take those who just stand there. *)
+      let arrival = if target = player.pos then target else Level.follow_stairs t.level target in
       if can_stand t player arrival
       then { who = player; target; arrival; through = None }
       else { who = player; target = player.pos; arrival = player.pos; through = None }
     in
     let walk player direction =
-      go_to player (move t.level ~exits_are_open ~climbs:t.stairs_taken player direction)
+      go_to player (move t.level ~exits_are_open player direction)
     in
     let directions = List.map (fun player -> (player, moves player.id)) t.players in
     let plan (player, direction) =
@@ -499,10 +487,11 @@ include (struct
     let first { target; through; _ } = Option.value through ~default:target in
     let infected, crossed =
       List.fold_left
-        (fun (infected, crossed) ({ who; arrival; through; _ } as step) ->
+        (fun (infected, crossed) ({ who; target; arrival; through } as step) ->
           match who.role with
           | Zombie ->
-            let infected = Pos_set.add arrival infected in
+            (* The first cell is on the way, if a staircase takes them from it. *)
+            let infected = Pos_set.add target (Pos_set.add arrival infected) in
             ( Option.fold through ~none:infected ~some:(fun through ->
                 Pos_set.add through infected),
               Way_set.add (first step, who.pos) crossed )
@@ -514,7 +503,8 @@ include (struct
       match player.role with
       | Human
         when (not (in_daylight t pos))
-             && (Pos_set.mem pos infected || Way_set.mem (player.pos, target) crossed) ->
+             && (Pos_set.mem pos infected || Pos_set.mem target infected
+                 || Way_set.mem (player.pos, target) crossed) ->
         { player with role = Zombie; pos }
       | Human | Zombie -> { player with pos }
     in
@@ -523,9 +513,11 @@ include (struct
       List.map2
         (fun step after ->
           let touches zombie =
+            let is_met pos =
+              zombie.arrival = pos || zombie.target = pos || zombie.through = Some pos
+            in
             zombie.who.role = Zombie
-            && (zombie.arrival = step.arrival
-                || zombie.through = Some step.arrival
+            && (is_met step.arrival || is_met step.target
                 || (first zombie = step.who.pos && zombie.who.pos = step.target))
           in
           if step.who.role = after.role
@@ -565,16 +557,6 @@ include (struct
           else None)
         steps
     in
-    let stairs_taken =
-      let rest = Rules.rest_after_stairs t.rules in
-      let climb { who; target; arrival; _ } =
-        if arrival = target
-        then None
-        else Some { climber = who.id; from_floor = target.z; climbed_at = t.ticks }
-      in
-      List.filter_map climb steps
-      @ List.filter (fun { climbed_at; _ } -> climbed_at + rest > t.ticks) t.stairs_taken
-    in
     let lunges =
       let ready_at = t.ticks + Rules.rest_after_lunge t.rules in
       let rests step after =
@@ -604,7 +586,6 @@ include (struct
         escaped = List.map (fun player -> player.id) escaped @ t.escaped;
         catchers = List.concat (t.catchers :: catchers);
         in_light;
-        stairs_taken;
         lunges;
         facing;
         tracks = List.filteri is_recent (left_behind @ t.tracks);
@@ -647,8 +628,6 @@ sig
       tracks : track list;  (** The last ones first. *)
       in_light : (int * int) list;
           (** For how many ticks some humans have been in the light. *)
-      stairs_taken : climb list;
-          (** Only the last ones, which can't be taken back yet. *)
       lunges : rest list;  (** Only of those who can't lunge yet. *)
       facing : (int * move) list;  (** Where zombies last went, or tried to. *)
       clues : (int * int) list;
@@ -673,7 +652,8 @@ sig
   val remove_player : t -> int -> t
 
   (** One tick, [elapsed] seconds after the start: every player makes their move, if they
-      have one, then takes the staircase they stand on, and can't take one back for a while.
+      have one. A staircase takes those who walk onto it to the other end, where they stand
+      on the one that goes back until they walk onto it again.
       The zombies infect the humans they share a cell with, or have just swapped cells with.
       The other humans get out if they are on an exit, or repair the generators next to them.
       Once the exits are open, there is daylight near them: humans in it are safe, and zombies
@@ -1035,8 +1015,9 @@ open struct
       let x = x + dx
       and y = y + dy in
       match Level.get level ~x ~y ~z with
-      | Empty | Shelf | Stairs_up | Stairs_down | Generator | Exit ->
-        Level.steps level ways ~x ~y ~z
+      | Empty | Shelf | Generator | Exit -> Level.steps level ways ~x ~y ~z
+      | Stairs_up -> Level.steps level ways ~x ~y ~z:(z + 1)
+      | Stairs_down -> Level.steps level ways ~x ~y ~z:(z - 1)
       | Wall | Glass | Outside -> Level.no_way
     in
     let x = ref from_x
@@ -1052,23 +1033,7 @@ open struct
     then (
       while !left > 0 do
         let next = !left - 1 in
-        let[@inline] is_next ~by_stairs ~dx ~dy =
-          steps_from ~x:!x ~y:!y ~dx ~dy = next
-          &&
-          match Level.get level ~x:(!x + dx) ~y:(!y + dy) ~z with
-          | Stairs_up | Stairs_down -> by_stairs
-          | Empty | Shelf | Wall | Glass | Generator | Exit | Outside -> not by_stairs
-        in
-        (* If other ways are as short, one stays on the floor: the staircase may be one that
-           they have just taken, and can't take back yet. *)
-        let by_stairs =
-          not
-            (is_next ~by_stairs:false ~dx:0 ~dy:(-1)
-             || is_next ~by_stairs:false ~dx:0 ~dy:1
-             || is_next ~by_stairs:false ~dx:(-1) ~dy:0
-             || is_next ~by_stairs:false ~dx:1 ~dy:0)
-        in
-        let[@inline] leads ~dx ~dy = is_next ~by_stairs ~dx ~dy in
+        let[@inline] leads ~dx ~dy = steps_from ~x:!x ~y:!y ~dx ~dy = next in
         if leads ~dx:0 ~dy:(-1)
         then decr y
         else if leads ~dx:0 ~dy:1

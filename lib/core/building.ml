@@ -344,32 +344,36 @@ open struct
 
   let set floor (x, y) tile = floor.tiles.((y * floor.width) + x) <- tile
 
-  (* Adds a staircase between two floors, if there is room for it. It goes up from (x, y) to
-     (x, y) on the floor above, next to which another goes down from (x, y + 1) to
-     (x, y + 1). Nothing else can come where they lead, which is next to the other. *)
+  (* Digs next to it if there are only walls. *)
+  let open_a_side rng floor (x, y) =
+    let sides =
+      List.filter
+        (fun (x, y) -> is_on floor ~x ~y)
+        [ (x - 1, y); (x + 1, y); (x, y - 1); (x, y + 1) ]
+    in
+    if not (List.exists (fun (x, y) -> is_empty floor ~x ~y) sides)
+    then set floor (List.nth sides (Random.State.int rng (List.length sides))) Empty
+  ;;
+
+  (* Adds a staircase between two floors, if there is room for it: up from a cell, and down
+     from the one above. *)
   let add_staircase rng (floor, taken) (floor_above, taken_above) =
     let { width; height; _ } = floor in
-    let places = Array.init (width * (height - 1)) (fun i -> (i mod width, i / width)) in
-    let below (x, y) = (x, y + 1) in
-    let score up =
-      let down = below up in
-      if fits !taken up && fits !taken_above down
-      then (
-        let is_dug (x, y) = not (is_empty floor ~x ~y && is_empty floor_above ~x ~y) in
-        let score = score floor !taken up + score floor_above !taken_above down in
-        Some (if is_dug up || is_dug down then score - 4 else score))
+    let places = Array.init (width * height) (fun i -> (i mod width, i / width)) in
+    let score place =
+      if fits !taken place && fits !taken_above place
+      then Some (score floor !taken place + score floor_above !taken_above place)
       else None
     in
     match find_place rng places ~score with
     | None -> ()
-    | Some up ->
-      let down = below up in
-      set floor up Stairs_up;
-      set floor down Empty;
-      set floor_above down Stairs_down;
-      set floor_above up Empty;
-      taken := up :: !taken;
-      taken_above := down :: !taken_above
+    | Some place ->
+      set floor place Stairs_up;
+      set floor_above place Stairs_down;
+      open_a_side rng floor place;
+      open_a_side rng floor_above place;
+      taken := place :: !taken;
+      taken_above := place :: !taken_above
   ;;
 
   (* Adds something that is used from the cells next to it. [dug] is how many walls have to go
@@ -383,16 +387,10 @@ open struct
     in
     match find_place rng places ~score with
     | None -> ()
-    | Some ((x, y) as place) ->
+    | Some place ->
       set floor place tile;
       taken := place :: !taken;
-      let sides =
-        List.filter
-          (fun (x, y) -> is_on floor ~x ~y)
-          [ (x - 1, y); (x + 1, y); (x, y - 1); (x, y + 1) ]
-      in
-      if not (List.exists (fun (x, y) -> is_empty floor ~x ~y) sides)
-      then set floor (List.nth sides (Random.State.int rng (List.length sides))) Empty
+      open_a_side rng floor place
   ;;
 
   let add_exit rng ((floor, _) as on) =
@@ -497,7 +495,7 @@ end
 
 (** Always terminates. All the cells of a floor that are empty or have a shelf are
     connected, without taking any staircase. Staircases, generators and exits are all next to
-    an empty cell, and staircases lead to one. The ground floor has at least
+    an empty cell, and each staircase leads to the one that goes back. The ground floor has at least
     [max_player_count] of them, all the exits, and there is at least one generator, on a
     floor that can be reached. If there is no room for all the staircases, generators and
     shelves asked for, there are fewer. *)

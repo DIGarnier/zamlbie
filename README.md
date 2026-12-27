@@ -366,7 +366,7 @@ dune exec client -- join 123
 Everyone wins or loses for themselves: humans must get out, and the zombie that starts the
 game must not let them.
 
-1. Two **generators** must be repaired to open the exits, three from 4 players on, and four
+1. Two **generators** must be repaired to open the exits, three from 3 players on, and four
    from 8 on. There are always two more than that in the building
 2. Humans **repair** a generator from next to it. It works once its lamps are all lit, and
    what was done is kept if they leave. How they light them is chosen when the game is
@@ -402,8 +402,8 @@ game must not let them.
 The last line of the screen tells humans which way the next generator or exit is, and
 zombies which way noise comes from. They have to find the exits themselves. The arrow is the
 start of the shortest way to walk there, and says so when it goes by a staircase. Staircases
-can be entered from every side. The one that leads back can't be taken for a second, so that
-who arrives and goes on in the same direction stays there.
+can be entered from every side, and take those who walk onto them. They arrive on the one that
+goes back, which does nothing to who stands there: to take it, they walk off and onto it again.
 
 Places that were seen stay on the screen, in the dark. What is there may have changed.
 

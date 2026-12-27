@@ -75,7 +75,7 @@ let load t =
 (** How many generators must work for the exits to open. *)
 let generators_needed t =
   let count = (config t).max_player_count in
-  if count < 4 then 2 else if count < 8 then 3 else 4
+  if count < 3 then 2 else if count < 8 then 3 else 4
 ;;
 
 (** There are more, or else zombies would only have to guard the last ones. *)
@@ -106,10 +106,6 @@ let max_ticks_in_light t = ticks t ~seconds:5.
 
 (** For how long zombies can follow the tracks of a human. *)
 let max_age_of_tracks t = ticks t ~seconds:3.
-
-(** For how long those who took a staircase can't take one back. It is next to where they
-    arrive: going on in the same direction would often do so. *)
-let rest_after_stairs t = ticks t ~seconds:1.
 
 (** For how long zombies can't lunge again, nor those who have just been infected. *)
 let rest_after_lunge t = ticks t ~seconds:5.
