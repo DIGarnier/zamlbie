@@ -63,7 +63,7 @@ let[@zero_alloc] arc_towards ~dx ~dy =
 (** What a human can do to the generator next to them. *)
 type task = Repair.task =
   | No_task
-  | Breaker of { pulled : int }
+  | Breaker of Repair.pull
   | Panel of Panel.t
 
 (** What the player knows besides what they see. *)

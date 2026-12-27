@@ -1027,12 +1027,13 @@ let test_news () =
   let doing ?(around = []) task =
     Scene.of_view (view ~task (cells ~around:(around @ at_side (generator 2)) Human))
   in
-  let breaker = doing (Breaker { pulled = 0 }) ~around:[ ((1, 0), Shelf) ] in
+  let breaker = doing (Breaker Idle) ~around:[ ((1, 0), Shelf) ] in
   check "the breaker first" (News.action breaker = Some Pull_breaker);
   check "how to pull it" (has "SPACE pulls" (News.advice breaker));
-  check "not to leave" (has "Stay" (News.advice (doing (Breaker { pulled = 50 }))));
+  check "not to leave" (has "Stay" (News.advice (doing (Breaker (Mine 50)))));
+  check "unless it is another" (has "Someone else" (News.advice (doing (Breaker (Theirs 50)))));
   let plan ?(board = Board.none) scene = News.plan scene ~board ~now:0. in
-  check "its plan" (plan breaker = Some (Breakers { lamps = sides_lit 2; side = Up; pulled = 0 }));
+  check "its plan" (plan breaker = Some (Breakers { lamps = sides_lit 2; side = Up; pull = Idle }));
   (* It shows what it is made of, where one is in it, and each press. *)
   let shown plan =
     let display = Display.create () in
@@ -1057,9 +1058,10 @@ let test_news () =
       done)
     [ `Wires ];
   check "nothing else" (plan (doing No_task) = None);
-  let breakers ?(pulled = 0) side = shown (Breakers { lamps = sides_lit 2; side; pulled }) in
-  let pictures = List.map (fun pulled -> breakers ~pulled Up) [ 0; 50; 75; 100 ] in
-  check "how far it is" (List.length (List.sort_uniq compare pictures) = 4);
+  let breakers ?(pull = Repair.Idle) side = shown (Breakers { lamps = sides_lit 2; side; pull }) in
+  let pulls = Repair.[ Idle; Mine 50; Mine 75; Mine 100; Theirs 50 ] in
+  let pictures = List.map (fun pull -> breakers ~pull Up) pulls in
+  check "how far it is, and whose" (List.length (List.sort_uniq compare pictures) = 5);
   check "where one is" (breakers Up <> breakers Left);
   check "not on the corner" (advice Human [ ((1, 1), generator 2) ] = None);
   check "zombies don't repair" (has "lunges" (advice Zombie (at_side (generator 2))));

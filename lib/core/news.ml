@@ -99,7 +99,7 @@ let generator scene =
 let plan scene ~board ~now : Plan.t option =
   match (Board.look board ~now, (Scene.status scene).task, generator scene) with
   | Some look, _, _ -> Some (Panel look)
-  | None, Breaker { pulled }, Some (lamps, side) -> Some (Breakers { lamps; side; pulled })
+  | None, Breaker pull, Some (lamps, side) -> Some (Breakers { lamps; side; pull })
   | None, _, _ -> None
 ;;
 
@@ -124,11 +124,6 @@ let advice scene =
     | _ -> false
   in
   let { View.stage; needed; under; countdown; scent; task; _ } = Scene.status scene in
-  let is_pulling =
-    match task with
-    | Breaker { pulled } -> pulled > 0
-    | No_task | Panel _ -> false
-  in
   match (stage, (Scene.player scene).role, action scene) with
   | (Waiting | Watching), _, _ -> None
   | Playing, Zombie, action ->
@@ -139,7 +134,12 @@ let advice scene =
      | Some (By_stairs_down, _) -> Some "You smell a human downstairs"
      | None when Option.is_none action -> Some (Printf.sprintf "Lunge in %d s" countdown)
      | None -> Some "SPACE lunges")
-  | Playing, Human, Some Pull_breaker -> Some (if is_pulling then "Stay there!" else "SPACE pulls this breaker")
+  | Playing, Human, Some Pull_breaker ->
+    Some
+      (match task with
+       | Breaker (Mine _) -> "Stay there!"
+       | Breaker (Theirs _) -> "Someone else is pulling this one"
+       | Breaker Idle | Panel _ | No_task -> "SPACE pulls this breaker")
   | Playing, Human, Some Open_panel -> Some "SPACE opens the panel"
   | Playing, Human, Some _ -> Some "SPACE drops shelf"
   | Playing, Human, None ->

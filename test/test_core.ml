@@ -952,7 +952,7 @@ let test_breakers () =
          :: List.map (fun (id, _, (x, y)) -> player id Human x y) sides_of)
     in
     check "breakers"
-      (List.for_all (fun (id, _, _) -> (status game id).task = Breaker { pulled = 0 }) sides_of);
+      (List.for_all (fun (id, _, _) -> (status game id).task = Breaker Idle) sides_of);
     check "not from the corner, nor for zombies" ((status game 5).task = No_task && (status game 9).task = No_task);
     check "nothing by itself" (lamps (wait 5 game) = lamps game && not (hears (wait 5 game)));
     let solution = Sides.solution (lamps game) in
@@ -966,7 +966,7 @@ let test_breakers () =
         let pulled n = (status (wait n started) id).task in
         check "little by little"
           (List.map pulled [ 0; 1; 2; 3 ]
-           = List.map (fun pulled -> View.Breaker { pulled }) [ 50; 75; 100; 0 ]);
+           = View.[ Breaker (Mine 50); Breaker (Mine 75); Breaker (Mine 100); Breaker Idle ]);
         check "not before" (lamps (wait 2 started) = lamps game);
         check "only once" (lamps (wait 9 started) = lamps after);
         let is_right = List.mem side solution in
@@ -987,10 +987,21 @@ let test_breakers () =
           | Right -> (`Right, `Left)
         in
         let away = step (wait 1 started) ~moves:[ (id, out) ] in
+        (* Who only stands there doesn't pull it, and is told so. *)
+        let stands (p : Game.player) = if p.id = 5 then { p with pos = (Option.get (find game id)).pos } else p in
+        let two = Game.make_unsafe ~seed rules level (List.map stands game.players) in
+        let theirs = step two ~acts:[ id ] in
+        check "whose it is"
+          ((status theirs id).task = Breaker (Mine 50) && (status theirs 5).task = Breaker (Theirs 50));
+        check "not theirs" (lamps (wait 9 (Game.remove_player theirs id)) = lamps two);
+        let helped = step theirs ~acts:[ 5 ] in
+        check "a hand" ((status helped 5).task = Breaker (Mine 75));
+        check "goes on without them"
+          (lamps (wait 9 (Game.remove_player helped id)) = Sides.flip (lamps two) side);
         check "quiet once let go" (hears started && not (hears (step away)));
         let back = step away ~moves:[ (id, back) ] in
         check "all the way"
-          (lamps (wait 9 back) = lamps game && (status back id).task = Breaker { pulled = 0 });
+          (lamps (wait 9 back) = lamps game && (status back id).task = Breaker Idle);
         let mashed = List.fold_left (fun game () -> step game ~acts:[ id ]) game [ (); (); (); () ] in
         check "no faster" (lamps mashed = lamps after))
       sides_of;
@@ -2058,23 +2069,18 @@ let test_objectives () =
           then (
             (match config.repair with
              | `Breakers ->
-               let is_there lamp = List.exists (fun p -> is_at lamp p && sees p) before.players
-               and is_wanted lamp =
-                 List.exists
-                   (fun (p : Game.player) -> is_at lamp p && sees p && List.nth wants p.id)
-                   before.players
-               in
-               (* A breaker flips in the second tick, each being a second here. *)
+               let there lamp = List.filter (fun p -> is_at lamp p && sees p) before.players in
+               (* A breaker flips in the second tick, each being a second here, if any of those
+                  who pull it are still there. *)
                let is_flipped ((cell, _) as lamp) =
-                 match (is_there lamp, Hashtbl.mem pulled (place, cell)) with
-                 | true, true ->
+                 let ids = List.map (fun (p : Game.player) -> p.id) (there lamp) in
+                 let wanted = List.filter (List.nth wants) ids in
+                 match Hashtbl.find_opt pulled (place, cell) with
+                 | Some by ->
                    Hashtbl.remove pulled (place, cell);
-                   true
-                 | true, false ->
-                   if is_wanted lamp then Hashtbl.replace pulled (place, cell) ();
-                   false
-                 | false, _ ->
-                   Hashtbl.remove pulled (place, cell);
+                   List.exists (fun id -> List.mem id ids) (by @ wanted)
+                 | None ->
+                   if wanted <> [] then Hashtbl.replace pulled (place, cell) wanted;
                    false
                in
                (* In the order they come around it: what is wrong depends on it. *)

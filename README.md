@@ -431,7 +431,8 @@ There are two ways, to try them out:
 
 - `breakers`: there is one on each side of the generator that can be reached. The space bar
   pulls the one where the player stands. It is heavy: it flips after 2 seconds, with those
-  around its corners, or springs back if they leave. There is a single set of breakers to
+  around its corners, or springs back if they leave. Players have to remember that rule: only
+  the lamps are shown. There is a single set of breakers to
   flip, three or more of four, and all zombies hear the ones that aren't in it. Two humans
   can each pull their own
 - `wires`: two sides of the generator have a panel, on opposite sides if there is room. Its

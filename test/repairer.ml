@@ -40,7 +40,7 @@ let next view =
     let dark = List.filter (fun side -> Sides.get lamps side = Dark) Sides.all in
     (match task with
      | Panel panel -> Some (Put (solved panel))
-     | Breaker { pulled } when pulled > 0 -> Some Stay
+     | Breaker (Mine _) -> Some Stay
      | Breaker _ when List.exists is_here solution -> Some Pull
      | Breaker _ | No_task ->
        (* One can only tell which it is from next to it. *)

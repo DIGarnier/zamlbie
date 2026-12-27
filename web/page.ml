@@ -263,7 +263,6 @@ let show_status scene ~link =
 
 open struct
   let picture_of_breakers lamps side =
-    let flipped = Sides.flipped_by lamps side in
     let place side = (75 + (46 * Sides.dx side), 60 + (40 * Sides.dy side)) in
     let lamp other =
       match Sides.get lamps other with
@@ -271,17 +270,10 @@ open struct
       | (Dark | Lit) as lamp ->
         let x, y = place other in
         Printf.sprintf
-          {|<rect class="lamp%s" x="%d" y="%d" width="28" height="18" rx="3"/>%s|}
+          {|<rect class="lamp%s" x="%d" y="%d" width="28" height="18" rx="3"/>|}
           (if lamp = Lit then " lit" else "")
           (x - 14)
           (y - 9)
-          (if List.mem other flipped
-           then
-             Printf.sprintf
-               {|<rect class="turns" x="%d" y="%d" width="36" height="26" rx="5"/>|}
-               (x - 18)
-               (y - 13)
-           else "")
     in
     let x, y = place side in
     Printf.sprintf
@@ -316,10 +308,16 @@ end
 
 open struct
   (* It gets there little by little, by the next view. *)
-  let show_pull pulled =
+  let show_pull (pull : Repair.pull) =
+    let percent, look =
+      match pull with
+      | Idle -> (0, "")
+      | Mine percent -> (percent, "on")
+      | Theirs percent -> (percent, "on theirs")
+    in
     let bar = Js.Opt.case (find "pull")##.firstChild (fun () -> find "pull") Js.Unsafe.coerce in
-    bar##.style##.width := Js.string (Printf.sprintf "%d%%" pulled);
-    (if pulled > 0 then add_class else remove_class) (find "pull") "on"
+    bar##.style##.width := Js.string (Printf.sprintf "%d%%" percent);
+    (find "pull")##.className := Js.string look
   ;;
 end
 
@@ -334,11 +332,11 @@ let show_plan (now : Plan.t option) =
     | None -> hide plan
     | Some now ->
       (match now with
-       | Breakers { lamps; side; pulled } ->
+       | Breakers { lamps; side; pull } ->
          (match before with
           | Some (Breakers before) when before.lamps = lamps && before.side = side -> ()
           | Some _ | None -> plan##.innerHTML := Js.string (picture_of_breakers lamps side));
-         show_pull pulled
+         show_pull pull
        | Panel look ->
          plan##.innerHTML := Js.string (picture_of_panel look);
          (if Panel.is_solved look.panel then add_class else remove_class) plan "solved");

@@ -270,7 +270,8 @@ include (struct
   let is_at generator side player =
     player.role = Human
     && player.pos = next_to_generator generator.place side
-    && Repair.encoded_task generator.repair side ~heavy:1 <> Repair.encode_task No_task
+    && Repair.encoded_task generator.repair side ~id:player.id ~heavy:1
+       <> Repair.encode_task No_task
   ;;
 
   (* Between two generators, they see the first one, and only do things to it. *)
@@ -293,11 +294,11 @@ include (struct
       in
       (* Two of them pull it together, and it takes as long. *)
       let repair =
-        if List.exists (fun player -> acts player.id) there
-        then Repair.start generator.repair side
-        else generator.repair
+        List.filter (fun player -> acts player.id) there
+        |> List.fold_left (fun repair { id; _ } -> Repair.start repair side ~id) generator.repair
       in
-      let repair, noise = Repair.pull repair side ~is_there:(there <> []) ~heavy:t.heavy in
+      let is_there id = List.exists (fun player -> player.id = id) there in
+      let repair, noise = Repair.pull repair side ~is_there ~heavy:t.heavy in
       let repair =
         List.fold_left (fun repair panel -> Repair.put repair side panel) repair
         @@ List.filter_map (fun player -> panels player.id) there
@@ -1130,7 +1131,7 @@ open struct
   ;;
 
   (* Between two generators, it is about the first that doesn't work. *)
-  let[@zero_alloc] rec draw_task builder t (viewer : Level.pos) i =
+  let[@zero_alloc] rec draw_task builder t ({ id; pos = viewer; _ } as player) i =
     if i < Iarray.length t.generators
     then (
       let { place; repair; _ } = Iarray.get t.generators i in
@@ -1141,8 +1142,8 @@ open struct
         let side : Sides.side =
           if dx < 0 then Left else if dx > 0 then Right else if dy < 0 then Up else Down
         in
-        View.Builder.set_task builder (Repair.encoded_task repair side ~heavy:t.heavy))
-      else draw_task builder t viewer (i + 1))
+        View.Builder.set_task builder (Repair.encoded_task repair side ~id ~heavy:t.heavy))
+      else draw_task builder t player (i + 1))
   ;;
 
   let[@zero_alloc] draw_status builder t viewer (stage : View.stage) =
@@ -1159,7 +1160,7 @@ open struct
     View.Builder.set_status builder stage ~needed ~danger ~seconds_left ~catches ~countdown;
     if smells t viewer then draw_scent builder t viewer;
     (match (stage, viewer.role) with
-     | Playing, Human when needed > 0 -> draw_task builder t viewer.pos 0
+     | Playing, Human when needed > 0 -> draw_task builder t viewer 0
      | (Playing | Waiting | Watching), _ -> ());
     if needed = 0 && viewer.role = Human
     then point_to builder t viewer t.to_exits

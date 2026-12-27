@@ -4,7 +4,7 @@ type t =
   | Breakers of
       { lamps : Sides.t;
         side : Sides.side;  (** Of the player. *)
-        pulled : int  (** Of the breaker there, as in {!Repair.task}. *)
+        pull : Repair.pull  (** Of the breaker there. *)
       }
   | Panel of Board.look
 
@@ -26,27 +26,29 @@ open struct
     done
   ;;
 
-  let draw_breakers display ~left ~top ~lamps ~side ~pulled =
+  let draw_breakers display ~left ~top ~lamps ~side ~pull =
     write display ~x:(left + 8) ~y:(top + 2) ~ink:dark ~paper:machine "    ";
-    let flipped = Sides.flipped_by lamps side in
     List.iter
       (fun other ->
         let x = left + 8 + (6 * Sides.dx other)
         and y = top + 2 + Sides.dy other in
-        let mark = if other = side then " @  " else if List.mem other flipped then " +  " else "    " in
+        let mark = if other = side then " @  " else "    " in
         match Sides.get lamps other with
         | No_lamp -> ()
         | Dark -> write display ~x ~y ~ink:pale ~paper:red mark
         | Lit -> write display ~x ~y ~ink:dark ~paper:light mark)
       Sides.all;
     let y = top + 6 in
-    if pulled = 0
-    then write display ~x:(left + 4) ~y ~ink:pale ~paper:steel "SPACE pulls"
-    else (
+    let draw_bar percent ~paper =
       let full = width - 2 in
-      let done_ = pulled * full / 100 in
-      write display ~x:(left + 1) ~y ~ink:dark ~paper:light (String.make done_ ' ');
-      write display ~x:(left + 1 + done_) ~y ~ink:dark ~paper:dark (String.make (full - done_) ' '))
+      let done_ = percent * full / 100 in
+      write display ~x:(left + 1) ~y ~ink:dark ~paper (String.make done_ ' ');
+      write display ~x:(left + 1 + done_) ~y ~ink:dark ~paper:dark (String.make (full - done_) ' ')
+    in
+    match pull with
+    | Repair.Idle -> write display ~x:(left + 4) ~y ~ink:pale ~paper:steel "SPACE pulls"
+    | Mine percent -> draw_bar percent ~paper:light
+    | Theirs percent -> draw_bar percent ~paper:machine
   ;;
 
   let draw_cell display ~x ~y { Puzzle.face; quarters; is_lit } ~ground =
@@ -99,7 +101,6 @@ let draw display t =
   and top = Display.rows display - rows - 2 in
   fill display ~left ~top ~rows;
   match t with
-  | Breakers { lamps; side; pulled } ->
-    draw_breakers display ~left ~top ~lamps ~side ~pulled
+  | Breakers { lamps; side; pull } -> draw_breakers display ~left ~top ~lamps ~side ~pull
   | Panel look -> draw_panel display ~left ~top look
 ;;

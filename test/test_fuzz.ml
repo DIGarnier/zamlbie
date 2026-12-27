@@ -155,7 +155,7 @@ let random_view () =
   let task : View.task =
     match int 3 with
     | 0 -> No_task
-    | 1 -> Breaker { pulled = int 101 }
+    | 1 -> Breaker [| Repair.Idle; Mine (1 + int 100); Theirs (1 + int 100) |].(int 3)
     | _ -> Panel (Panel.make rng `Wires)
   in
   View.Builder.set_task builder (Repair.encode_task task);
