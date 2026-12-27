@@ -776,7 +776,8 @@ let test_sides () =
       let scrambled = Sides.scramble rng sides in
       check "something to do"
         (Sides.with_lamps scrambled = sides
-         && List.length (Sides.solution scrambled) >= min 2 (List.length sides)))
+         && List.length (Sides.solution scrambled)
+            >= (match List.length sides with 4 -> 3 | n -> min 2 n)))
   done
 ;;
 
@@ -939,31 +940,55 @@ let test_breakers () =
          :: player 5 Human 4 2
          :: List.map (fun (id, _, (x, y)) -> player id Human x y) sides_of)
     in
-    check "breakers" (List.for_all (fun (id, _, _) -> (status game id).task = Breaker) sides_of);
+    check "breakers"
+      (List.for_all (fun (id, _, _) -> (status game id).task = Breaker { pulled = 0 }) sides_of);
     check "not from the corner, nor for zombies" ((status game 5).task = No_task && (status game 9).task = No_task);
     check "nothing by itself" (lamps (wait 5 game) = lamps game && not (hears (wait 5 game)));
     let solution = Sides.solution (lamps game) in
     List.iter
       (fun (id, side, _) ->
-        let after = step game ~acts:[ id; id; 5 ] in
+        (* Two seconds are four ticks. *)
+        let pull ?(acts = [ id; 5 ]) () = wait 3 (step game ~acts) in
+        let after = pull () in
         check "its own" (lamps after = Sides.flip (lamps game) side);
+        let started = step game ~acts:[ id ] in
+        let pulled n = (status (wait n started) id).task in
+        check "little by little"
+          (List.map pulled [ 0; 1; 2; 3 ]
+           = List.map (fun pulled -> View.Breaker { pulled }) [ 50; 75; 100; 0 ]);
+        check "not before" (lamps (wait 2 started) = lamps game);
+        check "only once" (lamps (wait 9 started) = lamps after);
         let is_right = List.mem side solution in
         check "heard if wrong" (hears after = not is_right);
         check "for two seconds" (hears (wait 3 after) = not is_right && not (hears (wait 4 after)));
         check "not the shelf" ((Iarray.get after.shelves 0).state = Standing);
-        (* It is done from where they were. *)
-        let gone = step game ~acts:[ id ] ~moves:[ (id, `Up); (id, `Left) ] in
-        check "on the way" (lamps gone = lamps after))
+        (* It is pulled from where they were. *)
+        let gone = step (wait 2 started) ~moves:[ (id, `Up); (id, `Left) ] in
+        check "on the way" (lamps gone = lamps after);
+        check "it springs back" (lamps (wait 9 (Game.remove_player started id)) = lamps game);
+        let out, back =
+          match side with
+          | Up -> (`Up, `Down)
+          | Down -> (`Down, `Up)
+          | Left -> (`Left, `Right)
+          | Right -> (`Right, `Left)
+        in
+        let away = step (wait 1 started) ~moves:[ (id, out) ] in
+        let back = step away ~moves:[ (id, back) ] in
+        check "all the way"
+          (lamps (wait 9 back) = lamps game && (status back id).task = Breaker { pulled = 0 });
+        let mashed = List.fold_left (fun game () -> step game ~acts:[ id ]) game [ (); (); (); () ] in
+        check "no faster" (lamps mashed = lamps after))
       sides_of;
     let ids = List.filter_map (fun (id, side, _) -> if List.mem side solution then Some id else None) sides_of in
-    let together = step game ~acts:ids in
+    let together = wait 3 (step game ~acts:ids) in
     check "together" (Sides.works (lamps together) && together.still_needed = 1 && hears together);
-    let repaired = List.fold_left (fun game id -> step game ~acts:[ id ]) game ids in
+    let repaired = List.fold_left (fun game id -> wait 3 (step game ~acts:[ id ])) game ids in
     check "one by one" (Sides.works (lamps repaired) && repaired.still_needed = 1);
     check "loud for three seconds" (hears (wait 5 repaired) && not (hears (wait 6 repaired)));
     check "done" ((status repaired 1).task = No_task);
     let after = step repaired ~acts:[ 1; 3 ] in
-    check "it stays so" (lamps after = lamps repaired);
+    check "it stays so" (lamps (wait 9 after) = lamps repaired);
     check "then the shelf" ((Iarray.get after.shelves 0).state <> Standing)
   done
 ;;
@@ -1001,7 +1026,8 @@ let test_lesson () =
         in
         (match (step, Repairer.next view) with
          | Repair, Some (Go move) -> Practice.obey practice (Move move)
-         | Repair, Some Flip -> Practice.obey practice Act
+         | Repair, Some Pull -> Practice.obey practice Act
+         | Repair, Some Stay -> ()
          | Repair, Some (Put panel) -> Practice.obey practice (Panel panel)
          | Repair, None -> failwith "nothing to repair"
          | Drop_shelf, _ when drops && News.action (Scene.of_view view) = Some Drop_shelf ->
@@ -1056,7 +1082,7 @@ let test_escape () =
     let game = Game.make_unsafe ~seed rules level players in
     match (status game 1).task with
     | Panel wiring -> (game, wiring)
-    | Breaker -> failwith "no breakers"
+    | Breaker _ -> failwith "no breakers"
     | No_task -> with_panel (seed + 1)
   in
   let game, wiring = with_panel 0 in
@@ -1737,6 +1763,8 @@ let test_objectives () =
     let find_generator (game : Game.t) place =
       List.find (fun (g : Game.generator) -> g.place = place) (Iarray.to_list game.generators)
     in
+    (* The breakers that someone started to pull. *)
+    let pulled = Hashtbl.create 4 in
     (* Which lamps are lit, by where they are. *)
     let lamps_at = Hashtbl.create 4 in
     List.iter
@@ -1810,7 +1838,7 @@ let test_objectives () =
       let wants =
         List.map
           (function
-            | View.Breaker, Some Repairer.Flip -> int 4 > 0
+            | View.Breaker _, Some Repairer.Pull -> int 4 > 0
             | _ -> int 8 = 0)
           tasks
       in
@@ -1832,7 +1860,7 @@ let test_objectives () =
         (fun place ->
           let is_dropper (p : Game.player) =
             p.role = Human && is_near place p && List.nth wants p.id
-            && fst (List.nth tasks p.id) <> Breaker
+            && (match fst (List.nth tasks p.id) with Breaker _ -> false | _ -> true)
           and is_on (p : Game.player) = p.role = Zombie && p.pos = place in
           if List.exists is_dropper before.players
              && (not (List.exists is_on before.players))
@@ -2004,8 +2032,24 @@ let test_objectives () =
           then (
             (match config.repair with
              | `Breakers ->
-               let is_flipped lamp =
-                 List.exists (fun (p : Game.player) -> is_at lamp p && sees p && List.nth wants p.id) before.players
+               let is_there lamp = List.exists (fun p -> is_at lamp p && sees p) before.players
+               and is_wanted lamp =
+                 List.exists
+                   (fun (p : Game.player) -> is_at lamp p && sees p && List.nth wants p.id)
+                   before.players
+               in
+               (* A breaker flips in the second tick, each being a second here. *)
+               let is_flipped ((cell, _) as lamp) =
+                 match (is_there lamp, Hashtbl.mem pulled (place, cell)) with
+                 | true, true ->
+                   Hashtbl.remove pulled (place, cell);
+                   true
+                 | true, false ->
+                   if is_wanted lamp then Hashtbl.replace pulled (place, cell) ();
+                   false
+                 | false, _ ->
+                   Hashtbl.remove pulled (place, cell);
+                   false
                in
                (* In the order they come around it: what is wrong depends on it. *)
                let order = [ (0, -1); (1, 0); (0, 1); (-1, 0) ] in
@@ -2014,7 +2058,7 @@ let test_objectives () =
                    let cell = { place with Level.x = place.Level.x + dx; y = place.y + dy } in
                    match List.find_opt (fun (other, _) -> other = cell) lamps with
                    (* Nothing can stop it once it works. *)
-                   | Some lamp when is_flipped lamp && not (works place) ->
+                   | Some lamp when (not (works place)) && is_flipped lamp ->
                      let now = lamps_of place in
                      let after = flip now cell in
                      if fewest 0 [ after ] < fewest 0 [ now ]

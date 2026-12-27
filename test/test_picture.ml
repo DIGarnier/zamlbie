@@ -949,7 +949,7 @@ let test_memory () =
         let repairs = List.map (fun (id, view) -> (id, Repairer.next view)) views in
         let moves id : Game.move option =
           match (View.status (List.assoc id views)).hint with
-          | _ when (match List.assoc id repairs with Some (Go _) -> true | _ -> false) ->
+          | _ when (match List.assoc id repairs with Some (Go _ | Stay) -> true | _ -> false) ->
             (match List.assoc id repairs with Some (Go move) -> Some move | _ -> None)
           | _ when int 4 = 0 -> Some (List.nth [ `Up; `Down; `Left; `Right ] (int 4))
           | None -> None
@@ -958,7 +958,7 @@ let test_memory () =
             then Some (if dx > 0 then `Right else `Left)
             else Some (if dy > 0 then `Down else `Up)
         in
-        game := Game.step !game ~moves ~acts:(fun id -> int 5 = 0 || List.assoc id repairs = Some Flip) ~elapsed:0.;
+        game := Game.step !game ~moves ~acts:(fun id -> int 5 = 0 || List.assoc id repairs = Some Pull) ~elapsed:0.;
         walk (count - 1)
     in
     walk 100
@@ -1017,7 +1017,8 @@ let test_news () =
   check "someone else to watch" (between out out = None);
   let advice ?under (role : View.tile) around = News.advice (Scene.of_view (view ?under (cells ~around role))) in
   let at_side (tile : View.tile) = [ ((0, 1), tile) ] in
-  check "nothing on this side" (has "another side" (advice Human (at_side (generator 2))));
+  check "nothing on this side"
+    (advice Human (at_side (generator 2)) = Some "Still dark: the side below, the left side");
   check "repaired" (advice Human (at_side working) = None);
   check
     "no need to any more"
@@ -1026,11 +1027,12 @@ let test_news () =
   let doing ?(around = []) task =
     Scene.of_view (view ~task (cells ~around:(around @ at_side (generator 2)) Human))
   in
-  let breaker = doing Breaker ~around:[ ((1, 0), Shelf) ] in
-  check "the breaker first" (News.action breaker = Some Flip_breaker);
-  check "how to flip it" (has "SPACE flips" (News.advice breaker));
+  let breaker = doing (Breaker { pulled = 0 }) ~around:[ ((1, 0), Shelf) ] in
+  check "the breaker first" (News.action breaker = Some Pull_breaker);
+  check "how to pull it" (has "SPACE pulls" (News.advice breaker));
+  check "not to leave" (has "Stay" (News.advice (doing (Breaker { pulled = 50 }))));
   let plan ?(board = Board.none) scene = News.plan scene ~board ~now:0. in
-  check "its plan" (plan breaker = Some (Breakers { lamps = sides_lit 2; side = Up }));
+  check "its plan" (plan breaker = Some (Breakers { lamps = sides_lit 2; side = Up; pulled = 0 }));
   (* It shows what it is made of, where one is in it, and each press. *)
   let shown plan =
     let display = Display.create () in
@@ -1055,7 +1057,9 @@ let test_news () =
       done)
     [ `Wires; `Fuses ];
   check "nothing else" (plan (doing No_task) = None);
-  let breakers side = shown (Breakers { lamps = sides_lit 2; side }) in
+  let breakers ?(pulled = 0) side = shown (Breakers { lamps = sides_lit 2; side; pulled }) in
+  let pictures = List.map (fun pulled -> breakers ~pulled Up) [ 0; 50; 75; 100 ] in
+  check "how far it is" (List.length (List.sort_uniq compare pictures) = 4);
   check "where one is" (breakers Up <> breakers Left);
   check "not on the corner" (advice Human [ ((1, 1), generator 2) ] = None);
   check "zombies don't repair" (has "lunges" (advice Zombie (at_side (generator 2))));

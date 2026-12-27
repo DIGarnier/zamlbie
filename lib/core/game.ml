@@ -151,6 +151,7 @@ include (struct
       scent_lasts : int;
       max_ticks_in_light : int;
       barricade_work : int;
+      heavy : int;
       still_needed : int;
       elapsed : float
     }
@@ -216,6 +217,7 @@ include (struct
       max_age_of_tracks = Rules.max_age_of_tracks rules;
       max_ticks_in_light = Rules.max_ticks_in_light rules;
       barricade_work = Rules.barricade_work rules;
+      heavy = Rules.heavy rules;
       still_needed = Int.min (Rules.generators_needed rules) (Iarray.length generators);
       elapsed = 0.
     }
@@ -271,7 +273,7 @@ include (struct
   let is_at generator side player =
     player.role = Human
     && player.pos = next_to_generator generator.place side
-    && Repair.task generator.repair side <> No_task
+    && Repair.encoded_task generator.repair side ~heavy:1 <> Repair.encode_task No_task
   ;;
 
   (* Between two generators, they see the first one, and only do things to it. *)
@@ -292,13 +294,13 @@ include (struct
           (fun player -> is_at generator side player && sees t generator player)
           t.players
       in
-      (* Two of them flip it once: they want the same thing. Nobody flips it back once the
-         generator works. *)
-      let repair, noise =
+      (* Two of them pull it together, and it takes as long. *)
+      let repair =
         if List.exists (fun player -> acts player.id) there
-        then Repair.flip generator.repair side
-        else (generator.repair, `Quiet)
+        then Repair.start generator.repair side
+        else generator.repair
       in
+      let repair, noise = Repair.pull repair side ~is_there:(there <> []) ~heavy:t.heavy in
       let repair =
         List.fold_left (fun repair panel -> Repair.put repair side panel) repair
         @@ List.filter_map (fun player -> panels player.id) there
@@ -343,7 +345,7 @@ include (struct
          (fun generator ->
            List.exists
              (fun side ->
-               is_at generator side player && Repair.task generator.repair side = Breaker)
+               is_at generator side player && Repair.has_breaker generator.repair side)
              Sides.all)
          t.generators
   ;;
@@ -645,6 +647,7 @@ sig
       scent_lasts : int;
       max_ticks_in_light : int;
       barricade_work : int;  (** What it takes to break a shelf that fell. *)
+      heavy : int;  (** For how many ticks a breaker must be pulled. *)
       still_needed : int;  (** The generators to repair before the exits open. *)
       elapsed : float  (** Seconds since the start. *)
     }
@@ -668,8 +671,9 @@ sig
       zombies weaken the barricades next to them. Humans who stay in the light count as out
       after a while.
 
-      Humans next to a generator who [act] flip the breaker on their side, instead of a
-      shelf. If it isn't one that had to be, every zombie hears it. If there are panels, the
+      Humans next to a generator who [act] start to pull the breaker on their side, instead
+      of a shelf. It flips after a while, unless they leave. If it isn't one that had to be,
+      every zombie hears it. If there are panels, the
       one in front of them is as they say. *)
   val step
     :  ?acts:(int -> bool)
@@ -1143,7 +1147,7 @@ open struct
         let side : Sides.side =
           if dx < 0 then Left else if dx > 0 then Right else if dy < 0 then Up else Down
         in
-        View.Builder.set_task builder (Repair.encoded_task repair side))
+        View.Builder.set_task builder (Repair.encoded_task repair side ~heavy:t.heavy))
       else draw_task builder t viewer (i + 1))
   ;;
 

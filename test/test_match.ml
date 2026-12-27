@@ -115,7 +115,8 @@ let take_part ~stays ~rest game_match seat =
       then (
         (match Repairer.next view with
          | Some (Go move) when role view = Game.Human -> Match.Seat.move seat move
-         | Some Flip -> Match.Seat.act seat
+         | Some Pull -> Match.Seat.act seat
+         | Some Stay -> ()
          | Some (Put panel) -> Match.Seat.put seat panel
          | Some (Go _) | None ->
            if Random.int 10 = 0 then Match.Seat.act seat;

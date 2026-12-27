@@ -3,7 +3,8 @@
 type t =
   | Breakers of
       { lamps : Sides.t;
-        side : Sides.side  (** Of the player. *)
+        side : Sides.side;  (** Of the player. *)
+        pulled : int  (** Of the breaker there, as in {!Repair.task}. *)
       }
   | Panel of Board.look
 
@@ -25,7 +26,7 @@ open struct
     done
   ;;
 
-  let draw_breakers display ~left ~top ~lamps ~side =
+  let draw_breakers display ~left ~top ~lamps ~side ~pulled =
     write display ~x:(left + 8) ~y:(top + 2) ~ink:dark ~paper:machine "    ";
     let flipped = Sides.flipped_by lamps side in
     List.iter
@@ -37,7 +38,15 @@ open struct
         | No_lamp -> ()
         | Dark -> write display ~x ~y ~ink:pale ~paper:red mark
         | Lit -> write display ~x ~y ~ink:dark ~paper:light mark)
-      Sides.all
+      Sides.all;
+    let y = top + 6 in
+    if pulled = 0
+    then write display ~x:(left + 4) ~y ~ink:pale ~paper:steel "SPACE pulls"
+    else (
+      let full = width - 2 in
+      let done_ = pulled * full / 100 in
+      write display ~x:(left + 1) ~y ~ink:dark ~paper:light (String.make done_ ' ');
+      write display ~x:(left + 1 + done_) ~y ~ink:dark ~paper:dark (String.make (full - done_) ' '))
   ;;
 
   let draw_cell display ~x ~y { Puzzle.face; quarters; is_lit } ~ground =
@@ -66,7 +75,7 @@ open struct
   ;;
 
   let draw_panel display ~left ~top { Board.panel; cursor } =
-    write display ~x:(left + 1) ~y:top ~ink:light ~paper:steel (Panel.title panel);
+    write display ~x:(left + 1) ~y:top ~ink:light ~paper:steel (if Panel.is_solved panel then "It works!" else Panel.title panel);
     for i = 0 to Puzzle.cells - 1 do
       draw_cell
         display
@@ -89,13 +98,14 @@ end
 let draw display t =
   let rows =
     match t with
-    | Breakers _ -> 5
+    | Breakers _ -> 7
     | Panel _ -> 11
   in
   let left = Display.columns display - width - 1
   and top = Display.rows display - rows - 2 in
   fill display ~left ~top ~rows;
   match t with
-  | Breakers { lamps; side } -> draw_breakers display ~left ~top ~lamps ~side
+  | Breakers { lamps; side; pulled } ->
+    draw_breakers display ~left ~top ~lamps ~side ~pulled
   | Panel look -> draw_panel display ~left ~top look
 ;;

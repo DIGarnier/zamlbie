@@ -4,7 +4,8 @@ open Zamlbie_core
 
 type next =
   | Go of Game.move
-  | Flip
+  | Pull
+  | Stay  (** It is being pulled. *)
   | Put of Panel.t
 
 let steps : (Game.move * (int * int)) list =
@@ -39,10 +40,11 @@ let next view =
     let dark = List.filter (fun side -> Sides.get lamps side = Dark) Sides.all in
     (match task with
      | Panel panel -> Some (Put (solved panel))
-     | Breaker when List.exists is_here solution -> Some Flip
-     | Breaker | No_task ->
+     | Breaker { pulled } when pulled > 0 -> Some Stay
+     | Breaker _ when List.exists is_here solution -> Some Pull
+     | Breaker _ | No_task ->
        (* One can only tell which it is from next to it. *)
-       let is_breaker = task = Breaker || not (List.exists is_here Sides.all) in
+       let is_breaker = task <> No_task || not (List.exists is_here Sides.all) in
        let goals = List.map place (if is_breaker then solution else dark) in
        let queue = Queue.create ()
        and seen = Hashtbl.create 50 in

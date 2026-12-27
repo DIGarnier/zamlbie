@@ -179,7 +179,7 @@ bytes). As the client must never be told where things are,
 danger is only a number from 0 to 3, a way to go is one of 8 directions, sometimes by a
 staircase, and a scent is one of 6.
 
-The client sends `u`, `d`, `l` or `r` to move, `b` to flip a breaker, drop a
+The client sends `u`, `d`, `l` or `r` to move, `b` to pull a breaker, drop a
 shelf or lunge, `w` and a number to say how the panel in front of them is now, `p` to play
 again and `q` to quit.
 
@@ -387,7 +387,7 @@ game must not let them.
    who have just been infected. It catches who runs straight ahead, not who steps aside, and
    it stops at a barricade
 8. Zombies **hear** repairs within 7 cells on their floor, and everywhere when a generator
-   starts to work, or when someone flips the wrong breaker. An arrow tells them which way
+   starts to work, or when someone pulls the wrong breaker. An arrow tells them which way
 9. Zombies see the **tracks** of humans, for 3 seconds: red feet on the floor, brighter as
    they are fresh. Humans don't see them
 10. Humans feel their **heart** beat when a zombie is near on their floor, even behind a wall:
@@ -429,8 +429,10 @@ players, and two fifths with 2 or 3.
 There are three ways, to try them out:
 
 - `breakers`: there is one on each side of the generator that can be reached. The space bar
-  flips the one where the player stands, and those around its corners. There is a single set
-  of breakers to flip, and all zombies hear the ones that aren't in it
+  pulls the one where the player stands. It is heavy: it flips after 2 seconds, with those
+  around its corners, or springs back if they leave. There is a single set of breakers to
+  flip, three or more of four, and all zombies hear the ones that aren't in it. Two humans
+  can each pull their own
 - `wires`: two sides of the generator have a panel, on opposite sides if there is room. Its
   nine wires must bring the current from left to right, and turn when they are pressed
 - `fuses`: the same with nine fuses to light. Pressing one also flips those next to it

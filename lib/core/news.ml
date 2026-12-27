@@ -64,7 +64,7 @@ open struct
 end
 
 type action =
-  | Flip_breaker
+  | Pull_breaker
   | Open_panel
   | Drop_shelf
   | Lunge
@@ -77,7 +77,7 @@ let action scene =
   | Playing, Zombie -> if countdown > 0 then None else Some Lunge
   | Playing, Human ->
     (match task with
-     | Breaker -> Some Flip_breaker
+     | Breaker _ -> Some Pull_breaker
      | Panel _ -> Some Open_panel
      | No_task ->
        if under <> Daylight && is_near scene ((0, 0) :: sides) ~what:(( = ) Scene.Shelf)
@@ -99,9 +99,23 @@ let generator scene =
 let plan scene ~board ~now : Plan.t option =
   match (Board.look board ~now, (Scene.status scene).task, generator scene) with
   | Some look, _, _ -> Some (Panel look)
-  | None, Breaker, Some (lamps, side) -> Some (Breakers { lamps; side })
+  | None, Breaker { pulled }, Some (lamps, side) -> Some (Breakers { lamps; side; pulled })
   | None, _, _ -> None
 ;;
+
+open struct
+  let dark lamps =
+    List.filter_map
+      (fun (side : Sides.side) ->
+        match (Sides.get lamps side, side) with
+        | (No_lamp | Lit), _ -> None
+        | Dark, Up -> Some "the side above"
+        | Dark, Down -> Some "the side below"
+        | Dark, Left -> Some "the left side"
+        | Dark, Right -> Some "the right side")
+      Sides.all
+  ;;
+end
 
 (** What the player is doing, or could do, where they are now. *)
 let advice scene =
@@ -109,7 +123,12 @@ let advice scene =
     | Barricade _ -> true
     | _ -> false
   in
-  let { View.stage; needed; under; countdown; scent; _ } = Scene.status scene in
+  let { View.stage; needed; under; countdown; scent; task; _ } = Scene.status scene in
+  let is_pulling =
+    match task with
+    | Breaker { pulled } -> pulled > 0
+    | No_task | Panel _ -> false
+  in
   match (stage, (Scene.player scene).role, action scene) with
   | (Waiting | Watching), _, _ -> None
   | Playing, Zombie, action ->
@@ -120,15 +139,16 @@ let advice scene =
      | Some (By_stairs_down, _) -> Some "You smell a human downstairs"
      | None when Option.is_none action -> Some (Printf.sprintf "Lunge in %d s" countdown)
      | None -> Some "SPACE lunges")
-  | Playing, Human, Some Flip_breaker -> Some "SPACE flips this breaker"
+  | Playing, Human, Some Pull_breaker -> Some (if is_pulling then "Stay there!" else "SPACE pulls this breaker")
   | Playing, Human, Some Open_panel -> Some "SPACE opens the panel"
   | Playing, Human, Some _ -> Some "SPACE drops shelf"
   | Playing, Human, None ->
     if under = Daylight
     then Some (Printf.sprintf "Safe here, out in %d s" countdown)
-    else if needed > 0 && Option.is_some (generator scene)
-    then Some "The panel is on another side"
-    else None
+    else (
+      match generator scene with
+      | Some (lamps, _) when needed > 0 -> Some ("Still dark: " ^ String.concat ", " (dark lamps))
+      | Some _ | None -> None)
 ;;
 
 (** How things are for the player, in a few parts. *)

@@ -245,7 +245,7 @@ let show_status scene ~link =
   let action = News.action scene in
   outside
   := (match action with
-      | Some Flip_breaker -> "FLIP"
+      | Some Pull_breaker -> "PULL"
       | Some Open_panel -> "OPEN"
       | Some Drop_shelf -> "DROP SHELF"
       | Some Lunge -> "LUNGE"
@@ -285,7 +285,7 @@ open struct
     in
     let x, y = place side in
     Printf.sprintf
-      {|<svg width="150" height="120" viewBox="-12 -12 174 144"><rect class="machine" x="50" y="40" width="50" height="40" rx="4"/>%s<circle class="you" cx="%d" cy="%d" r="6"/></svg>|}
+      {|<svg width="150" height="120" viewBox="-12 -12 174 144"><rect class="machine" x="50" y="40" width="50" height="40" rx="4"/>%s<circle class="you" cx="%d" cy="%d" r="6"/></svg><div id="pull"><i></i></div>|}
       (String.concat "" (List.map lamp Sides.all))
       (x + (24 * Sides.dx side))
       (y + (20 * Sides.dy side))
@@ -308,10 +308,19 @@ open struct
     let ends = {|<span class="end in"></span><span class="end out"></span>|} in
     Printf.sprintf
       {|<h3>%s</h3><div class="tiles">%s%s</div><p>%s</p>|}
-      (Panel.title panel)
+      (if Panel.is_solved panel then "It works!" else Panel.title panel)
       (String.concat "" (List.init Puzzle.cells cell))
       (if Panel.has_ends panel then ends else "")
       (if has_fingers () then "Tap, or walk away" else "SPACE, hold it to get out")
+  ;;
+end
+
+open struct
+  (* It gets there little by little, by the next view. *)
+  let show_pull pulled =
+    let bar = Js.Opt.case (find "pull")##.firstChild (fun () -> find "pull") Js.Unsafe.coerce in
+    bar##.style##.width := Js.string (Printf.sprintf "%d%%" pulled);
+    (if pulled > 0 then add_class else remove_class) (find "pull") "on"
   ;;
 end
 
@@ -319,13 +328,18 @@ end
 let show_plan (now : Plan.t option) =
   if now <> !shown_plan
   then (
+    let before = !shown_plan in
     shown_plan := now;
     let plan = find "plan" in
     (match now with
     | None -> hide plan
     | Some now ->
       (match now with
-       | Breakers { lamps; side } -> plan##.innerHTML := Js.string (picture_of_breakers lamps side)
+       | Breakers { lamps; side; pulled } ->
+         (match before with
+          | Some (Breakers before) when before.lamps = lamps && before.side = side -> ()
+          | Some _ | None -> plan##.innerHTML := Js.string (picture_of_breakers lamps side));
+         show_pull pulled
        | Panel look ->
          plan##.innerHTML := Js.string (picture_of_panel look);
          (if Panel.is_solved look.panel then add_class else remove_class) plan "solved");
@@ -335,8 +349,8 @@ let show_plan (now : Plan.t option) =
     (if is_inside () then add_class else remove_class) (find "hud") "inside")
 ;;
 
-(** Calls [flip] when the player touches the breakers, and [press] with the cell they touch. *)
-let on_plan ~flip ~press =
+(** Calls [pull] when the player touches the breakers, and [press] with the cell they touch. *)
+let on_plan ~pull ~press =
   (* As soon as it is touched: a click would only come later. *)
   (find "plan")##.onpointerdown
   := Dom_html.handler (fun event ->
@@ -346,7 +360,7 @@ let on_plan ~flip ~press =
         (Js.Unsafe.coerce target)##closest (Js.string "[data-tile]"))
     in
     (match !shown_plan with
-     | Some (Breakers _) -> flip ()
+     | Some (Breakers _) -> pull ()
      | Some (Panel _) ->
        Js.Opt.iter tile (fun (tile : Dom_html.element Js.t) ->
          let tile = Js.Opt.to_option (tile##getAttribute (Js.string "data-tile")) in

@@ -124,8 +124,11 @@ let scent_after t = ticks t ~seconds:15.
 (** For how long they smell it. *)
 let scent_lasts t = ticks t ~seconds:2.
 
-(** For how long zombies hear everywhere that a human flipped the wrong breaker. *)
+(** For how long zombies hear everywhere that a human pulled the wrong breaker. *)
 let racket t = ticks t ~seconds:2.
+
+(** For how long breakers must be pulled. Zombies need time to come. *)
+let heavy t = ticks t ~seconds:2.
 
 (** The work to break a barricade, in ticks for one zombie. *)
 let barricade_work t = ticks t ~seconds:4.

@@ -231,7 +231,7 @@ open struct
       let panel =
         match (Scene.status scene).task with
         | Panel panel -> Some panel
-        | No_task | Breaker -> None
+        | No_task | Breaker _ -> None
       in
       t.board <- Board.next t.board panel ~now:(seconds now);
       let news =

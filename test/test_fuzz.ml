@@ -155,7 +155,7 @@ let random_view () =
   let task : View.task =
     match int 3 with
     | 0 -> No_task
-    | 1 -> Breaker
+    | 1 -> Breaker { pulled = int 101 }
     | _ -> Panel (Panel.make rng (if int 2 = 0 then `Wires else `Fuses))
   in
   View.Builder.set_task builder (Repair.encode_task task);

@@ -46,7 +46,7 @@ open struct
       let panel =
         match (Scene.status scene).task with
         | Panel panel -> Some panel
-        | No_task | Breaker -> None
+        | No_task | Breaker _ -> None
       in
       t.board <- Board.next t.board panel ~now;
       Page.show_status scene ~link:t.link;
@@ -356,7 +356,7 @@ open struct
       Page.on_leave (fun () -> go_home t);
       Page.on_play_again (fun () -> obey t Play_again);
       Page.on_act (fun () -> act t);
-      Page.on_plan ~flip:(fun () -> press t Act) ~press:(touch t);
+      Page.on_plan ~pull:(fun () -> press t Act) ~press:(touch t);
       Page.on_lesson ~learn:(fun () -> learn t) ~go_on:(fun () -> go_on t);
       Page.on_copy ();
       window##.onresize

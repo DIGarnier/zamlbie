@@ -137,7 +137,7 @@ let decode (type p) (phase : p phase) message : (p event, string) result =
 (** Commands are the same in every phase. *)
 type command =
   | Move of Game.move
-  | Act  (** Flips a breaker, or makes a shelf fall. Zombies lunge. *)
+  | Act  (** Pulls a breaker, or makes a shelf fall. Zombies lunge. *)
   | Panel of Panel.t  (** How all of the panel in front of them is now. *)
   | Play_again
   | Quit

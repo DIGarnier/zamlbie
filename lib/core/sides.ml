@@ -116,8 +116,12 @@ include (struct
 
   let scramble rng sides =
     let lit = lit sides in
-    (* One would only have to try each. *)
-    let least = Int.min 2 (List.length sides) in
+    (* Or else one would only have to try each, and hardly walk around. *)
+    let least =
+      match List.length sides with
+      | 4 -> 3
+      | count -> Int.min 2 count
+    in
     let rec go () =
       let chosen = List.filter (fun _ -> Random.State.bool rng) sides in
       if List.length chosen >= least then List.fold_left flip lit chosen else go ()
@@ -148,7 +152,7 @@ sig
   (** The breakers to flip, once each, for all lamps to be lit. *)
   val solution : t -> side list
 
-  (** Dark enough to need two breakers, if there are as many. *)
+  (** Dark enough to need three breakers of four, or else two if there are as many. *)
   val scramble : Random.State.t -> side list -> t
 
   (** Below [count]. *)
