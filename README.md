@@ -285,8 +285,8 @@ docker build --target test .   # runs all the tests
 ```
 
 The [Dockerfile](Dockerfile) starts from [`digarnier/oxcaml-dev`](oxcaml-dev/README.md),
-which has OxCaml and most libraries already compiled, so that this takes a few minutes after
-the first download (1.7 GB). Then it takes a minute.
+which has OxCaml and the libraries already compiled, so that this takes a minute or two after
+the first download (1.8 GB).
 
 Run with custom port and interface:
 ```bash

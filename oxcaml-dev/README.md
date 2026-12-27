@@ -2,8 +2,9 @@
 
 A Docker image to work with [OxCaml](https://oxcaml.org): the compiler, `dune`, `opam`,
 editor support (`merlin`, `ocamllsp`), `ocamlformat`, `utop`, common libraries (`core`,
-`ppx_jane`, `parallel`, Eio with its HTTP and TLS libraries, all that zamlbie needs), and
-a small project in `/workarea`, already built.
+`ppx_jane`, `parallel`, Eio with its HTTP and TLS libraries, all that zamlbie needs),
+`js_of_ocaml` with `node` to run what it makes, and a small project in `/workarea`,
+already built.
 
 ```bash
 docker run -it --rm digarnier/oxcaml-dev                              # the sample project
@@ -11,7 +12,8 @@ docker run -it --rm -v "$PWD:/workarea" digarnier/oxcaml-dev          # yours
 docker run -it --rm digarnier/oxcaml-dev dune build --watch @runtest  # rebuild and test on changes
 ```
 
-It is 1.7 GB to download, and for Intel and AMD processors only. Images are tagged with the version of the compiler, such as `5.4.0-ox9`.
+It is 1.8 GB to download, and for Intel and AMD processors only. Images are tagged with the version of the compiler, such as `5.4.0-ox9-js`
+(`-js` since it has `js_of_ocaml`).
 
 ## In a Claude cloud environment
 
