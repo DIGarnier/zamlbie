@@ -20,9 +20,8 @@ let explain (kind : kind) ~has_fingers =
   match kind with
   | `Breakers ->
     (if has_fingers then "The button" else "SPACE")
-    ^ " pulls the breaker on your side. It is heavy: stay for 2 seconds. Your lamp changes, and \
-       those around the corners. Light them all. Zombies on your floor hear you pull, and \
-       all of them hear a wrong one."
+    ^ " pulls your breaker: stay for 2 seconds. It changes your lamp and those around the \
+       corners. Light them all. Zombies hear you, and a wrong one is louder."
   | #Panel.kind as kind ->
     (if has_fingers
      then "OPEN the panel and tap in it. "
