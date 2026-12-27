@@ -22,7 +22,7 @@ open struct
       mutable link : string option;
       mutable scene : Scene.t option;
       mutable standing : (Standing.t * float) option;
-      mutable board : Wiring.Board.t;
+      mutable board : Board.t;
       mutable pace : Pace.t;
       quality : Quality.t
     }
@@ -43,12 +43,12 @@ open struct
     Stage.show t.stage scene ~is_next ~now ~duration:(Pace.next_view t.pace ~now);
     if is_played
     then (
-      let wiring =
+      let panel =
         match (Scene.status scene).task with
-        | Panel wiring -> Some wiring
+        | Panel panel -> Some panel
         | No_task | Breaker -> None
       in
-      t.board <- Wiring.Board.next t.board wiring ~now;
+      t.board <- Board.next t.board panel ~now;
       Page.show_status scene ~link:t.link;
       (match t.session with
        | Some (Learning (practice, _)) ->
@@ -63,7 +63,7 @@ open struct
     | Update view -> show_view t view ~is_played:true
     | Game_over standing ->
       t.scene <- None;
-      t.board <- Wiring.Board.none;
+      t.board <- Board.none;
       (match t.session with
        | Some (Learning (_, next)) ->
          Page.Memory.learned ();
@@ -81,7 +81,7 @@ open struct
     t.link <- link;
     t.scene <- None;
     t.standing <- None;
-    t.board <- Wiring.Board.none;
+    t.board <- Board.none;
     t.pace <- Pace.create ~tick;
     Stage.hide t.stage;
     let is_played =
@@ -261,13 +261,24 @@ open struct
     | _, (Some (Nobody_plays _) | None) -> ()
   ;;
 
-  let turn t tile =
-    Option.iter
-      (fun (board, turns) ->
-        t.board <- board;
-        obey t (Wire turns))
-      (Wiring.Board.turn t.board tile ~now:(Controls.now ()))
+  let change t f =
+    let board, command = f ~now:(Controls.now ()) in
+    t.board <- board;
+    Option.iter (obey t) command
   ;;
+
+  let press t command = change t (Board.obey t.board command)
+
+  let touch t cell =
+    Option.iter
+      (fun (board, command) ->
+        t.board <- board;
+        obey t command)
+      (Board.press t.board cell ~now:(Controls.now ()))
+  ;;
+
+  (* The button is for fingers: they only need it to get in and out. *)
+  let act t = press t (if Board.is_open t.board then Quit else Act)
 
   (* Players lean where they are about to go, as the server only moves them once in a while:
      they see at once that they were heard. *)
@@ -329,22 +340,23 @@ open struct
     | Some stage ->
       let t =
         { stage; canvas; controls = None; session = None; number = 0; link = None;
-          scene = None; standing = None; board = Wiring.Board.none; pace = Pace.create ~tick:Rules.default_config.tick_delta;
+          scene = None; standing = None; board = Board.none; pace = Pace.create ~tick:Rules.default_config.tick_delta;
           quality = Quality.create () }
       in
       let controls =
         Controls.create
           ~screen:(canvas :> Dom_html.element Js.t)
           ~joystick:(Page.joystick ())
-          ~send:(obey t)
-          ~turn:(turn t)
+          ~send:(press t)
+          ~hold:(fun ~since -> change t (Board.hold t.board ~since))
+          ~is_inside:(fun () -> Board.is_open t.board)
       in
       t.controls <- Some controls;
       Page.on_choice (choose t);
       Page.on_leave (fun () -> go_home t);
       Page.on_play_again (fun () -> obey t Play_again);
-      Page.on_act (fun () -> obey t Act);
-      Page.on_plan ~flip:(fun () -> obey t Act) ~turn:(turn t);
+      Page.on_act (fun () -> act t);
+      Page.on_plan ~flip:(fun () -> press t Act) ~press:(touch t);
       Page.on_lesson ~learn:(fun () -> learn t) ~go_on:(fun () -> go_on t);
       Page.on_copy ();
       window##.onresize

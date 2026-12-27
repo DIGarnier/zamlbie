@@ -122,15 +122,7 @@ let explain step ~(repair : Game_t.repair) ~has_fingers =
   | Go_to_generator ->
     "The exit is shut until a generator runs. Follow the arrow, and stand next to it."
   | Repair ->
-    (match repair with
-     | `Breakers ->
-       with_ ~keys:"SPACE" ~fingers:"FLIP"
-       ^ " flips the breaker on your side, and those around the corners. Light all the lamps. \
-          A wrong one makes a noise that every zombie hears."
-     | `Panels ->
-       with_ ~keys:"Click the wires, or press 1 to 9," ~fingers:"Tap the wires"
-       ^ " to bring the current from the left to the right. There is another panel on the \
-          other side.")
+    Repair.explain repair ~has_fingers
   | Drop_shelf ->
     "The exit is open. Go to the doorway, and "
     ^ with_ ~keys:"press SPACE" ~fingers:"tap DROP SHELF"

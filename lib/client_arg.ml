@@ -133,7 +133,7 @@ open struct
         "Probability of windows appearing in walls (0.0-1.0)"
     in
     let repair =
-      let ways = [ ("breakers", `Breakers); ("panels", `Panels) ] in
+      let ways = List.map (fun (kind, _) -> (Repair.word kind, kind)) Repair.kinds in
       Arg.(
         value
         & opt (enum ways) Config.default_game_config.repair

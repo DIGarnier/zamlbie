@@ -63,8 +63,8 @@ open struct
          | Some Act ->
            Match.Seat.act seat;
            handle_commands ()
-         | Some (Wire turns) ->
-           Match.Seat.wire seat turns;
+         | Some (Panel panel) ->
+           Match.Seat.put seat panel;
            handle_commands ()
          | Some Play_again ->
            Match.play_again game_match seat;

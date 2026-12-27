@@ -65,6 +65,7 @@ end
 
 type action =
   | Flip_breaker
+  | Open_panel
   | Drop_shelf
   | Lunge
 
@@ -74,11 +75,14 @@ let action scene =
   match (stage, (Scene.player scene).role) with
   | (Waiting | Watching), _ -> None
   | Playing, Zombie -> if countdown > 0 then None else Some Lunge
-  | Playing, Human when task = Breaker -> Some Flip_breaker
   | Playing, Human ->
-    if under <> Daylight && is_near scene ((0, 0) :: sides) ~what:(( = ) Scene.Shelf)
-    then Some Drop_shelf
-    else None
+    (match task with
+     | Breaker -> Some Flip_breaker
+     | Panel _ -> Some Open_panel
+     | No_task ->
+       if under <> Daylight && is_near scene ((0, 0) :: sides) ~what:(( = ) Scene.Shelf)
+       then Some Drop_shelf
+       else None)
 ;;
 
 (** The generator that the player can repair, with the side of it that they are on. *)
@@ -93,8 +97,8 @@ let generator scene =
 
 (** What to show of it up close. *)
 let plan scene ~board ~now : Plan.t option =
-  match (Wiring.Board.look board ~now, (Scene.status scene).task, generator scene) with
-  | Some wiring, _, _ -> Some (Panel wiring)
+  match (Board.look board ~now, (Scene.status scene).task, generator scene) with
+  | Some look, _, _ -> Some (Panel look)
   | None, Breaker, Some (lamps, side) -> Some (Breakers { lamps; side })
   | None, _, _ -> None
 ;;
@@ -105,7 +109,7 @@ let advice scene =
     | Barricade _ -> true
     | _ -> false
   in
-  let { View.stage; needed; under; countdown; scent; task; _ } = Scene.status scene in
+  let { View.stage; needed; under; countdown; scent; _ } = Scene.status scene in
   match (stage, (Scene.player scene).role, action scene) with
   | (Waiting | Watching), _, _ -> None
   | Playing, Zombie, action ->
@@ -117,16 +121,14 @@ let advice scene =
      | None when Option.is_none action -> Some (Printf.sprintf "Lunge in %d s" countdown)
      | None -> Some "SPACE lunges")
   | Playing, Human, Some Flip_breaker -> Some "SPACE flips this breaker"
+  | Playing, Human, Some Open_panel -> Some "SPACE opens the panel"
   | Playing, Human, Some _ -> Some "SPACE drops shelf"
   | Playing, Human, None ->
     if under = Daylight
     then Some (Printf.sprintf "Safe here, out in %d s" countdown)
-    else (
-      match task with
-      | Panel _ -> Some "1 to 9 turn the wires"
-      | No_task when needed > 0 && Option.is_some (generator scene) ->
-        Some "The panel is on another side"
-      | No_task | Breaker -> None)
+    else if needed > 0 && Option.is_some (generator scene)
+    then Some "The panel is on another side"
+    else None
 ;;
 
 (** How things are for the player, in a few parts. *)

@@ -61,10 +61,10 @@ let[@zero_alloc] arc_towards ~dx ~dy =
 ;;
 
 (** What a human can do to the generator next to them. *)
-type task =
+type task = Repair.task =
   | No_task
-  | Breaker  (** Flip the one on their side. *)
-  | Panel of Wiring.t  (** Turn the wires of the one on their side. *)
+  | Breaker
+  | Panel of Panel.t
 
 (** What the player knows besides what they see. *)
 type status =
@@ -256,18 +256,9 @@ include (struct
     List.nth_opt (None :: all)
   ;;
 
-  (* Then all panels. *)
-  let no_task = 0
-  let breaker = 1
-  let first_panel = 2
-
   let task t =
-    let i = (String.get_uint16_be t at_task lsl 16) lor String.get_uint16_be t (at_task + 2) in
-    if i = no_task
-    then Some No_task
-    else if i = breaker
-    then Some Breaker
-    else Option.map (fun wiring -> Panel wiring) (Wiring.of_int (i - first_panel))
+    Repair.decode_task
+      ((String.get_uint16_be t at_task lsl 16) lor String.get_uint16_be t (at_task + 2))
   ;;
 
   let to_string t = t
@@ -381,8 +372,6 @@ include (struct
       Bytes.set_uint16_be t.bytes (headroom + at_task + 2) (i land 0xffff)
     ;;
 
-    let[@zero_alloc] set_breaker t = set_task t breaker
-    let[@zero_alloc] set_panel t wiring = set_task t (first_panel + Wiring.to_int wiring)
 
     let[@zero_alloc] set_elsewhere t ~seed ~place =
       if seed < 0 || seed > 65535 || place < 0 || place >= places
@@ -485,10 +474,9 @@ sig
     (** From how many cells away it comes. *)
     val set_scent : t -> way -> dx:int -> dy:int -> unit [@@zero_alloc]
 
-    (** The task. *)
-    val set_breaker : t -> unit [@@zero_alloc]
+    (** The task, as encoded by {!Repair}. *)
+    val set_task : t -> int -> unit [@@zero_alloc]
 
-    val set_panel : t -> Wiring.t -> unit [@@zero_alloc]
     val add : t -> x:int -> y:int -> tile -> unit [@@zero_alloc]
 
     (** The same as adding a [Generator], without having to make one. *)

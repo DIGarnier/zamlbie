@@ -55,9 +55,8 @@ let view
   Option.iter (fun (dx, dy) -> View.Builder.set_moved builder ~dx ~dy) moved;
   Option.iter (fun (way, dx, dy) -> View.Builder.set_scent builder way ~dx ~dy) scent;
   (match (task : View.task option) with
-   | None | Some No_task -> ()
-   | Some Breaker -> View.Builder.set_breaker builder
-   | Some (Panel wiring) -> View.Builder.set_panel builder wiring);
+   | None -> ()
+   | Some task -> View.Builder.set_task builder (Repair.encode_task task));
   (* As the server does: what people stand on, then people. *)
   let is_someone (_, tile) = tile = View.Human || tile = Zombie in
   let people, grounds = List.partition is_someone cells in
@@ -1030,25 +1029,32 @@ let test_news () =
   let breaker = doing Breaker ~around:[ ((1, 0), Shelf) ] in
   check "the breaker first" (News.action breaker = Some Flip_breaker);
   check "how to flip it" (has "SPACE flips" (News.advice breaker));
-  let plan ?(board = Wiring.Board.none) scene = News.plan scene ~board ~now:0. in
+  let plan ?(board = Board.none) scene = News.plan scene ~board ~now:0. in
   check "its plan" (plan breaker = Some (Breakers { lamps = sides_lit 2; side = Up }));
-  let wiring = Wiring.make rng in
-  let panel = doing (Panel wiring) in
-  check "nothing for space" (News.action panel = None);
-  check "how to turn wires" (has "1 to 9" (News.advice panel));
-  let board = Wiring.Board.next Wiring.Board.none (Some wiring) ~now:0. in
-  check "the panel" (plan ~board panel = Some (Panel wiring));
-  check "nothing else" (plan (doing No_task) = None);
-  (* It shows what it is made of, and changes with each turn. *)
+  (* It shows what it is made of, where one is in it, and each press. *)
   let shown plan =
     let display = Display.create () in
     Display.clear display ~columns:80 ~rows:24;
     Plan.draw display plan;
     List.init (80 * 24) (fun i -> Display.get display ~x:(i mod 80) ~y:(i / 80))
   in
-  for i = 0 to 8 do
-    check "a wire is turned" (shown (Panel wiring) <> shown (Panel (Wiring.turn wiring i)))
-  done;
+  List.iter
+    (fun kind ->
+      let panel = Panel.make rng kind in
+      let scene = doing (Panel panel) ~around:[ ((1, 0), Shelf) ] in
+      check "the panel first" (News.action scene = Some Open_panel);
+      check "how to open it" (has "SPACE opens" (News.advice scene));
+      let board = Board.next Board.none (Some panel) ~now:0. in
+      check "only once it is open" (plan ~board scene = None);
+      let board, _ = Board.obey board Act ~now:0. in
+      check "the panel" (plan ~board scene = Some (Panel { panel; cursor = Some 4 }));
+      let picture ?cursor panel = shown (Panel { panel; cursor }) in
+      for i = 0 to 8 do
+        check "a press is seen" (picture panel <> picture (Panel.press panel i));
+        check "so is the cursor" (picture panel <> picture ~cursor:i panel)
+      done)
+    [ `Wires; `Fuses ];
+  check "nothing else" (plan (doing No_task) = None);
   let breakers side = shown (Breakers { lamps = sides_lit 2; side }) in
   check "where one is" (breakers Up <> breakers Left);
   check "not on the corner" (advice Human [ ((1, 1), generator 2) ] = None);

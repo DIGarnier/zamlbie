@@ -138,7 +138,7 @@ let decode (type p) (phase : p phase) message : (p event, string) result =
 type command =
   | Move of Game.move
   | Act  (** Flips a breaker, or makes a shelf fall. Zombies lunge. *)
-  | Wire of Wiring.turns  (** How all the wires of the panel are turned now. *)
+  | Panel of Panel.t  (** How all of the panel in front of them is now. *)
   | Play_again
   | Quit
 
@@ -148,7 +148,7 @@ let encode_command = function
   | Move `Left -> "l"
   | Move `Right -> "r"
   | Act -> "b"
-  | Wire turns -> "w" ^ Wiring.string_of_turns turns
+  | Panel panel -> "w" ^ string_of_int (Panel.to_int panel)
   | Play_again -> "p"
   | Quit -> "q"
 ;;
@@ -162,7 +162,10 @@ let decode_command = function
   | "p" -> Some Play_again
   | "q" -> Some Quit
   | command when String.starts_with ~prefix:"w" command ->
-    let turns = String.sub command 1 (String.length command - 1) in
-    Option.map (fun turns -> Wire turns) (Wiring.turns_of_string turns)
+    let number = String.sub command 1 (String.length command - 1) in
+    (match Option.bind (int_of_string_opt number) Panel.of_int with
+     (* [int_of_string] also takes the likes of "0x10" and "1_0". *)
+     | Some panel when number = string_of_int (Panel.to_int panel) -> Some (Panel panel)
+     | Some _ | None -> None)
   | _ -> None
 ;;

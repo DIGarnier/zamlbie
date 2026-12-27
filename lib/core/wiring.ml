@@ -1,45 +1,29 @@
 (** A panel of nine wires to turn, for the current to go from the left to the right, both in
     the middle. A wire is straight or bent, and turns by a quarter at a time. *)
 
-let size = 3
-let tiles = size * size
+open Puzzle
 
 include (struct
   (* Two bits for how much each tile is turned, then one for each that is bent. A straight one
      goes from left to right before it is turned, and a bent one from the top to the right. *)
   type t = int
-  type turns = int
 
-  let bits_of_turns = 2 * tiles
-  let count = 1 lsl (bits_of_turns + tiles)
-  let[@inline] to_int t = t
+  let title = "Connect both sides"
+  let how = "Turn the wires to bring the current from the left to the right."
+  let has_ends = true
+
+  let bits_of_turns = 2 * cells
+  let to_int t = t
   let of_int i = if i >= 0 && i < count then Some i else None
   let is_bent t i = (t lsr (bits_of_turns + i)) land 1 = 1
   let quarters t i = (t lsr (2 * i)) land 3
 
-  let turn t i =
+  let press t i =
     let all = 3 lsl (2 * i) in
     t land lnot all lor (((quarters t i + 1) land 3) lsl (2 * i))
   ;;
 
-  let turns t = t land ((1 lsl bits_of_turns) - 1)
-  let with_turns t turns = (t lsr bits_of_turns) lsl bits_of_turns lor turns
-  let is_same_panel a b = a lsr bits_of_turns = b lsr bits_of_turns
-
-  (* Three times six bits, as characters that are easy to send. *)
-  let first = Char.code '0'
-
-  let string_of_turns turns =
-    String.init 3 (fun i -> Char.chr (first + ((turns lsr (6 * i)) land 63)))
-  ;;
-
-  let turns_of_string s =
-    let part i = Char.code s.[i] - first in
-    let is_valid i = part i >= 0 && part i < 64 in
-    if String.length s = 3 && is_valid 0 && is_valid 1 && is_valid 2
-    then Some (part 0 lor (part 1 lsl 6) lor (part 2 lsl 12))
-    else None
-  ;;
+  let is_same a b = a lsr bits_of_turns = b lsr bits_of_turns
 
   (* Directions are 0 for up, 1 for right, 2 for down and 3 for left. *)
   let opposite direction = (direction + 2) land 3
@@ -79,8 +63,14 @@ include (struct
     go first_tile ~from:3 []
   ;;
 
-  let live t = fst (follow t)
   let is_solved t = snd (follow t)
+
+  let cell t i =
+    { face = (if is_bent t i then Bent else Straight);
+      quarters = quarters t i;
+      is_lit = List.mem i (fst (follow t))
+    }
+  ;;
 
   (* All the ways from the first tile to the last one, as the directions to take. *)
   let ways =
@@ -106,7 +96,7 @@ include (struct
   let turns_to t i ~from ~into =
     let rec go t n =
       let a, b = ends t i in
-      if (a = from && b = into) || (a = into && b = from) then n else go (turn t i) (n + 1)
+      if (a = from && b = into) || (a = into && b = from) then n else go (press t i) (n + 1)
     in
     go t 0
   ;;
@@ -130,7 +120,7 @@ include (struct
 
   let make rng =
     let way = List.nth ways (Random.State.int rng (List.length ways)) in
-    let bent = Random.State.bits rng land ((1 lsl tiles) - 1) in
+    let bent = Random.State.bits rng land ((1 lsl cells) - 1) in
     let bent =
       follow_way way bent ~f:(fun bent i ~from ~into ->
         let bit = 1 lsl i in
@@ -157,101 +147,4 @@ include (struct
       List.init (turns_to t i ~from ~into) (fun _ -> i) @ all)
   ;;
 end :
-sig
-  type t : immediate
-
-  (** How much each tile is turned, without what is on them. *)
-  type turns : immediate
-
-  (** It takes at least four turns. *)
-  val make : Random.State.t -> t
-
-  (** Tiles go from 0 to 8, row by row. *)
-  val turn : t -> int -> t
-
-  val is_bent : t -> int -> bool
-
-  (** How many quarters it is turned by. *)
-  val quarters : t -> int -> int
-
-  (** The tiles that the current goes through, from the left. *)
-  val live : t -> int list
-
-  val is_solved : t -> bool
-
-  (** The shortest one, as the tiles to turn. *)
-  val solution : t -> int list
-
-  val turns : t -> turns
-  val with_turns : t -> turns -> t
-
-  (** Whether there is the same on their tiles. *)
-  val is_same_panel : t -> t -> bool
-
-  val string_of_turns : turns -> string
-  val turns_of_string : string -> turns option
-
-  (** In 27 bits. *)
-  val to_int : t -> int
-  [@@zero_alloc]
-
-  val of_int : int -> t option
-end)
-
-(** The panel that a client shows. Tiles turn at once there, and the server is told how they
-    all are each time: it doesn't matter if it misses one. *)
-module Board : sig
-  type wiring := t
-  type t
-
-  (** Nothing to show. *)
-  val none : t
-
-  (** When a view comes, with the panel in it. *)
-  val next : t -> wiring option -> now:float -> t
-
-  (** The player turns a tile. There is nothing to tell if it doesn't. *)
-  val turn : t -> int -> now:float -> (t * turns) option
-
-  (** What the player should see. It stays for a moment once it is solved. *)
-  val look : t -> now:float -> wiring option
-end = struct
-  type board =
-    { wiring : t;
-      touched : float
-    }
-
-  type nonrec t = board option
-
-  let none = None
-
-  (* By then, the server has heard of all that was done here. *)
-  let patience = 1.5
-
-  (* How long it stays when it is solved. *)
-  let lasts = 0.9
-
-  let next t wiring ~now =
-    match (t, wiring) with
-    | Some board, Some wiring
-      when is_same_panel board.wiring wiring && now < board.touched +. patience -> t
-    | _, Some wiring -> Some { wiring; touched = neg_infinity }
-    | Some board, None when is_solved board.wiring && now < board.touched +. lasts -> t
-    | _, None -> None
-  ;;
-
-  let turn t i ~now =
-    match t with
-    | Some { wiring; _ } when i >= 0 && i < tiles && not (is_solved wiring) ->
-      let wiring = turn wiring i in
-      Some (Some { wiring; touched = now }, turns wiring)
-    | Some _ | None -> None
-  ;;
-
-  let look t ~now =
-    match t with
-    | Some { wiring; touched } when (not (is_solved wiring)) || now < touched +. lasts ->
-      Some wiring
-    | Some _ | None -> None
-  ;;
-end
+  S)

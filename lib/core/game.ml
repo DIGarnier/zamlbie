@@ -33,10 +33,7 @@ type result =
 type generator =
   { place : Level.pos;
     ways : Level.ways;  (** To go there. *)
-    lamps : Sides.t;  (** It works when all are lit. *)
-    panels : (Sides.side * Wiring.t) list;
-        (** Each lights the lamp of its side when it is solved. There are none if there are
-            breakers. *)
+    repair : Repair.t;  (** How far that is. *)
     is_busy : bool;  (** Someone is repairing it. *)
     loud_for : int  (** The ticks during which it is still heard, after it was repaired. *)
   }
@@ -172,21 +169,12 @@ include (struct
           | Wall | Glass | Generator | Exit | Stairs_up | Stairs_down | Outside -> false)
         Sides.all
     in
-    let lamps, panels =
-      match (Rules.config rules).repair with
-      | `Breakers -> (Sides.scramble rng sides, [])
-      | `Panels ->
-        (* On opposite sides if it can be: a human alone has to walk around. *)
-        let is_pair pair = List.for_all (fun side -> List.mem side sides) pair in
-        let sides =
-          match List.filter is_pair Sides.[ [ Left; Right ]; [ Up; Down ] ] with
-          | [] -> List.filteri (fun i _ -> i < 2) sides
-          | pairs -> List.nth pairs (Random.State.int rng (List.length pairs))
-        in
-        ( List.fold_left (fun lamps side -> Sides.set lamps side Dark) Sides.none sides,
-          List.map (fun side -> (side, Wiring.make rng)) sides )
-    in
-    { place; ways = Level.ways level [ place ]; lamps; panels; is_busy = false; loud_for = 0 }
+    { place;
+      ways = Level.ways level [ place ];
+      repair = Repair.make (Rules.config rules).repair rng sides;
+      is_busy = false;
+      loud_for = 0
+    }
   ;;
 
   let make_unsafe ?(seed = 0) ?(shift = 0) ?rng rules level players =
@@ -283,76 +271,56 @@ include (struct
   let is_at generator side player =
     player.role = Human
     && player.pos = next_to_generator generator.place side
-    &&
-    match Sides.get generator.lamps side with
-    | No_lamp -> false
-    | Dark -> true
-    (* What is on a panel no longer changes. *)
-    | Lit -> generator.panels = []
+    && Repair.task generator.repair side <> No_task
   ;;
 
   (* Between two generators, they see the first one, and only do things to it. *)
   let sees t generator player =
-    let is_there { place; lamps; _ } =
-      is_next_to player.pos place && not (Sides.works lamps)
+    let is_there { place; repair; _ } =
+      is_next_to player.pos place && not (Repair.works repair)
     in
     match List.find_opt is_there (Iarray.to_list t.generators) with
     | Some first -> first.place = generator.place
     | None -> false
   ;;
 
-  let flip t ~acts generator =
-    let is_flipped side =
-      List.exists
-        (fun player ->
-          acts player.id && is_at generator side player && sees t generator player)
-        t.players
+  (* What humans at each of its sides do to it, one after the other. *)
+  let work t ~acts ~panels generator =
+    let work_on generator side =
+      let there =
+        List.filter
+          (fun player -> is_at generator side player && sees t generator player)
+          t.players
+      in
+      (* Two of them flip it once: they want the same thing. Nobody flips it back once the
+         generator works. *)
+      let repair, noise =
+        if List.exists (fun player -> acts player.id) there
+        then Repair.flip generator.repair side
+        else (generator.repair, `Quiet)
+      in
+      let repair =
+        List.fold_left (fun repair panel -> Repair.put repair side panel) repair
+        @@ List.filter_map (fun player -> panels player.id) there
+      in
+      let loud_for =
+        match noise with
+        | `Noise -> Int.max generator.loud_for (Rules.racket t.rules)
+        | `Quiet -> generator.loud_for
+      in
+      { generator with repair; loud_for }
     in
-    List.fold_left
-      (fun generator side ->
-        let is_wrong = not (List.mem side (Sides.solution generator.lamps)) in
-        { generator with
-          lamps = Sides.flip generator.lamps side;
-          loud_for =
-            (if is_wrong
-             then Int.max generator.loud_for (Rules.racket t.rules)
-             else generator.loud_for)
-        })
-      generator
-      (List.filter is_flipped Sides.all)
-  ;;
-
-  let wire t ~wires generator =
-    let panels =
-      List.map
-        (fun (side, wiring) ->
-          let turn wiring player =
-            match wires player.id with
-            | Some turns when is_at generator side player && sees t generator player ->
-              Wiring.with_turns wiring turns
-            | Some _ | None -> wiring
-          in
-          (side, List.fold_left turn wiring t.players))
-        generator.panels
-    in
-    let light lamps (side, wiring) =
-      if Wiring.is_solved wiring then Sides.set lamps side Lit else lamps
-    in
-    { generator with panels; lamps = List.fold_left light generator.lamps panels }
+    List.fold_left work_on generator Sides.all
   ;;
 
   (* Humans do what they do from where they were [before], and are heard where they are. *)
-  let repair ~before t ~acts ~wires generator =
+  let repair ~before t ~acts ~panels generator =
     let quieter = { generator with is_busy = false; loud_for = Int.max 0 (generator.loud_for - 1) } in
-    if Sides.works generator.lamps || before.still_needed = 0
+    if Repair.works generator.repair || before.still_needed = 0
     then quieter
     else (
-      let generator =
-        match (Rules.config t.rules).repair with
-        | `Breakers -> flip before ~acts quieter
-        | `Panels -> wire before ~wires quieter
-      in
-      if Sides.works generator.lamps
+      let generator = work before ~acts ~panels quieter in
+      if Repair.works generator.repair
       then { generator with loud_for = Rules.ticks t.rules ~seconds:3. }
       else (
         let is_busy =
@@ -373,9 +341,10 @@ include (struct
     t.still_needed > 0
     && Iarray.exists
          (fun generator ->
-           generator.panels = []
-           && (not (Sides.works generator.lamps))
-           && List.exists (fun side -> is_at generator side player) Sides.all)
+           List.exists
+             (fun side ->
+               is_at generator side player && Repair.task generator.repair side = Breaker)
+             Sides.all)
          t.generators
   ;;
 
@@ -467,14 +436,14 @@ include (struct
       t.players
   ;;
 
-  let step ?(acts = fun _ -> false) ?(wires = fun _ -> None) t ~moves ~elapsed =
+  let step ?(acts = fun _ -> false) ?(panels = fun _ -> None) t ~moves ~elapsed =
     let before = t in
     (* Asking a second time could give another answer. *)
     let ids = List.map (fun player -> player.id) t.players in
     let acting = List.filter acts ids
-    and wired = List.map (fun id -> (id, wires id)) ids in
+    and changed = List.map (fun id -> (id, panels id)) ids in
     let acts id = List.mem id acting
-    and wires id = List.assoc id wired in
+    and panels id = List.assoc id changed in
     let t = drop_shelves t ~acts in
     let exits_are_open = t.still_needed = 0 in
     let go_to player target =
@@ -627,9 +596,9 @@ include (struct
         elapsed
       }
     in
-    let generators = Iarray.map (repair ~before t ~acts ~wires) t.generators in
+    let generators = Iarray.map (repair ~before t ~acts ~panels) t.generators in
     let count generators =
-      Iarray.fold_left (fun n g -> if Sides.works g.lamps then n + 1 else n) 0 generators
+      Iarray.fold_left (fun n g -> if Repair.works g.repair then n + 1 else n) 0 generators
     in
     let repaired = count generators - count t.generators in
     { t with
@@ -701,10 +670,10 @@ sig
 
       Humans next to a generator who [act] flip the breaker on their side, instead of a
       shelf. If it isn't one that had to be, every zombie hears it. If there are panels, the
-      [wires] of the one in front of them are as they say. *)
+      one in front of them is as they say. *)
   val step
     :  ?acts:(int -> bool)
-    -> ?wires:(int -> Wiring.turns option)
+    -> ?panels:(int -> Panel.t option)
     -> t
     -> moves:(int -> move option)
     -> elapsed:float
@@ -827,7 +796,7 @@ open struct
     else (
       let generator = Iarray.get generators i in
       if is_at generator.place ~x ~y ~z
-      then generator.lamps
+      then Repair.lamps generator.repair
       else lamps generators ~x ~y ~z (i + 1))
   ;;
 
@@ -1001,7 +970,7 @@ open struct
       let steps = Level.steps t.level generator.ways ~x ~y ~z in
       let matters =
         match viewer.role with
-        | Human -> not (Sides.works generator.lamps)
+        | Human -> not (Repair.works generator.repair)
         | Zombie -> is_heard generator viewer.pos
       in
       if matters && steps < least
@@ -1162,30 +1131,19 @@ open struct
     Float.to_int (Float.ceil (float ticks *. (Rules.config t.rules).tick_delta))
   ;;
 
-  let[@zero_alloc] rec draw_panel builder side = function
-    | [] -> ()
-    | (other, wiring) :: others ->
-      if other == side
-      then View.Builder.set_panel builder wiring
-      else draw_panel builder side others
-  ;;
-
-  (* What the viewer can do to the generator that they are next to. *)
+  (* Between two generators, it is about the first that doesn't work. *)
   let[@zero_alloc] rec draw_task builder t (viewer : Level.pos) i =
     if i < Iarray.length t.generators
     then (
-      let { place; lamps; panels; _ } = Iarray.get t.generators i in
+      let { place; repair; _ } = Iarray.get t.generators i in
       let dx = viewer.x - place.x
       and dy = viewer.y - place.y in
-      if viewer.z = place.z && abs dx + abs dy = 1 && not (Sides.works lamps)
+      if viewer.z = place.z && abs dx + abs dy = 1 && not (Repair.works repair)
       then (
         let side : Sides.side =
-          if dx = 0 then if dy < 0 then Up else Down else if dx > 0 then Right else Left
+          if dx < 0 then Left else if dx > 0 then Right else if dy < 0 then Up else Down
         in
-        match (Sides.get lamps side, panels) with
-        | No_lamp, _ | Lit, _ :: _ -> ()
-        | (Dark | Lit), [] -> View.Builder.set_breaker builder
-        | Dark, panels -> draw_panel builder side panels)
+        View.Builder.set_task builder (Repair.encoded_task repair side))
       else draw_task builder t viewer (i + 1))
   ;;
 

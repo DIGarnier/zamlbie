@@ -17,7 +17,7 @@ include (struct
       (* What the player asked for since the last tick. *)
       mutable move : Game.move option;
       mutable acts : bool;
-      mutable wires : Wiring.turns option
+      mutable panel : Panel.t option
     }
 
   let player = Lesson.player
@@ -53,7 +53,7 @@ include (struct
     let shown : _ Protocol.event = Update (Game.waiting_view canvas rules) in
     let t =
       { rules; new_game; others; canvas; game; shown; place = None; ticks = 0; round = 1;
-        points = 0; move = None; acts = false; wires = None }
+        points = 0; move = None; acts = false; panel = None }
     in
     show t;
     t
@@ -72,14 +72,14 @@ include (struct
   let forget_keys t =
     t.move <- None;
     t.acts <- false;
-    t.wires <- None
+    t.panel <- None
   ;;
 
   let tick t =
     match t.shown with
     | Game_over _ -> ()
     | Update _ ->
-      let ({ move; acts; wires; _ } : t) = t in
+      let ({ move; acts; panel; _ } : t) = t in
       forget_keys t;
       t.ticks <- t.ticks + 1;
       let elapsed = float t.ticks *. (Rules.config t.rules).tick_delta in
@@ -89,7 +89,7 @@ include (struct
            t.game
            ~moves:(fun id -> if is_player id then move else t.others t.game id)
            ~acts:(fun id -> is_player id && acts)
-           ~wires:(fun id -> if is_player id then wires else None)
+           ~panels:(fun id -> if is_player id then panel else None)
            ~elapsed;
       show t
   ;;
@@ -98,7 +98,7 @@ include (struct
     match (command, t.shown) with
     | Move move, Update _ -> t.move <- Some move
     | Act, Update _ -> t.acts <- true
-    | Wire turns, Update _ -> t.wires <- Some turns
+    | Panel panel, Update _ -> t.panel <- Some panel
     | Play_again, Game_over _ ->
       t.game <- t.new_game ();
       t.place <- None;
@@ -106,7 +106,7 @@ include (struct
       t.round <- t.round + 1;
       forget_keys t;
       show t
-    | (Move _ | Act | Wire _), Game_over _ | Play_again, Update _ | Quit, _ -> ()
+    | (Move _ | Act | Panel _), Game_over _ | Play_again, Update _ | Quit, _ -> ()
   ;;
 end :
 sig

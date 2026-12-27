@@ -103,10 +103,20 @@ end = struct
 end
 
 (** What humans do to generators, as chosen in the menu. *)
-let repair () = if value "repair" = "Panels" then `Panels else `Breakers
+let repair () =
+  let chosen = value "repair" in
+  match List.find_opt (fun (kind, _) -> Repair.word kind = chosen) Repair.kinds with
+  | Some (kind, _) -> kind
+  | None -> Rules.default_config.repair
+;;
 
 (** Calls [choose] when the player wants to play. *)
 let on_choice choose =
+  List.iter
+    (fun (kind, name) ->
+      let option = add_child "option" (find "repair") name in
+      option##setAttribute (Js.string "value") (Js.string (Repair.word kind)))
+    Repair.kinds;
   on_click (find "practise") (fun () -> choose Practise);
   on_click (find "create") (fun () ->
     let map =
@@ -203,6 +213,20 @@ let show_news text =
   news_ends := Some (Dom_html.setTimeout fade 4000.)
 ;;
 
+open struct
+  (* What is on the page, not to write it again. *)
+  let shown_plan : Plan.t option ref = ref None
+
+  let is_inside () =
+    match !shown_plan with
+    | Some (Panel _) -> true
+    | Some (Breakers _) | None -> false
+  ;;
+
+  (* What the button is for, but in a panel. *)
+  let outside = ref "ACT"
+end
+
 (** What the player should know about a scene. [link] is for others to come. *)
 let show_status scene ~link =
   let status = find "status"
@@ -219,29 +243,25 @@ let show_status scene ~link =
   let before = Js.to_string (Js.Opt.get status##.textContent (fun () -> Js.string "")) in
   if String.concat "" parts <> before then write_all "span" status parts;
   let action = News.action scene in
-  write
-    act
-    (match action with
-     | Some Flip_breaker -> "FLIP"
-     | Some Drop_shelf -> "DROP SHELF"
-     | Some Lunge -> "LUNGE"
-     | None -> "ACT");
+  outside
+  := (match action with
+      | Some Flip_breaker -> "FLIP"
+      | Some Open_panel -> "OPEN"
+      | Some Drop_shelf -> "DROP SHELF"
+      | Some Lunge -> "LUNGE"
+      | None -> "ACT");
+  if not (is_inside ()) then write act !outside;
   (if Option.is_some action then add_class else remove_class) act "useful";
   match News.advice scene with
   | Some text when not
                    (has_fingers ()
-                    && List.exists
-                         (fun prefix -> String.starts_with ~prefix text)
-                         [ "SPACE"; "1 to 9" ]) ->
+                    && String.starts_with ~prefix:"SPACE" text) ->
     write advice text;
     show advice
   | Some _ | None -> hide advice
 ;;
 
 open struct
-  (* What is on the page, not to write it again. *)
-  let shown_plan : Plan.t option ref = ref None
-
   let picture_of_breakers lamps side =
     let flipped = Sides.flipped_by lamps side in
     let place side = (75 + (46 * Sides.dx side), 60 + (40 * Sides.dy side)) in
@@ -271,20 +291,27 @@ open struct
       (y + (20 * Sides.dy side))
   ;;
 
-  let picture_of_panel wiring =
-    let live = Wiring.live wiring in
-    let tile i =
+  let picture_of_panel { Board.panel; cursor } =
+    let cell i =
+      let { Puzzle.face; quarters; is_lit } = Panel.cell panel i in
       Printf.sprintf
-        {|<i data-tile="%d"%s><svg width="52" height="52" viewBox="0 0 52 52" style="transform:rotate(%ddeg)"><path class="wire" d="%s"/></svg><b>%d</b></i>|}
+        {|<i data-tile="%d" class="%s%s"><svg width="52" height="52" viewBox="0 0 52 52" style="transform:rotate(%ddeg)">%s</svg></i>|}
         i
-        (if List.mem i live then {| class="live"|} else "")
-        (90 * Wiring.quarters wiring i)
-        (if Wiring.is_bent wiring i then "M26 0V26H52" else "M0 26H52")
-        (i + 1)
+        (if is_lit then "live" else "")
+        (if cursor = Some i then " on" else "")
+        (90 * quarters)
+        (match face with
+         | Straight -> {|<path class="wire" d="M0 26H52"/>|}
+         | Bent -> {|<path class="wire" d="M26 0V26H52"/>|}
+         | Bulb -> {|<rect class="bulb" x="12" y="12" width="28" height="28" rx="6"/>|})
     in
+    let ends = {|<span class="end in"></span><span class="end out"></span>|} in
     Printf.sprintf
-      {|<div class="tiles"><span class="end in"></span>%s<span class="end out"></span></div>|}
-      (String.concat "" (List.init Wiring.tiles tile))
+      {|<h3>%s</h3><div class="tiles">%s%s</div><p>%s</p>|}
+      (Panel.title panel)
+      (String.concat "" (List.init Puzzle.cells cell))
+      (if Panel.has_ends panel then ends else "")
+      (if has_fingers () then "Tap, or walk away" else "SPACE, hold it to get out")
   ;;
 end
 
@@ -294,19 +321,22 @@ let show_plan (now : Plan.t option) =
   then (
     shown_plan := now;
     let plan = find "plan" in
-    match now with
+    (match now with
     | None -> hide plan
     | Some now ->
       (match now with
        | Breakers { lamps; side } -> plan##.innerHTML := Js.string (picture_of_breakers lamps side)
-       | Panel wiring ->
-         plan##.innerHTML := Js.string (picture_of_panel wiring);
-         (if Wiring.is_solved wiring then add_class else remove_class) plan "solved");
-      show plan)
+       | Panel look ->
+         plan##.innerHTML := Js.string (picture_of_panel look);
+         (if Panel.is_solved look.panel then add_class else remove_class) plan "solved");
+      show plan);
+    (* What is written elsewhere is about the outside. *)
+    write (find "act") (if is_inside () then "BACK" else !outside);
+    (if is_inside () then add_class else remove_class) (find "hud") "inside")
 ;;
 
-(** Calls [flip] when the player touches the breakers, and [turn] with the wire they touch. *)
-let on_plan ~flip ~turn =
+(** Calls [flip] when the player touches the breakers, and [press] with the cell they touch. *)
+let on_plan ~flip ~press =
   (* As soon as it is touched: a click would only come later. *)
   (find "plan")##.onpointerdown
   := Dom_html.handler (fun event ->
@@ -320,7 +350,7 @@ let on_plan ~flip ~turn =
      | Some (Panel _) ->
        Js.Opt.iter tile (fun (tile : Dom_html.element Js.t) ->
          let tile = Js.Opt.to_option (tile##getAttribute (Js.string "data-tile")) in
-         Option.iter turn (Option.bind tile (fun tile -> int_of_string_opt (Js.to_string tile))))
+         Option.iter press (Option.bind tile (fun tile -> int_of_string_opt (Js.to_string tile))))
      | None -> ());
     Js._false)
 ;;

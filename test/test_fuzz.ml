@@ -35,7 +35,8 @@ let is_update message =
   && tiles_are_known 22
   && message.[12] <= '\097'
   && message.[15] <= '\018'
-  && Int32.to_int (String.get_int32_be message 16) land 0xffffffff < 2 + (1 lsl 27)
+  && Option.is_some
+       (Repair.decode_task (Int32.to_int (String.get_int32_be message 16) land 0xffffffff))
   && message.[6] <= '\002'
   && message.[8] <= '\003'
   && Char.code message.[9] <= 27
@@ -151,17 +152,13 @@ let random_view () =
       View.Builder.set_scent builder way ~dx ~dy;
       Some (way, arc))
   in
-  let task =
+  let task : View.task =
     match int 3 with
-    | 0 -> View.No_task
-    | 1 ->
-      View.Builder.set_breaker builder;
-      Breaker
-    | _ ->
-      let wiring = Option.get (Wiring.of_int (int (1 lsl 27))) in
-      View.Builder.set_panel builder wiring;
-      Panel wiring
+    | 0 -> No_task
+    | 1 -> Breaker
+    | _ -> Panel (Panel.make rng (if int 2 = 0 then `Wires else `Fuses))
   in
+  View.Builder.set_task builder (Repair.encode_task task);
   List.iter (fun (x, y, tile) -> View.Builder.add builder ~x ~y tile) cells;
   let view = View.Builder.finish builder in
   let read = ref [] in

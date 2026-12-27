@@ -174,7 +174,9 @@ open struct
         drawing : drawing;
         status : string;
         mutable last : (shown * Mtime.t) option;
-        mutable board : Wiring.Board.t;
+        mutable board : Board.t;
+        (* Of the space bar. *)
+        mutable repeats : Repeats.t;
         (* Only the newest is worth drawing. With when it was received. *)
         latest : (shown * Mtime.t) Latest.t
       }
@@ -185,7 +187,8 @@ open struct
         drawing = start_drawing ();
         status;
         last = None;
-        board = Wiring.Board.none;
+        board = Board.none;
+        repeats = Repeats.none;
         latest = Latest.create ()
       }
     ;;
@@ -193,12 +196,22 @@ open struct
     let seconds time = Mtime.Span.to_float_ns (Mtime.span Mtime.min_stamp time) /. 1e9
     let now t = seconds (Eio.Time.Mono.now t.clock)
 
-    let turn t tile : Protocol.command option =
-      Option.map
-        (fun (board, turns) ->
-          t.board <- board;
-          Protocol.Wire turns)
-        (Wiring.Board.turn t.board tile ~now:(now t))
+    (* What a key does, and what is left of it for the server. *)
+    let obey t (command : Protocol.command) =
+      let now = now t in
+      let board, command =
+        match command with
+        | Act ->
+          let repeats, press = Repeats.press t.repeats ~now in
+          t.repeats <- repeats;
+          (match press with
+           | `Pressed -> Board.obey t.board Act ~now
+           | `Held since -> Board.hold t.board ~since ~now
+           | `Repeated -> (t.board, None))
+        | command -> Board.obey t.board command ~now
+      in
+      t.board <- board;
+      command
     ;;
 
     let show t shown =
@@ -215,12 +228,12 @@ open struct
         | Some (Standing _, _) | None -> (None, None)
       in
       let scene = Scene.of_view ?before view in
-      let wiring =
+      let panel =
         match (Scene.status scene).task with
-        | Panel wiring -> Some wiring
+        | Panel panel -> Some panel
         | No_task | Breaker -> None
       in
-      t.board <- Wiring.Board.next t.board wiring ~now:(seconds now);
+      t.board <- Board.next t.board panel ~now:(seconds now);
       let news =
         match (News.between before scene, old_news) with
         | Some text, _ ->
@@ -319,14 +332,12 @@ open struct
 
   type key =
     | Command of Protocol.command
-    | Turn of int  (** A tile of the panel. *)
     | Resize
 
   let rec next_key events =
     match Eio.Stream.take events with
     | `Key (`Arrow move, _) -> Command (Move move)
     | `Key (`ASCII ' ', _) -> Command Act
-    | `Key (`ASCII ('1' .. '9' as digit), _) -> Turn (Char.code digit - Char.code '1')
     | `Key (`Enter, _) -> Command Play_again
     | `Key (`Escape, []) | `Key (`ASCII 'C', [ `Ctrl ]) -> Command Quit
     | `Resize -> Resize
@@ -355,15 +366,13 @@ open struct
       in
       let rec send_commands () =
         match next_key events with
-        | Command Quit -> Quit
         | Command command ->
-          Ws.Client.send conn (Protocol.encode_command command);
-          send_commands ()
-        | Turn tile ->
-          Option.iter
-            (fun command -> Ws.Client.send conn (Protocol.encode_command command))
-            (Screen.turn screen tile);
-          send_commands ()
+          (match Screen.obey screen command with
+           | Some Quit -> Quit
+           | Some command ->
+             Ws.Client.send conn (Protocol.encode_command command);
+             send_commands ()
+           | None -> send_commands ())
         | Resize ->
           Screen.redraw screen;
           send_commands ()
@@ -423,14 +432,14 @@ let offline_game ~env config =
       and again = Latest.create () in
       let rec handle_keys () =
         match next_key events with
-        | Command Quit -> ()
         | Command command ->
-          Practice.obey practice command;
-          Latest.put again ();
-          handle_keys ()
-        | Turn tile ->
-          Option.iter (Practice.obey practice) (Screen.turn screen tile);
-          handle_keys ()
+          (match Screen.obey screen command with
+           | Some Quit -> ()
+           | Some command ->
+             Practice.obey practice command;
+             Latest.put again ();
+             handle_keys ()
+           | None -> handle_keys ())
         | Resize ->
           Screen.redraw screen;
           handle_keys ()

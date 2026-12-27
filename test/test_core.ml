@@ -385,7 +385,7 @@ let test_views () =
               | Generator ->
                 let generators = Iarray.to_list game.generators in
                 let is_here (g : Game.generator) = g.place = { x; y; z = pos.z } in
-                Generator { lamps = (List.find is_here generators).lamps }
+                Generator { lamps = Repair.lamps (List.find is_here generators).repair }
             in
             check "tile shown, even under someone" (tile = expected))
           !cells;
@@ -780,51 +780,130 @@ let test_sides () =
   done
 ;;
 
-let test_wiring () =
-  let longest = ref 0 in
-  for _ = 1 to 1000 do
-    let wiring = Wiring.make rng in
-    check "a number" (Wiring.of_int (Wiring.to_int wiring) = Some wiring);
-    check "not solved" (not (Wiring.is_solved wiring));
-    let solution = Wiring.solution wiring in
-    longest := max !longest (List.length solution);
-    check "some work" (List.length solution >= 4);
-    let steps = List.fold_left (fun all i -> Wiring.turn (List.hd all) i :: all) [ wiring ] solution in
-    check "it can be solved" (Wiring.is_solved (List.hd steps));
-    check "and not before" (not (List.exists Wiring.is_solved (List.tl steps)));
-    let live = Wiring.live (List.hd steps) in
-    check "from left to right" (List.mem 3 live && List.mem 5 live && List.length live >= 5);
-    let i = int 9 in
-    let turned = Wiring.turn wiring i in
-    check "only this one"
-      (List.for_all (fun j -> Wiring.is_bent turned j = Wiring.is_bent wiring j
-                              && (j = i) = (Wiring.quarters turned j <> Wiring.quarters wiring j))
-         (List.init 9 Fun.id));
-    check "a full turn" (Wiring.(turn (turn (turn turned i) i) i) = wiring);
-    let turns = Wiring.turns turned in
-    check "all at once" (Wiring.is_same_panel wiring turned && Wiring.with_turns wiring turns = turned);
-    check "sent" (Protocol.decode_command (Protocol.encode_command (Wire turns)) = Some (Wire turns));
-    (* What a client shows. *)
-    let open Wiring.Board in
-    let board = next none (Some wiring) ~now:10. in
-    check "shown" (look board ~now:12. = Some wiring);
-    let board, sent = Option.get (turn board i ~now:12.) in
-    check "at once" (look board ~now:12. = Some turned && sent = turns);
-    check "the server is late" (look (next board (Some wiring) ~now:12.4) ~now:12.4 = Some turned);
-    check "someone else turned it" (look (next board (Some wiring) ~now:14.) ~now:14. = Some wiring);
-    let away = next board None ~now:12.4 in
-    check "away" (look away ~now:12.4 = if Wiring.is_solved turned then Some turned else None);
-    let solved =
-      List.fold_left
-        (fun board i -> fst (Option.get (turn board i ~now:20.)))
-        (next none (Some wiring) ~now:20.)
-        solution
-    in
-    check "no more" (turn solved i ~now:20. = None);
-    let seen = next solved None ~now:20.5 in
-    check "for a moment" (look seen ~now:20.5 = Some (List.hd steps) && look seen ~now:21. = None)
-  done;
-  check (Printf.sprintf "tiny: %d turns" !longest) (!longest <= 17)
+(* What all puzzles have to be. *)
+let test_panels () =
+  let presses = ref [] in
+  List.iter
+    (fun kind ->
+      check "explained" (Panel.how kind <> "");
+      for _ = 1 to 1000 do
+        let panel = Panel.make rng kind in
+        check "a number" (Panel.of_int (Panel.to_int panel) = Some panel);
+        check "sent" (Protocol.(decode_command (encode_command (Panel panel))) = Some (Panel panel));
+        check "a task" (Repair.(decode_task (encode_task (Panel panel))) = Some (Panel panel));
+        check "a title that fits" (String.length (Panel.title panel) <= 20);
+        check "not solved" (not (Panel.is_solved panel));
+        let solution = Panel.solution panel in
+        check "some work" (List.length solution >= 3);
+        presses := (kind, List.length solution) :: !presses;
+        let steps = List.fold_left (fun all i -> Panel.press (List.hd all) i :: all) [ panel ] solution in
+        check "it can be solved" (Panel.is_solved (List.hd steps));
+        check "and not before" (not (List.exists Panel.is_solved (List.tl steps)));
+        check "in any order" (List.fold_left Panel.press panel (List.rev solution) = List.hd steps);
+        check "the same panel" (List.for_all (Panel.is_same panel) steps);
+        let cells = List.init Puzzle.cells in
+        for i = 0 to Puzzle.cells - 1 do
+          check "a press is seen" (cells (Panel.cell panel) <> cells (Panel.cell (Panel.press panel i)))
+        done
+      done)
+    [ `Wires; `Fuses ];
+  let longest kind = List.fold_left max 0 (List.filter_map (fun (k, n) -> if k = kind then Some n else None) !presses) in
+  let wires = longest `Wires
+  and fuses = longest `Fuses in
+  check (Printf.sprintf "tiny: %d and %d presses" wires fuses) (wires <= 17 && fuses <= 4);
+  check "not another one" (not (Panel.is_same (Panel.make rng `Wires) (Panel.make rng `Fuses)));
+  check "no such panel"
+    (Panel.of_int (-1) = None && Panel.of_int Panel.count = None && Panel.of_int (Panel.count - 1) = None);
+  (* Fuses light those next to them. *)
+  let lit panel = List.init 9 (fun i -> (Panel.cell panel i).is_lit) in
+  let panel = Panel.make rng `Fuses in
+  let changed i = List.map2 ( <> ) (lit panel) (lit (Panel.press panel i)) in
+  let only cells = List.init 9 (fun i -> List.mem i cells) in
+  check "in the middle" (changed 4 = only [ 1; 3; 4; 5; 7 ]);
+  check "in a corner" (changed 0 = only [ 0; 1; 3 ] && changed 8 = only [ 5; 7; 8 ]);
+  (* The current goes from left to right. *)
+  let panel = Repairer.solved (Panel.make rng `Wires) in
+  let is_lit i = (Panel.cell panel i).is_lit in
+  check "from left to right" (is_lit 3 && is_lit 5)
+;;
+
+(* Someone in front of a panel. *)
+let test_board () =
+  let open Board in
+  List.iter
+    (fun kind ->
+      for _ = 1 to 200 do
+        let panel = Panel.make rng kind in
+        let play t commands ~now =
+          List.fold_left
+            (fun (t, sent) command ->
+              let t, command = obey t command ~now in
+              (t, sent @ Option.to_list command))
+            (t, [])
+            commands
+        in
+        let all = [ Protocol.Move `Up; Act; Quit; Play_again ] in
+        check "there is no panel" (play none all ~now:0. = (none, all));
+        let there = next none (Some panel) ~now:10. in
+        check "closed" ((not (is_open there)) && look there ~now:10. = None);
+        let others = [ Protocol.Move `Up; Quit; Play_again ] in
+        check "it is only there" (play there others ~now:10. = (there, others));
+        let inside, sent = play there [ Act ] ~now:10. in
+        check "open" (is_open inside && sent = []);
+        check "in the middle" (look inside ~now:10. = Some { panel; cursor = Some 4 });
+        check "nothing to undo" (hold inside ~since:10. ~now:10.45 = (inside, None));
+        let steered, sent = play inside [ Move `Up; Move `Up; Move `Right; Act ] ~now:11. in
+        let pressed = Panel.press panel 2 in
+        check "steered" (look steered ~now:11. = Some { panel = pressed; cursor = Some 2 });
+        check "only the press is sent" (sent = [ Protocol.Panel pressed ]);
+        check "the server is late" (look (next steered (Some panel) ~now:11.4) ~now:11.4 = look steered ~now:11.);
+        let late = next steered (Some panel) ~now:13. in
+        check "it was changed" (look late ~now:13. = Some { panel; cursor = Some 2 });
+        (* Out, with a key that is held from now on. *)
+        let out, sent = play steered [ Act ] ~now:12. in
+        check "pressed" (sent = [ Protocol.Panel (Panel.press pressed 2) ]);
+        let out, sent = hold out ~since:12. ~now:12.45 in
+        check "that press is undone" (sent = Some (Panel pressed) && not (is_open out));
+        let out, _ = play out [ Act ] ~now:12.6 in
+        check "as it was" (look out ~now:12.6 = Some { panel = pressed; cursor = Some 4 });
+        let out, sent = play steered [ Quit; Quit ] ~now:12. in
+        check "one is for the panel" ((not (is_open out)) && sent = [ Protocol.Quit ]);
+        (* With fingers. *)
+        check "not from outside" (press there 3 ~now:12. = None);
+        check "nothing there" (press inside 9 ~now:12. = None && press inside (-1) ~now:12. = None);
+        let solved =
+          List.fold_left (fun t i -> fst (Option.get (press t i ~now:20.))) inside (Panel.solution panel)
+        in
+        check "solved" (not (is_open solved));
+        let shown = Some { panel = Repairer.solved panel; cursor = None } in
+        let gone = next solved None ~now:20.5 in
+        check "for a moment" (look gone ~now:20.5 = shown && look gone ~now:21. = None);
+        check "no more" (press solved 1 ~now:20. = None && snd (play solved [ Act ] ~now:20.) = []);
+        check "they can walk" (snd (play solved [ Move `Up ] ~now:20.) = [ Move `Up ]);
+        check "away" (next steered None ~now:12. = none)
+      done)
+    [ `Wires; `Fuses ]
+;;
+
+(* The space bar in a terminal, by when it comes. *)
+let test_repeats () =
+  let hear times =
+    List.fold_left
+      (fun (t, heard) now ->
+        let t, what = Repeats.press t ~now in
+        (t, heard @ [ what ]))
+      (Repeats.none, [])
+      times
+    |> snd
+  in
+  let held ~from ~delay ~every = from :: List.init 30 (fun i -> from +. delay +. (float i *. every)) in
+  check "taps" (List.for_all (( = ) `Pressed) (hear [ 0.; 0.15; 0.3; 1.; 5. ]));
+  List.iter
+    (fun (delay, every) ->
+      let heard = hear (0.5 :: 1. :: held ~from:2. ~delay ~every) in
+      check "held, once" (List.filteri (fun i _ -> i < 6) heard = [ `Pressed; `Pressed; `Pressed; `Pressed; `Repeated; `Held 2. ]);
+      check "then nothing" (List.for_all (( = ) `Repeated) (List.filteri (fun i _ -> i >= 6) heard)))
+    [ (0.25, 0.03); (0.4, 0.09); (0.66, 0.04) ]
 ;;
 
 (* Around a generator, in the middle of nowhere. *)
@@ -838,7 +917,7 @@ let test_breakers () =
   in
   let canvas = Game.canvas () in
   let sides_of = [ (1, Sides.Up, (5, 2)); (2, Right, (6, 3)); (3, Down, (5, 4)); (4, Left, (4, 3)) ] in
-  let lamps (game : Game.t) = (Iarray.get game.generators 0).lamps in
+  let lamps (game : Game.t) = Repair.lamps (Iarray.get game.generators 0).repair in
   let step ?(acts = []) ?(moves = []) game =
     Game.step
       game
@@ -923,7 +1002,7 @@ let test_lesson () =
         (match (step, Repairer.next view) with
          | Repair, Some (Go move) -> Practice.obey practice (Move move)
          | Repair, Some Flip -> Practice.obey practice Act
-         | Repair, Some (Turn turns) -> Practice.obey practice (Wire turns)
+         | Repair, Some (Put panel) -> Practice.obey practice (Panel panel)
          | Repair, None -> failwith "nothing to repair"
          | Drop_shelf, _ when drops && News.action (Scene.of_view view) = Some Drop_shelf ->
            Practice.obey practice Act
@@ -940,13 +1019,13 @@ let test_lesson () =
       let seen, ticks = learn ~repair ~drops:true () in
       check "all the steps, in order" (seen = Lesson.steps);
       check "tiny" (float ticks *. 0.5 < 30.))
-    [ `Breakers; `Panels ];
+    [ `Breakers; `Wires; `Fuses ];
   check "without the shelf" (fst (learn ~drops:false ()) = Lesson.steps)
 ;;
 
 let test_escape () =
   let rules =
-    rules { default with width = 12; height = 8; tick_delta = 1.; repair = `Panels }
+    rules { default with width = 12; height = 8; tick_delta = 1.; repair = `Wires }
   in
   let rows =
     [ "E..........."; "...........G"; "............"; "....G......."; "............";
@@ -989,7 +1068,7 @@ let test_escape () =
     Game.step
       game
       ~moves:(fun _ -> None)
-      ~wires:(fun i -> if i = id then Some (Wiring.turns wiring) else None)
+      ~panels:(fun i -> if i = id then Some wiring else None)
       ~elapsed:0.
   in
   check "two are needed" ((status game 1).needed = 2);
@@ -1002,8 +1081,8 @@ let test_escape () =
   check "zombies hear it" ((status game 4).hint = Some (Straight, -1, 0));
   check "close" ((status game 1).danger = 2);
   check "not for zombies" ((status game 4).danger = 0);
-  let turned = Wiring.turn wiring 0 in
-  let game = wire turned (wire ~id:2 (Wiring.turn wiring 8) game) in
+  let turned = Panel.press wiring 0 in
+  let game = wire turned (wire ~id:2 (Panel.press wiring 8) game) in
   let left = step game [ (1, `Left) ] in
   check "no noise when left" ((status left 4).hint = None && (status left 1).task = No_task);
   let back = step (wait 5 left) [ (1, `Right) ] in
@@ -1030,12 +1109,12 @@ let test_escape () =
     check "not yet" (game.still_needed = 2);
     let solve id =
       match Option.map (fun view -> (View.status view).task) (Game.view game canvas id) with
-      | Some (Panel wiring) -> Some (Wiring.turns (Repairer.solved wiring))
+      | Some (Panel wiring) -> Some (Repairer.solved wiring)
       | _ -> None
     in
     let wires = List.map (fun (p : Game.player) -> (p.id, solve p.id)) players in
     let game =
-      Game.step game ~moves:(fun _ -> None) ~wires:(fun id -> List.assoc id wires) ~elapsed:0.
+      Game.step game ~moves:(fun _ -> None) ~panels:(fun id -> List.assoc id wires) ~elapsed:0.
     in
     check "both work" (game.still_needed = 0);
     game
@@ -1649,7 +1728,7 @@ let test_objectives () =
         number_of_floor = 1 + int 2;
         staircases_per_floor = 1;
         map = `Open;
-        repair = (if int 2 = 0 then `Breakers else `Panels)
+        repair = [| `Breakers; `Wires; `Fuses |].(int 3)
       }
     in
     let game = ref (Game.start ~rng (rules config) (List.init 9 Fun.id)) in
@@ -1665,7 +1744,7 @@ let test_objectives () =
         List.iter
           (fun side ->
             let cell = { place with Level.x = place.Level.x + Sides.dx side; y = place.y + Sides.dy side } in
-            match Sides.get (find_generator !game place).lamps side with
+            match Sides.get (Repair.lamps (find_generator !game place).repair) side with
             | No_lamp -> ()
             | Dark | Lit as lamp ->
               check "someone can go there" (List.mem (Level.tile level cell) [ Empty; Shelf ]);
@@ -1740,10 +1819,10 @@ let test_objectives () =
           (function
             | View.Panel wiring, _ ->
               (match int 4 with
-               | 0 | 1 -> Some (Wiring.turns (Repairer.solved wiring))
-               | 2 -> Some (Wiring.turns (Wiring.turn wiring (int 9)))
+               | 0 | 1 -> Some (Repairer.solved wiring)
+               | 2 -> Some (Panel.press wiring (int 9))
                | _ -> None)
-            | _ -> if int 9 = 0 then Some (Wiring.turns (Wiring.make rng)) else None)
+            | _ -> if int 9 = 0 then Some (Panel.make rng `Wires) else None)
           tasks
       in
       let is_near place (p : Game.player) =
@@ -1767,7 +1846,7 @@ let test_objectives () =
            before
            ~moves
            ~acts:(List.nth wants)
-           ~wires:(List.nth wires)
+           ~panels:(List.nth wires)
            ~elapsed:(float !ticks);
       let new_zombies =
         List.filter
@@ -1915,7 +1994,7 @@ let test_objectives () =
             let near (g : Game.generator) =
               p.pos.z = g.place.z
               && abs (p.pos.x - g.place.x) + abs (p.pos.y - g.place.y) = 1
-              && not (Sides.works g.lamps)
+              && not (Repair.works g.repair)
             in
             match List.find_opt near (Iarray.to_list before.generators) with
             | Some first -> first.place = place
@@ -1934,7 +2013,8 @@ let test_objectives () =
                  (fun (dx, dy) ->
                    let cell = { place with Level.x = place.Level.x + dx; y = place.y + dy } in
                    match List.find_opt (fun (other, _) -> other = cell) lamps with
-                   | Some lamp when is_flipped lamp ->
+                   (* Nothing can stop it once it works. *)
+                   | Some lamp when is_flipped lamp && not (works place) ->
                      let now = lamps_of place in
                      let after = flip now cell in
                      if fewest 0 [ after ] < fewest 0 [ now ]
@@ -1947,23 +2027,17 @@ let test_objectives () =
                      List.iter (Hashtbl.add lamps_at place) (List.rev after)
                    | Some _ | None -> ())
                  order
-             | `Panels ->
+             | `Wires | `Fuses ->
                let now =
                  List.map
                    (fun ((cell, is_lit) as lamp) ->
                      let turned (p : Game.player) =
                        match (fst (List.nth tasks p.id), List.nth wires p.id) with
-                       | View.Panel wiring, Some turns when is_at lamp p && sees p ->
-                         Some (Wiring.is_solved (Wiring.with_turns wiring turns))
+                       | View.Panel wiring, Some panel when is_at lamp p && sees p ->
+                         Some (Panel.is_same wiring panel && Panel.is_solved panel)
                        | _ -> None
                      in
-                     (* The last one is right. *)
-                     let is_solved =
-                       List.fold_left
-                         (fun _ solved -> solved)
-                         false
-                         (List.filter_map turned before.players)
-                     in
+                     let is_solved = List.exists Fun.id (List.filter_map turned before.players) in
                      if is_solved && not is_lit then incr solved;
                      (cell, is_lit || is_solved))
                    lamps
@@ -2201,7 +2275,7 @@ let test_lifecycle () =
         | _, Running _ ->
           let moves _ = Some (List.nth [ `Up; `Down; `Left; `Right ] (int 4)) in
           let elapsed = float (int 8) in
-          continue (Lifecycle.tick t ~moves ~acts:(fun _ -> int 2 = 0) ~wires:(fun _ -> None) ~elapsed))
+          continue (Lifecycle.tick t ~moves ~acts:(fun _ -> int 2 = 0) ~panels:(fun _ -> None) ~elapsed))
     in
     go (Lifecycle.create (rules config)) ~last:[] 100
   done;
@@ -2462,7 +2536,9 @@ let () =
   test_game ();
   test_escape ();
   test_sides ();
-  test_wiring ();
+  test_panels ();
+  test_board ();
+  test_repeats ();
   test_breakers ();
   test_lesson ();
   test_stairs ();

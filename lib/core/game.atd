@@ -4,9 +4,9 @@ type theme_name <ocaml from="Theme"> = abstract
    the first four styles. *)
 type map = [ Rooms | Maze | Cave | Warehouse | Open | Mixed ]
 
-(* What humans do to a generator: flip the breakers around it, or turn the wires of its two
+(* What humans do to a generator: flip the breakers around it, or solve what is on its two
    panels. *)
-type repair = [ Breakers | Panels ]
+type repair = [ Breakers | Wires | Fuses ]
 
 type config =
   { human_view_radius : int;

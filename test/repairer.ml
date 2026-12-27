@@ -5,13 +5,13 @@ open Zamlbie_core
 type next =
   | Go of Game.move
   | Flip
-  | Turn of Wiring.turns
+  | Put of Panel.t
 
 let steps : (Game.move * (int * int)) list =
   [ (`Up, (0, -1)); (`Down, (0, 1)); (`Left, (-1, 0)); (`Right, (1, 0)) ]
 ;;
 
-let solved wiring = List.fold_left Wiring.turn wiring (Wiring.solution wiring)
+let solved panel = List.fold_left Panel.press panel (Panel.solution panel)
 
 (* None if there is no broken generator around, or nothing to do. *)
 let next view =
@@ -38,7 +38,7 @@ let next view =
     let solution = Sides.solution lamps in
     let dark = List.filter (fun side -> Sides.get lamps side = Dark) Sides.all in
     (match task with
-     | Panel wiring -> Some (Turn (Wiring.turns (solved wiring)))
+     | Panel panel -> Some (Put (solved panel))
      | Breaker when List.exists is_here solution -> Some Flip
      | Breaker | No_task ->
        (* One can only tell which it is from next to it. *)

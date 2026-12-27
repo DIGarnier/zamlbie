@@ -87,7 +87,13 @@ h2 { font-size: .8rem; font-weight: 400; color: var(--dim); }
 #plan .tiles { display: grid; grid-template-columns: repeat(3, 52px); gap: 3px; padding: 0 10px; position: relative; }
 #plan .tiles i { position: relative; width: 52px; height: 52px; background: #14211f; border-radius: 3px; }
 #plan .tiles i:hover { background: #1d302d; }
-#plan .tiles b { position: absolute; left: 4px; top: 1px; font: 11px/1.2 ui-monospace, monospace; color: var(--dim); }
+#plan .tiles i.on { background: #2a4a52; box-shadow: 0 0 0 2px var(--pale); z-index: 1; }
+#plan h3, #plan p { text-align: center; font-size: .8rem; font-weight: 400; color: var(--dim); }
+#plan h3 { color: var(--pale); margin-bottom: 6px; }
+#plan p { margin-top: 6px; }
+#plan .bulb { fill: #6b1418; stroke: #a01b20; stroke-width: 2; }
+#plan .live .bulb { fill: var(--gold); stroke: #fff1b8; }
+.inside #advice { display: none; }
 #plan .wire { fill: none; stroke: #6d7f7c; stroke-width: 12; }
 #plan .live .wire { stroke: var(--gold); }
 #plan .end { position: absolute; top: 50%; width: 9px; height: 14px; margin-top: -7px; background: var(--gold); }
@@ -131,6 +137,7 @@ h2 { font-size: .8rem; font-weight: 400; color: var(--dim); }
 @media (pointer: coarse) {
   #keys { display: none; }
   #joystick.on { opacity: 1; }
+  #plan .tiles i.on { background: #14211f; box-shadow: none; }
   #act {
     display: block; position: fixed; right: max(20px, env(safe-area-inset-right));
     bottom: max(28px, calc(env(safe-area-inset-bottom) + 12px)); width: 92px; height: 92px;
@@ -207,18 +214,15 @@ h2 { font-size: .8rem; font-weight: 400; color: var(--dim); }
             <option value="Maze">Maze</option><option value="Cave">Cave</option>
             <option value="Warehouse">Warehouse</option>
           </select>
-          <select id="repair" aria-label="Generators">
-            <option value="Breakers" selected>Breakers</option>
-            <option value="Panels">Wiring panels</option>
-          </select>
+          <select id="repair" aria-label="Generators"></select>
         </div>
         <div class="row">
           <button id="create" class="main">Create</button>
           <button id="practise">Practise</button>
         </div>
         <button id="learn">How to play</button>
-        <p id="keys"><b>Arrows</b> or <b>WASD</b> to walk, <b>space</b> to flip a breaker, drop a
-          shelf or lunge, <b>1</b> to <b>9</b> or a click to turn a wire, <b>esc</b> to leave.</p>
+        <p id="keys"><b>Arrows</b> or <b>WASD</b> to walk, <b>space</b> to repair, drop a shelf or
+          lunge, <b>esc</b> to leave.</p>
       </div>
     </div>
   </div>
