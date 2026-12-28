@@ -273,7 +273,7 @@ You can customize various aspects of the game when creating a new session:
 | `--human-view-radius`    | Vision radius for human players (the screen shows 10 cells) | 10      |
 | `--zombie-view-radius`   | Vision radius for zombie players     | 8       |
 | `--max-player-count`     | Number of players, at least 2 online | 2       |
-| `--time-limit`           | Game time limit in seconds           | 180     |
+| `--time-limit`           | Game time limit in seconds           | 300     |
 | `--tick-delta`           | Time between game updates in seconds | 0.5     |
 | `--map`                  | What floors look like: `rooms`, `maze`, `cave`, `warehouse`, `open`, or `mixed` for a different one of the first four on each | mixed   |
 | `--repair` / `-r`        | How generators are [repaired](#repairs): `breakers` or `wires`          | breakers |
