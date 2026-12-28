@@ -153,6 +153,19 @@ include (struct
     else no_way
   ;;
 
+  let find_all t wanted =
+    let wanted = to_char wanted
+    and all = ref [] in
+    for i = String.length t.tiles - 1 downto 0 do
+      if t.tiles.[i] = wanted
+      then
+        all
+        := { x = i mod t.width; y = i / t.width mod t.height; z = i / (t.width * t.height) }
+           :: !all
+    done;
+    Iarray.of_list !all
+  ;;
+
   let[@inline] [@zero_alloc] get t ~x ~y ~z =
     if x >= 0 && x < t.width && y >= 0 && y < t.height && z >= 0 && z < t.floors
     then of_char t.tiles.[(((z * t.height) + y) * t.width) + x]
@@ -174,6 +187,9 @@ sig
   (** Defined everywhere: [Outside] if there is no such cell. *)
   val get : t -> x:int -> y:int -> z:int -> tile
   [@@zero_alloc]
+
+  (** Where there is such a tile, floor by floor and row by row. *)
+  val find_all : t -> tile -> pos iarray
 
   (** From each cell to the nearest of some. *)
   type distances
@@ -223,19 +239,6 @@ let next_to pos (move : move) =
   | `Down -> { pos with y = pos.y + 1 }
   | `Left -> { pos with x = pos.x - 1 }
   | `Right -> { pos with x = pos.x + 1 }
-;;
-
-(** Where there is such a tile. *)
-let find_all t wanted =
-  let all = ref [] in
-  for z = t.floors - 1 downto 0 do
-    for y = t.height - 1 downto 0 do
-      for x = t.width - 1 downto 0 do
-        if get t ~x ~y ~z = wanted then all := { x; y; z } :: !all
-      done
-    done
-  done;
-  Iarray.of_list !all
 ;;
 
 (** Where a player who walks onto this cell ends up. In a generated level, staircases lead to

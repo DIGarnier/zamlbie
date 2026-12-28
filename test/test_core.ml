@@ -65,25 +65,28 @@ let positions (level : Level.t) =
             List.init level.width (fun x -> { Level.x; y; z })))))
 ;;
 
-(* How far each cell is from [start], without taking any staircase. *)
-let distances (level : Level.t) (start : Level.pos) =
-  let distances = Hashtbl.create 64
-  and queue = Queue.create () in
-  let reach distance pos =
-    if List.mem (Level.tile level pos) [ Empty; Shelf ] && not (Hashtbl.mem distances pos)
-    then (
-      Hashtbl.add distances pos distance;
-      Queue.push pos queue)
+(* The cells of its floor that are [up_to] steps away from [start] at most, without taking any
+   staircase: how many there are, and whether one of them is. *)
+let near ?(up_to = max_int) (level : Level.t) (start : Level.pos) =
+  let is_near = Array.make (level.width * level.height) false
+  and count = ref 0 in
+  let index ({ x; y; _ } : Level.pos) = (y * level.width) + x in
+  let reach pos =
+    match Level.tile level pos with
+    | (Empty | Shelf) when not is_near.(index pos) ->
+      is_near.(index pos) <- true;
+      incr count;
+      [ pos ]
+    | _ -> []
   in
-  reach 0 start;
-  while not (Queue.is_empty queue) do
-    let ({ x; y; _ } : Level.pos) as pos = Queue.pop queue in
-    let distance = Hashtbl.find distances pos + 1 in
-    List.iter
-      (reach distance)
-      [ { pos with x = x - 1 }; { pos with x = x + 1 }; { pos with y = y - 1 }; { pos with y = y + 1 } ]
-  done;
-  distances
+  let next_to (pos : Level.pos) =
+    List.concat_map (fun move -> reach (Level.next_to pos move)) [ `Left; `Right; `Up; `Down ]
+  in
+  let rec spread cells steps =
+    if cells <> [] && steps < up_to then spread (List.concat_map next_to cells) (steps + 1)
+  in
+  spread (reach start) 0;
+  (!count, fun pos -> is_near.(index pos))
 ;;
 
 (* Nobody is ever locked in, nor cut off from a staircase. *)
@@ -117,10 +120,14 @@ let test_ways () =
       then
         check "no generator out of reach" (not (Iarray.exists is_here (all Generator)));
       let cells = List.filter (fun (pos : Level.pos) -> pos.z = z) (positions level) in
-      let is_empty pos = List.mem (Level.tile level pos) [ Empty; Shelf ] in
+      let is_empty pos =
+        match Level.tile level pos with
+        | Empty | Shelf -> true
+        | _ -> false
+      in
       let empty = List.filter is_empty cells in
-      let from_first = distances level (List.hd empty) in
-      check "a floor is in one piece" (Hashtbl.length from_first = List.length empty);
+      let connected, _ = near level (List.hd empty) in
+      check "a floor is in one piece" (connected = List.length empty);
       List.iter
         (fun ({ Level.x; y; _ } as pos) ->
           let left = { pos with x = x - 1 }
@@ -166,7 +173,7 @@ let test_ways () =
               if is_empty a && is_empty b
               then (
                 incr loops;
-                check "a way around walls" (Hashtbl.find (distances level a) b <= 14))
+                check "a way around walls" (snd (near level a ~up_to:14) b))
             in
             check_way left right;
             check_way above below
@@ -1869,6 +1876,8 @@ let test_objectives () =
     (* When a human last left each cell. *)
     let left = Hashtbl.create 64 in
     let ticks = ref 0 in
+    let look game = Array.init 9 (Game.view game canvas) in
+    let views = ref (look !game) in
     while (not (Game.is_over !game)) && !ticks < 200 do
       incr ticks;
       let before = !game in
@@ -1886,7 +1895,7 @@ let test_objectives () =
       in
       let task_of id =
         Option.fold
-          (Game.view before canvas id)
+          !views.(id)
           ~none:(View.No_task, None)
           ~some:(fun view -> ((View.status view).task, Repairer.next view))
       in
@@ -1932,6 +1941,7 @@ let test_objectives () =
            ~acts:(List.nth wants)
            ~panels:(List.nth wires)
            ~elapsed:(float !ticks);
+      views := look !game;
       let new_zombies =
         List.filter
           (fun (p : Game.player) ->
@@ -2003,7 +2013,7 @@ let test_objectives () =
           and most = List.length (List.filter (fun h -> touches h z) new_zombies) in
           let all = (Game.result !game z.id).catches in
           let news = all - catches.(z.id) in
-          let view = Option.get (Game.view !game canvas z.id) in
+          let view = Option.get !views.(z.id) in
           check "they are told" ((View.status view).catches = all);
           let was_zombie = (Option.get (find before z.id)).role = Zombie in
           check "catches" (news <= most && (news >= certain || not was_zombie));
@@ -2164,7 +2174,7 @@ let test_objectives () =
         (fun (p : Game.player) ->
           let same = List.filter (fun (q : Game.player) -> q.id = p.id) !game.players in
           check "inside once" (List.length same = 1 && not (List.mem p.id !game.escaped));
-          let view = Option.get (Game.view !game canvas p.id) in
+          let view = Option.get !views.(p.id) in
           let status = View.status view in
           let is_open = !game.still_needed = 0 in
           View.iter view ~f:(fun ~x ~y tile ->
@@ -2277,7 +2287,17 @@ let test_lifecycle () =
   and hurried = ref 0
   and turns = ref 0 in
   for _ = 1 to 3000 do
-    let config = { (random_config ()) with max_player_count = 2 + int 3; time_limit = 6 } in
+    (* The smallest map: they take the longest to make, and don't matter here. *)
+    let config =
+      { default with
+        width = 8;
+        height = 8;
+        number_of_floor = 1;
+        map = `Open;
+        max_player_count = 2 + int 3;
+        time_limit = 6
+      }
+    in
     let seats = config.max_player_count in
     let players = Lifecycle.players in
     let check_state (type state) (t : state Lifecycle.t) =
@@ -2741,40 +2761,43 @@ let test_waiting () =
 ;;
 
 let () =
-  test_scheduler ();
-  test_recap ();
-  test_waiting ();
-  test_usable_cores ();
-  test_servers ();
-  test_rules ();
-  test_get ();
-  test_levels ();
-  test_ways ();
-  test_views ();
-  test_windows ();
-  test_largest_view ();
-  test_game ();
-  test_escape ();
-  test_sides ();
-  test_panels ();
-  test_board ();
-  test_repeats ();
-  test_breakers ();
-  test_lesson ();
-  test_stairs ();
-  test_barricades ();
-  test_lunges ();
-  test_daylight ();
-  test_objectives ();
-  test_arrows ();
-  test_ties ();
-  test_seed ();
-  test_places ();
-  test_scent ();
-  test_symmetry ();
-  test_steps ();
-  test_variety ();
-  test_lifecycle ();
-  test_protocol ();
-  print_endline "core: all checks passed"
+  (* The longest first, so that nothing waits for them at the end. *)
+  Parallel.run
+    "core"
+    [ ("objectives", test_objectives);
+      ("variety", test_variety);
+      ("ways", test_ways);
+      ("places", test_places);
+      ("lifecycle", test_lifecycle);
+      ("levels", test_levels);
+      ("scheduler", test_scheduler);
+      ("recap", test_recap);
+      ("waiting", test_waiting);
+      ("usable_cores", test_usable_cores);
+      ("servers", test_servers);
+      ("rules", test_rules);
+      ("get", test_get);
+      ("views", test_views);
+      ("windows", test_windows);
+      ("largest_view", test_largest_view);
+      ("game", test_game);
+      ("escape", test_escape);
+      ("sides", test_sides);
+      ("panels", test_panels);
+      ("board", test_board);
+      ("repeats", test_repeats);
+      ("breakers", test_breakers);
+      ("lesson", test_lesson);
+      ("stairs", test_stairs);
+      ("barricades", test_barricades);
+      ("lunges", test_lunges);
+      ("daylight", test_daylight);
+      ("arrows", test_arrows);
+      ("ties", test_ties);
+      ("seed", test_seed);
+      ("scent", test_scent);
+      ("symmetry", test_symmetry);
+      ("steps", test_steps);
+      ("protocol", test_protocol)
+    ]
 ;;

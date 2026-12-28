@@ -110,7 +110,7 @@ end = struct
   type t =
     { width : int;
       height : int;
-      pixels : Theme.color array;
+      colors : Color.t array;  (** Two for each pixel. *)
       quarters : Color.t array;
       is_whole : bool
     }
@@ -124,12 +124,7 @@ end = struct
     let height = Picture.height picture in
     Display.clear display ~columns:width ~rows:(height / 2);
     Picture.show picture display;
-    let pixel i =
-      let color dx = Picture.get picture ~x:((2 * (i mod width)) + dx) ~y:(i / width) in
-      let left = color 0
-      and right = color 1 in
-      let mean channel = (channel left + channel right + 1) / 2 in
-      { Theme.r = mean Color.red; g = mean Color.green; b = mean Color.blue }
+    let color i = Picture.get picture ~x:(i mod (2 * width)) ~y:(i / (2 * width))
     and quarter i =
       let x = i mod (2 * width)
       and y = i / (2 * width) in
@@ -138,7 +133,7 @@ end = struct
     in
     { width;
       height;
-      pixels = Array.init (width * height) pixel;
+      colors = Array.init (2 * width * height) color;
       quarters = Array.init (4 * width * (height / 2)) quarter;
       is_whole = Picture.is_whole picture scene
     }
@@ -146,7 +141,13 @@ end = struct
 
   let width t = t.width
   let height t = t.height
-  let pixel t ~x ~y = t.pixels.((y * t.width) + x)
+
+  let pixel t ~x ~y =
+    let i = 2 * ((y * t.width) + x) in
+    let mean channel = (channel t.colors.(i) + channel t.colors.(i + 1) + 1) / 2 in
+    { Theme.r = mean Color.red; g = mean Color.green; b = mean Color.blue }
+  ;;
+
   let quarter t ~x ~y = t.quarters.((y * 2 * t.width) + x)
   let is_same a b = a = b
   let is_whole t = t.is_whole
@@ -190,9 +191,13 @@ let random_cells () =
   !cells
 ;;
 
-let test_nothing_is_hidden () =
+let test_nothing_is_hidden ~part () =
+  (* For each part to try others. *)
+  for _ = 1 to part * 1_000_000 do
+    ignore (Random.State.bits rng : int)
+  done;
   let least = Hashtbl.create 50 in
-  for _ = 1 to 700 do
+  for _ = 1 to 175 do
     let cells = random_cells () in
     let floor = int 50 in
     (* Even in the dark, among stains and red lights. *)
@@ -730,9 +735,14 @@ let test_usual_terminal () =
 ;;
 
 (* Where everyone came from, given who was seen before and now. *)
+(* Another game in the same lab, which takes long to draw. *)
+let lab = scene [ ((0, 0), Human) ]
+
 let origins ?(floor = 0) ~moved before now =
   let characters = List.map (fun (position, role) -> (position, (role : View.tile))) in
-  let before = scene (((0, 0), View.Human) :: characters before) in
+  let before =
+    Scene.of_view ~before:lab (view (((0, 0), View.Human) :: characters before))
+  in
   let now = view ~floor ~moved (((0, 0), Human) :: characters now) in
   Scene.characters (Scene.of_view ~before now)
   |> List.map (fun ({ x; y; from_x; from_y; _ } : Scene.character) ->
@@ -1185,41 +1195,28 @@ let test_people () =
   check "as a zombie too" (differ (zombie ~is_player:true) (zombie ~is_player:false) > 2)
 ;;
 
-(* At the same time, as some take long. *)
-let in_parallel groups =
-  let start group =
-    match Unix.fork () with
-    | 0 ->
-      group ();
-      exit 0
-    | pid -> pid
-  in
-  let is_ok pid = snd (Unix.waitpid [] pid) = Unix.WEXITED 0 in
-  check "all groups of tests" (List.for_all is_ok (List.map start groups))
-;;
-
 let () =
-  in_parallel
-    [ test_nothing_is_hidden;
-      (fun () ->
-        test_memory ();
-        test_news ();
-        test_moves ();
-        test_gliding ();
-        test_fading ();
-        test_see_through ();
-        test_in_front_of_stairs ());
-      (fun () ->
-        test_people ();
-        test_lamps ();
-        test_heartbeat ();
-        test_scent ();
-        test_lab ();
-        test_unseen_is_dark ();
-        test_any_size ();
-        test_crop ();
-        test_light_is_smooth ();
-        test_usual_terminal ())
-    ];
-  print_endline "picture: all checks passed"
+  let hidden part = (Printf.sprintf "nothing is hidden, %d" part, test_nothing_is_hidden ~part) in
+  (* The longest first, so that nothing waits for them at the end. *)
+  Parallel.run
+    "picture"
+    [ hidden 0; hidden 1; hidden 2; hidden 3;
+      ("memory", test_memory);
+      ("moves", test_moves);
+      ("usual_terminal", test_usual_terminal);
+      ("lab", test_lab);
+      ("heartbeat", test_heartbeat);
+      ("lamps", test_lamps);
+      ("news", test_news);
+      ("gliding", test_gliding);
+      ("fading", test_fading);
+      ("see_through", test_see_through);
+      ("in_front_of_stairs", test_in_front_of_stairs);
+      ("people", test_people);
+      ("scent", test_scent);
+      ("unseen_is_dark", test_unseen_is_dark);
+      ("any_size", test_any_size);
+      ("crop", test_crop);
+      ("light_is_smooth", test_light_is_smooth)
+    ]
 ;;

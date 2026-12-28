@@ -9,11 +9,12 @@ FROM digarnier/oxcaml-dev:5.4.0-ox9-js@sha256:e2603b61e25169cdc8a491a5939a3c095e
 WORKDIR /src
 COPY . .
 
-FROM source AS test
-RUN dune build @default @runtest
-
 FROM source AS build
 RUN dune build --profile release bin/main_server.exe
+
+# Goes on from there, so that nothing is compiled twice.
+FROM build AS test
+RUN dune build --profile release @default @runtest
 
 # The page alone, for a site of its own: docker build --target page --output <directory> .
 FROM scratch AS page
