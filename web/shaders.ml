@@ -234,6 +234,36 @@ void main() {
 |}
 ;;
 
+(* A round light on the screen, see {!Glow.stairs}. *)
+let around_a_place =
+  precision
+  ^ {|
+uniform vec2 middle;                 // both from -1 to 1 on the screen
+uniform vec2 radius;
+out vec2 at;
+void main() {
+  at = vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2. - 1.;
+  vec2 position = middle + at * radius;
+  gl_Position = vec4(position.x, -position.y, 0., 1.);
+}
+|}
+;;
+
+let light_around =
+  precision
+  ^ {|
+in vec2 at;
+uniform float strength;
+uniform vec3 color;
+out vec4 result;
+void main() {
+  float far = length(at);
+  float k = strength * (0.3 + 0.7 * smoothstep(0.1, 0.45, far)) * (1. - smoothstep(0.45, 1., far));
+  result = vec4(color * k, k);
+}
+|}
+;;
+
 (* See {!Glow}, which does the same in a terminal. *)
 let glow =
   precision

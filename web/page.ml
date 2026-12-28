@@ -521,7 +521,7 @@ let show_recap (standing : Standing.t) =
   (* Practice has no points. *)
   if standing.next.here > 0
   then (
-    Option.iter (write_points News.Plain) (Recap.gain standing);
+    write_points News.Plain (Recap.gain standing);
     Option.iter (write_points News.Plain) (Recap.total standing));
   (if standing.next.is_ready then hide else show) (find "again");
   write (find "next-game") (Waiting.next_game standing.next ~waited:0);

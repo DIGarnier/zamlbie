@@ -334,6 +334,28 @@ include (struct
     Person.draw role ~is_player (fun pixel -> paint ~is_solid:false pixel) [@nontail]
   ;;
 
+  let draw_stairs t scene ~age ~time =
+    Glow.stairs scene ~age ~time (fun ~strength (x, y) ->
+      let reach = Float.to_int Glow.radius_of_stairs in
+      (* Pixels are half as wide as high. *)
+      for down = -(reach / 2) to reach / 2 do
+        for across = -reach to reach do
+          let distance = Float.hypot (float across +. 0.5) (2. *. (float down +. 0.5)) in
+          let opacity = strength *. Glow.halo_of_stairs distance in
+          if opacity > 0.004
+          then
+            paint
+              t
+              ~x
+              ~y
+              ~dx:((cell_width / 2) + across)
+              ~dy:((cell_height / 2) + down)
+              ~opacity
+              (Glow.light_of_stairs ())
+        done
+      done)
+  ;;
+
   let draw t ?(progress = 1.) ?(age = Glow.fades) ?(time = 0.) scene ~columns ~height =
     let player = on_the_way ~progress (Scene.player scene) in
     start t ~columns ~height ~player;
@@ -373,6 +395,7 @@ include (struct
           then draw_character t ~progress character)
         characters
     done;
+    draw_stairs t scene ~age ~time;
     Glow.draw_heartbeat t.canvas scene ~age ~time;
     Glow.draw_scents t.canvas scene ~age ~time
   ;;

@@ -35,9 +35,10 @@ and how it looks are the same for the server, terminals and browsers. The client
 - `News` compares two scenes to tell what just happened: who the player is when the game
   starts, that they were caught, that the exits are open.
 - `Tile` paints a cell, and `Person` someone. What is made of many cells is drawn as one
-  thing: walls bend around rooms, panes share a frame, and racks touch. Walls are dark with a
-  bright outline, for rooms to read like a floor plan even where the light is poor, and
-  glass is a bright blue pane in them.
+  thing: walls join, panes share a frame, and racks touch. Walls are dark and the floor is
+  light, for rooms to read like a floor plan even where the light is poor. The edge of a wall
+  catches the light above its front, which is darker and throws a shadow: it stands on the
+  floor, however small it is. Glass is a bright blue pane in it.
 - `Picture` puts them together and lights them, for terminals. A wall is drawn low when the
   player sees what is behind it, so nothing that was sent is ever hidden. People are partly
   transparent in front of things that matter, such as generators, but only on stairs, not in
@@ -90,7 +91,8 @@ The letters are drawn as dots in `web/font/glyphs.txt`. After a change there,
 `Backdrop` shows the scenes behind the menu and at the end of a game: a still picture at
 first, then the same one moving, unless the player prefers less motion. The programs in
 `web/art/make` draw them all, body by body, wide for computers and tall for phones. After a
-change there, `python3 web/art/make/scenes.py` makes them again. It needs numpy and Pillow.
+change there, `python3 web/art/make/scenes.py` makes them again. It needs numpy and Pillow. The zombie in the
+tabs of browsers is drawn dot by dot in `favicon.py`.
 
 `Device` stops browsers from treating the game as a page: nothing zooms, no menu opens under
 a thumb, the screen of a phone stays on during a game, and going back leads to the menu, not
@@ -192,13 +194,13 @@ Every message is a byte telling what it is, followed by its content
 | `W` waiting | what the first game waits for, in 9 bytes: whether the player is ready (`R` or `-`), then 4 numbers of 16 bits: how many are there, for how many seats, how many are ready, and in how many seconds the game starts (65535 if it waits for someone). Sent again when any of it changes. A `U` means that it has started |
 | `G` standing | game over: what became of the player (`E`scaped, `I`nfected, `L`eft behind, or first `Z`ombie), then 7 numbers of 16 bits: how many escaped, were infected and were left behind, how many humans the player caught, the games played, their points, and the most points anyone has. Then what the next game waits for, as in `W` |
 
-The status is what players know besides what they see, in 14 bytes: whether they play or
+The status is what players know besides what they see, in 16 bytes: whether they play or
 watch, the generators to repair, how close danger is, which way noise comes from, the seconds left
 (16 bits), the tile they stand on, how many humans they caught, in how many seconds the
-daylight gets them out, what they smell, and the breaker or the whole panel in front of them (4
-bytes). As the client must never be told where things are,
+daylight gets them out, what they smell, the breaker or the whole panel in front of them (4
+bytes), and how far the staircase to take is, for a lost zombie (2 bytes). As the client must never be told where things are,
 danger is only a number from 0 to 3, noise is in one of 8 directions, sometimes by a
-staircase, and a scent is one of 6.
+staircase, and a scent is one of 6. Only that staircase has a place.
 
 The client sends `u`, `d`, `l` or `r` to move, `b` to pull a breaker, drop a
 shelf or lunge, `w` and a number to say how the panel in front of them is now, `p` to
@@ -421,7 +423,8 @@ game must not let them.
 11. **Lost** zombies smell the nearest human: after 15 seconds without noise or anyone close,
     and as often as long as that lasts, red smoke drifts in from the edge of the screen for 2
     seconds. It comes from one of six arcs, so it only tells roughly where to look, and the last line says
-    if it is upstairs or downstairs. The arc is then towards the staircase
+    if it is upstairs or downstairs. The arc is then towards the staircase, which glows
+    for as long as they are lost, even where they have never been, if it is within 10 cells
 
 Nobody tells humans where to go: looking for generators and exits is their game, with what
 they remember of the lab. An exit that is shut has a red frame, and a green one once it is open.
@@ -489,7 +492,7 @@ after two players have. It is on a new map, and someone else is the first zombie
 gets their turn.
 
 Escaping is worth two points, and each human caught one, for those who were infected too.
-Points add up from game to game.
+Points add up from game to game, and players read what they got theirs for.
 
 ### Maps
 

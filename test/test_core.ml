@@ -1677,6 +1677,7 @@ let test_scent () =
   let at id (role : Game.role) x y z = { Game.id; role; pos = { x; y; z } } in
   let canvas = Game.canvas () in
   let scent game id = (View.status (Option.get (Game.view game canvas id))).scent in
+  let stairs game id = (View.status (Option.get (Game.view game canvas id))).stairs in
   let zombie = at 1 Zombie 10 10 0 in
   (* What each tick brings to who doesn't move. *)
   let wait ?(until = 40) players =
@@ -1723,6 +1724,28 @@ let test_scent () =
     "downstairs, by the closest"
     (smelled (wait [ at 1 Zombie 13 10 1; at 2 Human 1 1 0 ]) = [ (By_stairs_down, Right) ]);
   check "not for humans" (smelled (wait [ at 1 Human 10 10 0; at 2 Zombie 19 10 0 ]) = []);
+  (* The staircase to take stays, once they are lost, but only if it could show. *)
+  let glows players =
+    let rec go game tick =
+      if tick > 40
+      then []
+      else (
+        let game = step game [] in
+        let now = stairs game 1 in
+        (tick, now) :: go game (tick + 1))
+    in
+    go (Game.make_unsafe rules level players) 1
+  in
+  let is_there place players =
+    List.for_all
+      (fun (tick, stairs) -> stairs = if tick >= 16 then Some place else None)
+      (glows players)
+  and is_never players = List.for_all (fun (_, stairs) -> stairs = None) (glows players) in
+  check "stairs up" (is_there (-8, 0) [ zombie; at 2 Human 19 10 1 ]);
+  check "stairs down" (is_there (4, 0) [ at 1 Zombie 13 10 1; at 2 Human 1 1 0 ]);
+  check "none on the same floor" (is_never [ zombie; at 2 Human 19 11 0 ]);
+  check "too far to show" (is_never [ at 1 Zombie 13 10 0; at 2 Human 19 10 1 ]);
+  check "nor for humans" (is_never [ at 1 Human 10 10 0; at 2 Zombie 19 10 1 ]);
   (* Meeting someone starts it all again. *)
   let game = ref (Game.make_unsafe rules level [ at 1 Zombie 10 10 0; at 2 Human 15 10 0 ]) in
   let go moves = game := step !game moves in
@@ -2852,14 +2875,21 @@ let test_recap () =
       (Recap.is_won standing
        = if fate = First_zombie
          then result.escaped = 0
+         else if fate = Infected
+         then result.catches > 0 && result.escaped = 0
          else List.for_all (fun { Recap.is_out; _ } -> is_out) yours);
     check
       "all the same end"
-      ((Recap.title standing = "None got out!") = (fate = First_zombie && result.escaped = 0));
-    let gained = Game.points result in
-    (match Recap.gain standing with
-     | None -> check "nothing gained" (gained = 0)
-     | Some text -> check "gained" (gained > 0 && contains text (Printf.sprintf "+%d" gained)));
+      ((Recap.title standing = "None got out!")
+       = (result.escaped = 0 && (fate = First_zombie || (fate = Infected && result.catches > 0))));
+    check
+      "caught, and nothing else"
+      ((Recap.title standing = "They got you!") = (fate = Infected && result.catches = 0));
+    let gained = Game.points result
+    and gain = Recap.gain standing in
+    check "gained" (String.starts_with gain ~prefix:(Printf.sprintf "+%d: " gained));
+    check "what for" (contains gain "you caught" = (result.catches > 0));
+    check "or what to do" (gained > 0 || contains gain "catch");
     match Recap.total standing with
     | None ->
       check "nothing to add" (standing.best = 0 || (standing.round = 1 && points = standing.best))

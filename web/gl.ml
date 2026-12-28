@@ -40,6 +40,7 @@ module Program : sig
   val set_texture : t -> string -> slot:int -> unit
   val set : t -> string -> float -> unit
   val set_pair : t -> string -> float -> float -> unit
+  val set_color : t -> string -> Light.t -> unit
 end = struct
   type nonrec t =
     { gl : t;
@@ -95,6 +96,12 @@ end = struct
   let set_texture t name ~slot = t.gl##uniform1i (location t name) slot
   let set t name x = t.gl##uniform1f (location t name) (number x)
   let set_pair t name x y = t.gl##uniform2f (location t name) (number x) (number y)
+
+  let set_color t name color =
+    let #(r, g, b) = Light.channels color in
+    let channel x = number (x /. 255.) in
+    t.gl##uniform3f (location t name) (channel r) (channel g) (channel b)
+  ;;
 end
 
 module Texture : sig

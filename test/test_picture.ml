@@ -43,6 +43,7 @@ let view
   ?(countdown = 0)
   ?(under = View.Floor)
   ?scent
+  ?stairs
   ?noise
   ?task
   cells
@@ -55,6 +56,7 @@ let view
   View.Builder.set_elsewhere builder ~seed ~place;
   Option.iter (fun (dx, dy) -> View.Builder.set_moved builder ~dx ~dy) moved;
   Option.iter (fun (way, dx, dy) -> View.Builder.set_scent builder way ~dx ~dy) scent;
+  Option.iter (fun (x, y) -> View.Builder.set_stairs builder ~x ~y) stairs;
   Option.iter (fun (way, dx, dy) -> View.Builder.set_noise builder way ~dx ~dy) noise;
   (match (task : View.task option) with
    | None -> ()
@@ -484,6 +486,45 @@ let test_scent () =
     check "not in the next game" (at other_game 0. = 0.)
   in
   List.iter try_size [ (80, 46); (200, 100); (60, 90) ]
+;;
+
+(* The staircase to take glows, even in the dark: around it and nowhere else. *)
+let test_glowing_stairs () =
+  let zombie = [ ((0, 0), View.Zombie) ] and still = (0, 0) in
+  let width = 120 and height = 70 in
+  let draw ?age ?(time = 0.) scene = Shot.draw ?age ~time scene ~width ~height in
+  let without = Scene.of_view (view zombie) in
+  let dark = draw without in
+  let light ?(right = 0) picture (cell_x, cell_y) =
+    let x = ((width - 6) / 2) + (6 * cell_x) + 3 + right
+    and y = (height / 2) + (4 * cell_y) + 2 in
+    (Shot.pixel picture ~x ~y).b - (Shot.pixel dark ~x ~y).b
+  in
+  List.iter
+    (fun ((x, y) as place) ->
+      let comes = Scene.of_view ~before:without (view ~moved:still ~stairs:place zombie) in
+      let shines ?age ?time scene at = light (draw ?age ?time scene) at in
+      List.iter
+        (fun time ->
+          (* Around the steps more than on them. *)
+          let here = shines ~time comes place
+          and beside = light ~right:3 (draw ~time comes) place in
+          check (Printf.sprintf "it glows: %d %d" here beside) (here > 20 && beside > here + 30);
+          List.iter
+            (fun (dx, dy) -> check "only there" (shines ~time comes (x + dx, y + dy) = 0))
+            [ (3, 0); (-3, 0); (0, 3); (0, -3) ])
+        [ 0.; 0.4; 0.75; 1e6 ];
+      check "it breathes" (shines ~time:0.75 comes place > shines ~time:0. comes place + 20);
+      check "comes" (shines ~age:0. comes place = 0);
+      (* It stays where it is as they walk. *)
+      let next = (x - 1, y) in
+      let stays = Scene.of_view ~before:comes (view ~moved:(1, 0) ~stairs:next zombie) in
+      check "stays" (shines ~age:0. stays next = shines stays next && shines stays next > 30);
+      let goes = Scene.of_view ~before:stays (view ~moved:still zombie) in
+      check "goes" (shines ~age:0. goes next > 30 && shines goes next = 0);
+      let upstairs = Scene.of_view ~before:stays (view ~floor:1 ~moved:still zombie) in
+      check "not on another floor" (shines ~age:0. upstairs next = 0))
+    [ (4, 0); (-5, 3); (3, -4) ]
 ;;
 
 (* The lab falls apart as time goes by, and its lights stay where they are. *)
@@ -942,6 +983,63 @@ let test_ways () =
   done
 ;;
 
+(* A block in the middle of a room stands on the floor: it isn't a hole in it. And walls take
+   nothing from the cells next to them, even in the corners of rooms. *)
+let test_blocks () =
+  let me = ((0, 0), View.Human) in
+  let around f =
+    List.concat_map
+      (fun y -> List.filter_map (fun x -> if (x, y) = (0, 0) then None else Some ((x, y), f x y))
+                  [ -4; -3; -2; -1; 0; 1; 2; 3; 4 ])
+      [ -3; -2; -1; 0; 1; 2; 3 ]
+  in
+  let light_at picture ~cell:(cell_x, cell_y) dx dy =
+    let left = ((width - 6) / 2) + (6 * cell_x)
+    and top = (height / 2) + (4 * cell_y) in
+    let { Theme.r; g; b } = Shot.pixel picture ~x:(left + dx) ~y:(top + dy) in
+    r + g + b
+  in
+  for floor = 0 to 3 do
+    List.iter
+      (fun ((_, y) as cell) ->
+        let is_block x' y' = (x', y') = cell in
+        let cells = me :: around (fun x' y' -> if is_block x' y' then View.Wall else Floor) in
+        let seen = scene ~floor cells in
+        let later before = Scene.of_view ~before (view ~floor ~moved:(0, 0) [ me ]) in
+        let bare = scene ~floor (me :: around (fun _ _ -> View.Floor)) in
+        List.iter
+          (fun (scene, without) ->
+            let at = light_at (draw scene) ~cell in
+            (* From the top of it to the floor in front, in the middle. *)
+            let top = at 3 1
+            and rim = at 3 2
+            and front = at 3 3
+            and shadow = at 3 4
+            and ground = light_at (draw without) ~cell 3 4 in
+            let rises = Printf.sprintf "floor %d, %d: %d %d %d %d %d" floor y top rim front shadow ground in
+            check ("its edge catches the light, " ^ rises) (rim * 4 > top * 5);
+            check ("its front is dark, " ^ rises) (front * 10 < rim * 7);
+            check ("it has a shadow, " ^ rises) (shadow * 10 < ground * 8 && shadow > front))
+          [ (seen, bare); (later seen, later bare) ])
+      [ (2, 1); (-3, -1); (3, -2) ];
+    let room = me :: around (fun x y -> if abs x > 2 || abs y > 2 then View.Wall else Floor) in
+    let picture = draw (scene ~floor room) in
+    List.iter
+      (fun ((x, y) as cell) ->
+        let dark = ref 0 in
+        for dy = 0 to 3 do
+          for dx = 0 to 5 do
+            let here = light_at picture ~cell dx dy
+            and wall = light_at picture ~cell:(x + Int.compare x 0, y) 3 dy in
+            if here * 10 < wall * 13 then incr dark
+          done
+        done;
+        (* There is a shadow along the wall. *)
+        check (Printf.sprintf "the corner is floor: %d pixels are not" !dark) (!dark <= 8))
+      [ (-2, -2); (2, -2); (-2, 2); (2, 2) ]
+  done
+;;
+
 (* A walk through real games: what the scene remembers must be what was last seen in each
    place, found here with the positions that the client is never told. *)
 let test_memory () =
@@ -1141,6 +1239,19 @@ let test_news () =
   let at_side (tile : View.tile) = [ ((0, 1), tile) ] in
   check "nothing on this side"
     (advice Human (at_side (generator 2)) = Some "Dark: below, left");
+  (* Panels come in pairs: they say which one is left, or both. *)
+  let left (sides : (Sides.side * Sides.lamp) list) =
+    let lamps = List.fold_left (fun t (side, lamp) -> Sides.set t side lamp) Sides.none sides in
+    advice Human (at_side (Generator { lamps }))
+  in
+  check "above" (left [ (Up, Dark); (Down, Lit) ] = Some "Fix the panel above");
+  check "below" (left [ (Up, Lit); (Down, Dark) ] = Some "Fix the panel below");
+  check "left" (left [ (Left, Dark); (Right, Lit) ] = Some "Fix the left panel");
+  check "right" (left [ (Left, Lit); (Right, Dark) ] = Some "Fix the right panel");
+  check
+    "both"
+    (left [ (Left, Dark); (Right, Dark) ] = Some "Fix left and right"
+     && left [ (Up, Dark); (Down, Dark) ] = Some "Fix above and below");
   check "repaired" (advice Human (at_side working) = None);
   check
     "no need to any more"
@@ -1280,10 +1391,12 @@ let () =
       ("gliding", test_gliding);
       ("fading", test_fading);
       ("ways", test_ways);
+      ("blocks", test_blocks);
       ("see_through", test_see_through);
       ("in_front_of_stairs", test_in_front_of_stairs);
       ("people", test_people);
       ("scent", test_scent);
+      ("glowing_stairs", test_glowing_stairs);
       ("unseen_is_dark", test_unseen_is_dark);
       ("any_size", test_any_size);
       ("crop", test_crop);

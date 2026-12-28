@@ -12,6 +12,7 @@ from concurrent.futures import ProcessPoolExecutor
 import numpy as np
 from PIL import Image
 import body
+import favicon
 
 here = os.path.dirname(os.path.abspath(__file__))
 frame_ms = 75
@@ -453,5 +454,6 @@ if __name__ == "__main__":
         jobs = [pool.submit(save, name, list(frames), directory) for name, frames in saving]
         if "title-wide" in chosen:
             jobs.append(pool.submit(save_icons, directory))
+            jobs.append(pool.submit(favicon.save, directory))
         for done in jobs:
             done.result()

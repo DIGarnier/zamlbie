@@ -9,7 +9,7 @@
 
 (** Changes when a client and a server of before and after can't play together. So must the
     one in servers.json, which tells old clients. *)
-let version = 4
+let version = 5
 
 type joining = private Joining_phase
 type playing = private Playing_phase

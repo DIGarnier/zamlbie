@@ -316,10 +316,8 @@ open struct
         Printf.sprintf "%d %s" count (String.lowercase_ascii word)
       in
       [ Recap.title standing; String.concat ", " (List.map group (Recap.groups standing)) ]
-      @ Option.to_list (Recap.catches standing)
-      @ (match Recap.gain standing with
-         | Some gain -> [ ""; gain ]
-         | None -> [])
+      @ (* Practice has no points. *)
+      (if standing.next.here > 0 then [ ""; Recap.gain standing ] else [])
       @ Option.to_list (Recap.total standing)
       @ [ "";
           Waiting.next_game standing.next ~waited;

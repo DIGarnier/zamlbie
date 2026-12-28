@@ -4,22 +4,24 @@ open struct
   let count n what = Printf.sprintf "%d %s%s" n what (if n = 1 then "" else "s")
 end
 
-(** How the game ended for the player. *)
-let title ({ result = { fate; escaped; infected; left_behind; _ }; _ } : Standing.t) =
+(** How the game ended for the player. Those who were caught, and then caught someone, are
+    zombies like the first one. *)
+let title ({ result = { fate; escaped; infected; left_behind; catches }; _ } : Standing.t) =
   match fate with
   | Escaped -> "You escaped!"
-  | Infected -> "Infected!"
+  | Infected when catches = 0 -> "They got you!"
   | Left_behind -> "Trapped!"
-  | First_zombie when escaped = 0 -> "None got out!"
-  | First_zombie when infected + left_behind = 0 -> "They all got away"
-  | First_zombie -> "Some got away"
+  | (Infected | First_zombie) when escaped = 0 -> "None got out!"
+  | First_zombie when infected + left_behind = 0 -> "They all got out"
+  | Infected | First_zombie -> "Some got out"
 ;;
 
 (** Whether that is good news. *)
 let is_won ({ result; _ } : Standing.t) =
   match result.fate with
   | Escaped -> true
-  | Infected | Left_behind -> false
+  | Left_behind -> false
+  | Infected -> result.catches > 0 && result.escaped = 0
   | First_zombie -> result.escaped = 0
 ;;
 
@@ -44,14 +46,19 @@ let groups ({ result = { fate; escaped; infected; left_behind; _ }; _ } : Standi
     ]
 ;;
 
-let catches ({ result = { catches; _ }; _ } : Standing.t) =
-  if catches > 0 then Some ("You caught " ^ count catches "human") else None
-;;
-
-(** The points of this game. *)
+(** The points of this game, and what for. *)
 let gain ({ result; _ } : Standing.t) =
-  let points = Game.points result in
-  if points > 0 then Some ("+" ^ count points "point") else None
+  let why =
+    match (result.fate, result.catches) with
+    | Escaped, _ -> "you got out"
+    | (Infected | First_zombie), 1 -> "you caught one"
+    | (Infected | First_zombie), catches when catches > 0 ->
+      Printf.sprintf "you caught %d" catches
+    | First_zombie, _ -> "catch them"
+    | (Infected | Left_behind), _ -> "escape or catch"
+  in
+  Printf.sprintf "+%d: %s" (Game.points result) why
+;;
 
 (** The points of all games. After the first one, there is nothing to add for who leads. *)
 let total ({ round; points; best; _ } : Standing.t) =

@@ -121,6 +121,16 @@ open struct
         | Dark, Right -> Some "right")
       Sides.all
   ;;
+
+  (* Panels come in pairs, one in front of the other. Breakers can be on more sides. *)
+  let what_is_left lamps =
+    match (dark lamps, Sides.with_lamps lamps) with
+    | [ (("left" | "right") as side) ], [ _; _ ] -> Printf.sprintf "Fix the %s panel" side
+    | [ side ], [ _; _ ] -> "Fix the panel " ^ side
+    | [ _; _ ], [ _; _ ] ->
+      if Sides.get lamps Up = Dark then "Fix above and below" else "Fix left and right"
+    | sides, _ -> "Dark: " ^ String.concat ", " sides
+  ;;
 end
 
 (** What the player is doing, or could do, where they are now. *)
@@ -153,7 +163,7 @@ let advice scene =
     then Some (Printf.sprintf "Safe here, out in %d s" countdown)
     else (
       match generator scene with
-      | Some (lamps, _) when needed > 0 -> Some ("Dark: " ^ String.concat ", " (dark lamps))
+      | Some (lamps, _) when needed > 0 -> Some (what_is_left lamps)
       | None when is_near scene sides ~what:(( = ) Scene.Exit_closed) ->
         Some (Printf.sprintf "Exit shut: fix %d" needed)
       | Some _ | None -> None)

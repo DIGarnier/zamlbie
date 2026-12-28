@@ -76,6 +76,9 @@ type status =
     scent : (way * arc) option;
     (** Where a lost zombie smells the nearest human, through walls. If it is on another floor
         it is where the staircase is. *)
+    stairs : (int * int) option;
+    (** The staircase that takes a lost zombie closer to that human, from where they are. Only
+        if it is close enough to show, and for as long as they are lost. *)
     seconds_left : int;  (** Before the time is up. *)
     under : tile;  (** What the player stands on, where the view shows the player. *)
     catches : int;  (** How many humans they have infected in this game. *)
@@ -126,7 +129,7 @@ include (struct
   (* The floor, the motion as two signed 16 bit numbers, and the status: a byte for each of
      the stage, what is needed, the danger and the noise, then the time as 16 bits, and a byte
      for each of what is under the player, their catches, their countdown and the scent. The
-     task is in 4 bytes. Then 3 bytes per visible cell: its position relative to the player, as
+     task is in 4 bytes, and the staircase to take in two signed ones. Then 3 bytes per visible cell: its position relative to the player, as
      two signed bytes, and its tile. Then the same for everyone who stands on one, starting
      with the player. *)
   type t = string
@@ -141,7 +144,8 @@ include (struct
   let at_countdown = 13
   let at_scent = 14
   let at_task = 15
-  let header = 19
+  let at_stairs = 19
+  let header = 21
   let cell_size = 3
   let shelf = 10
   let tracks = shelf + planks
@@ -258,6 +262,18 @@ include (struct
       ((String.get_uint16_be t at_task lsl 16) lor String.get_uint16_be t (at_task + 2))
   ;;
 
+  (* Nobody has to be told about the one they are on: this is for none. *)
+  let stairs t =
+    match (String.get_int8 t at_stairs, String.get_int8 t (at_stairs + 1)) with
+    | 0, 0 -> None
+    | x, y -> Some (x, y)
+  ;;
+
+  let[@inline] is_near ~x ~y =
+    let[@inline] fits i = i >= -max_offset && i <= max_offset in
+    fits x && fits y
+  ;;
+
   let to_string t = t
 
   let places = pattern_width * pattern_depth
@@ -287,6 +303,7 @@ include (struct
        && Option.is_some (noise_of_int (Char.code s.[at_noise]))
        && Option.is_some (scent_of_int (Char.code s.[at_scent]))
        && Option.is_some (task s)
+       && Option.fold (stairs s) ~none:true ~some:(fun (x, y) -> is_near ~x ~y)
        && Option.is_some (tile_of_int (Char.code s.[at_under]))
        && Seq.for_all is_valid (Seq.init cells Fun.id)
     then Some s
@@ -302,6 +319,7 @@ include (struct
       danger = byte at_danger;
       noise = Option.get (noise_of_int (byte at_noise));
       scent = Option.get (scent_of_int (byte at_scent));
+      stairs = stairs t;
       seconds_left = String.get_uint16_be t at_seconds;
       under = Option.get (tile_of_int (byte at_under));
       catches = byte at_catches;
@@ -364,6 +382,12 @@ include (struct
       set_byte t at_scent (int_of_scent way (arc_towards ~dx ~dy)) ~max:255
     ;;
 
+    let[@zero_alloc] set_stairs t ~x ~y =
+      if not (is_near ~x ~y) then invalid_arg "View.Builder.set_stairs";
+      Bytes.set_int8 t.bytes (headroom + at_stairs) x;
+      Bytes.set_int8 t.bytes (headroom + at_stairs + 1) y
+    ;;
+
     let[@zero_alloc] set_task t i =
       Bytes.set_uint16_be t.bytes (headroom + at_task) (i lsr 16);
       Bytes.set_uint16_be t.bytes (headroom + at_task + 2) (i land 0xffff)
@@ -392,8 +416,7 @@ include (struct
     ;;
 
     let[@zero_alloc] add_byte t ~x ~y tile =
-      if x < -max_offset || x > max_offset || y < -max_offset || y > max_offset
-      then invalid_arg "View.Builder.add";
+      if not (is_near ~x ~y) then invalid_arg "View.Builder.add";
       let at = t.at in
       Bytes.set t.bytes at (Char.unsafe_chr (x land 255));
       Bytes.set t.bytes (at + 1) (Char.unsafe_chr (y land 255));
@@ -449,7 +472,7 @@ sig
     val create : max_cells:int -> t
 
     (** Unless set, the motion is [Elsewhere] with only zeros, the status is to play on the
-        floor with no time left, and there is no noise, no scent and no task. *)
+        floor with no time left, and there is no noise, no scent, no stairs and no task. *)
     val start : t -> floor:int -> unit [@@zero_alloc]
 
     val set_elsewhere : t -> seed:int -> place:int -> unit [@@zero_alloc]
@@ -470,6 +493,10 @@ sig
 
     (** From how many cells away it comes. *)
     val set_scent : t -> way -> dx:int -> dy:int -> unit [@@zero_alloc]
+
+    (** Up to {!max_offset} cells away. There, right under the player, it is the same as
+        none. *)
+    val set_stairs : t -> x:int -> y:int -> unit [@@zero_alloc]
 
     (** The task, as encoded by {!Repair}. *)
     val set_task : t -> int -> unit [@@zero_alloc]
