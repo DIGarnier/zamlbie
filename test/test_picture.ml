@@ -1162,6 +1162,29 @@ let test_news () =
     (line ~needed:0 ~countdown:4 ~under:Daylight Human [])
 ;;
 
+(* As they are on the page, out of the lab. *)
+let test_people () =
+  let picture role ~is_player =
+    let pixels = Hashtbl.create 64 in
+    Person.iter role ~is_player (fun ~x ~y color ->
+      check "inside" (x >= 0 && x < Person.width && y >= 0 && y < Person.height);
+      check "once" (not (Hashtbl.mem pixels (x, y)));
+      Hashtbl.add pixels (x, y) (Color.to_bits color));
+    check "someone" (Hashtbl.length pixels > 20);
+    pixels
+  in
+  let differ a b =
+    Hashtbl.fold
+      (fun place color n -> if Hashtbl.find_opt b place = Some color then n else n + 1)
+      a
+      0
+  in
+  let human = picture Human and zombie = picture Zombie in
+  check "zombies look different" (differ (human ~is_player:false) (zombie ~is_player:false) > 8);
+  check "the player stands out" (differ (human ~is_player:true) (human ~is_player:false) > 4);
+  check "as a zombie too" (differ (zombie ~is_player:true) (zombie ~is_player:false) > 2)
+;;
+
 (* At the same time, as some take long. *)
 let in_parallel groups =
   let start group =
@@ -1187,6 +1210,7 @@ let () =
         test_see_through ();
         test_in_front_of_stairs ());
       (fun () ->
+        test_people ();
         test_lamps ();
         test_heartbeat ();
         test_scent ();

@@ -6,6 +6,7 @@
  (libraries
   zamlbie
   zamlbie_core
+  web_files
   ws
   httpc
   httpun

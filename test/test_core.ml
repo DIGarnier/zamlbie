@@ -2645,8 +2645,105 @@ let test_usable_cores () =
   check "nonsense" (List.for_all (fun text -> v2 text = 8) [ ""; "1"; "a b"; "0 0"; "5 0"; "1 2 3" ])
 ;;
 
+let contains text part =
+  let length = String.length part in
+  let rec from i =
+    i + length <= String.length text && (String.sub text i length = part || from (i + 1))
+  in
+  from 0
+;;
+
+(* What players read between two games, for any end of a game. *)
+let test_recap () =
+  for _ = 1 to 20_000 do
+    let fate = [| Game.Escaped; Infected; Left_behind; First_zombie |].(int 4) in
+    let some is_theirs = int 4 + if is_theirs then 1 else 0 in
+    let result : Game.result =
+      { fate;
+        escaped = some (fate = Escaped);
+        infected = some (fate = Infected);
+        left_behind = some (fate = Left_behind);
+        catches = (if fate = Escaped || fate = Left_behind then 0 else int 3)
+      }
+    in
+    let points = Game.points result + int 5 in
+    let next : Waiting.t =
+      { here = 1; seats = 4; ready = 0; is_ready = false; starts_in = None }
+    in
+    let standing : Standing.t =
+      { result; round = 1 + int 3; points; best = points + int 3; next }
+    in
+    let groups = Recap.groups standing in
+    let sum = List.fold_left (fun sum { Recap.count; _ } -> sum + count) 0 in
+    check "every human is somewhere" (sum groups = result.escaped + result.infected + result.left_behind);
+    check "only those who are" (List.for_all (fun { Recap.count; _ } -> count > 0) groups);
+    check "out" (sum (List.filter (fun { Recap.is_out; _ } -> is_out) groups) = result.escaped);
+    check
+      "zombies"
+      (sum (List.filter (fun { Recap.role; _ } -> role = Zombie) groups) = result.infected);
+    let yours = List.filter (fun { Recap.is_yours; _ } -> is_yours) groups in
+    check "the player is in one" (List.length yours = if fate = First_zombie then 0 else 1);
+    check
+      "good news"
+      (Recap.is_won standing
+       = if fate = First_zombie
+         then result.escaped = 0
+         else List.for_all (fun { Recap.is_out; _ } -> is_out) yours);
+    check
+      "all the same end"
+      ((Recap.title standing = "None got out!") = (fate = First_zombie && result.escaped = 0));
+    let gained = Game.points result in
+    (match Recap.gain standing with
+     | None -> check "nothing gained" (gained = 0)
+     | Some text -> check "gained" (gained > 0 && contains text (Printf.sprintf "+%d" gained)));
+    match Recap.total standing with
+    | None -> check "nothing to add" (standing.round = 1 && points = standing.best)
+    | Some text ->
+      check "their points" (contains text (string_of_int points));
+      check "and the best" (contains text (string_of_int standing.best) || points = standing.best);
+      check "who leads" (contains text "the best!" = (points = standing.best))
+  done
+;;
+
+let test_waiting () =
+  for _ = 1 to 20_000 do
+    let seats = 2 + int 11 in
+    let here = 1 + int seats in
+    let ready = int (here + 1) in
+    let is_ready = ready > 0 && int 2 = 0 in
+    let starts_in = if ready > 0 && int 2 = 0 then Some (int 21) else None in
+    let waiting : Waiting.t = { here; seats; ready; is_ready; starts_in } in
+    check "can ask" (Waiting.can_ask waiting = (here > 1 && not is_ready));
+    let waited = int 30 in
+    let left = Waiting.seconds_left waiting ~waited in
+    check "known at first" (Waiting.seconds_left waiting ~waited:0 = starts_in);
+    (match (left, Waiting.seconds_left waiting ~waited:(waited + 1)) with
+     | Some left, Some later -> check "counts down" (later = Int.max 0 (left - 1) && left >= 0)
+     | None, None -> ()
+     | _ -> failwith "forgets when it starts");
+    let first = Waiting.first_game waiting ~waited
+    and next = Waiting.next_game waiting ~waited in
+    let count text = contains text (Printf.sprintf "%d of " ready) in
+    (match left with
+     | Some left ->
+       check "when" (contains first (Printf.sprintf " %d s" left));
+       check "when, afterwards" (here = 1 || contains next (Printf.sprintf " %d s" left))
+     | None ->
+       check "no time" (not (contains first " s" || contains next " s"));
+       (* Or else they don't know that it only depends on the others. *)
+       check "what is missing" (count first || here = 1 || not is_ready));
+    check "how many are ready" (here = 1 || count next)
+  done;
+  let nobody : Waiting.t =
+    { here = 0; seats = 1; ready = 0; is_ready = false; starts_in = None }
+  in
+  check "practice" (contains (Waiting.next_game nobody ~waited:0) "practice")
+;;
+
 let () =
   test_scheduler ();
+  test_recap ();
+  test_waiting ();
   test_usable_cores ();
   test_servers ();
   test_rules ();
