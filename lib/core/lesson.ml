@@ -145,7 +145,10 @@ let explain step ~(repair : Game_t.repair) ~has_fingers ~can_act ~is_open =
   | Go_to_generator ->
     "Go to the generator: it opens the exit"
   | Repair when not can_act ->
-    "Stand beside the generator, where a lamp is dark"
+    (match repair with
+     | `Breakers -> "Stand right beside the generator, not at its corner"
+     (* These sides are drawn from the seed of the game above. *)
+     | #Panel.kind -> "It has a panel above and one below. Stand right there")
   | Repair ->
     Repair.explain repair ~has_fingers ~is_open
   | Drop_shelf ->

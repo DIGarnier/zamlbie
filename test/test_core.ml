@@ -1194,7 +1194,13 @@ let test_lesson () =
       check "all the steps, in order" (seen = Lesson.steps);
       check "tiny" (float ticks *. 0.5 < 30.))
     [ `Breakers; `Wires ];
-  check "without the shelf" (fst (learn ~drops:false ()) = Lesson.steps)
+  check "without the shelf" (fst (learn ~drops:false ()) = Lesson.steps);
+  let lamps = Repair.lamps (Iarray.get (Lesson.game `Wires ()).generators 0).repair in
+  check "panels where it says"
+    (List.for_all
+       (fun (side : Sides.side) ->
+         (Sides.get lamps side = Dark) = (side = Up || side = Down))
+       Sides.all)
 ;;
 
 let test_escape () =
