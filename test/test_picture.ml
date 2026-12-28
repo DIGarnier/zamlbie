@@ -1000,7 +1000,13 @@ let test_memory () =
              | Some (move, _, _) when id = 0 && int 3 = 0 -> Some move
              | Some _ | None -> Explorer.next ~rng scene)
         in
-        game := Game.step !game ~moves ~acts:(fun id -> int 5 = 0 || List.assoc id repairs = Some Pull) ~elapsed:0.;
+        let acts id = int 5 = 0 || List.assoc id repairs = Some Pull
+        and panels id =
+          match List.assoc id repairs with
+          | Some (Put panel) -> Some panel
+          | _ -> None
+        in
+        game := Game.step !game ~moves ~acts ~panels ~elapsed:0.;
         walk (count - 1)
     in
     walk 160
@@ -1068,6 +1074,27 @@ let test_news () =
   let out = view ~stage:Watching human in
   check "out" (has "escaped" (between (view human) out));
   check "someone else to watch" (between out out = None);
+  let panel = Panel.make rng `Wires in
+  let at task = view ~moved:(0, 0) ~task (cells Human ~around:[ ((0, 1), generator 2) ]) in
+  let board =
+    let there = Board.next Board.none (Some panel) ~now:0. in
+    fst (Board.obey there Act ~now:0.)
+  in
+  let leave board task =
+    News.between ~board (Some (Scene.of_view (at (Panel panel)))) (Scene.of_view (at task))
+  in
+  let turned = fst (Option.get (Board.press board 4 ~now:0.)) in
+  check "it scrambled" (has "scrambled" (leave turned No_task));
+  check "in front of them" (has "scrambled" (leave turned (Panel (Panel.make rng `Wires))));
+  check "still at it" (leave turned (Panel (Panel.press panel 4)) = None);
+  check "they only looked" (leave board No_task = None);
+  let solved =
+    List.fold_left
+      (fun board i -> fst (Option.get (Board.press board i ~now:0.)))
+      board
+      (Panel.solution panel)
+  in
+  check "they did it" (leave solved No_task = None);
   let advice ?under (role : View.tile) around = News.advice (Scene.of_view (view ?under (cells ~around role))) in
   let at_side (tile : View.tile) = [ ((0, 1), tile) ] in
   check "nothing on this side"

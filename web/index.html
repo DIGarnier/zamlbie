@@ -215,6 +215,13 @@ label input:focus-visible + .tape { outline: 2px solid var(--pale); outline-offs
   #status :nth-child(2):nth-last-child(3) { display: none; }
   #noise { --far: 8%; }
 }
+/* A phone on its side: next to the choices rather than over them, for all to fit. */
+@media (max-height: 500px) {
+  legend { float: left; align-self: center; margin: 0; font-size: 16px; }
+  fieldset { gap: 4px; }
+  .over { gap: 10px; padding-bottom: 10px; }
+  #hud:has(#plan:not([hidden])) #lesson { left: 260px; }
+}
 @media (pointer: coarse) {
   button, label .tape { padding-top: calc(6 * var(--dot)); padding-bottom: calc(4 * var(--dot)); }
   #leave { padding: 6px 10px 2px; }
@@ -327,6 +334,11 @@ label input:focus-visible + .tape { outline: 2px solid var(--pale); outline-offs
     <label><input type="radio" name="map" value="Maze"><span class="tape">Maze</span></label>
     <label><input type="radio" name="map" value="Cave"><span class="tape">Cave</span></label>
     <label><input type="radio" name="map" value="Warehouse"><span class="tape">Warehouse</span></label>
+  </fieldset>
+  <fieldset>
+    <legend>Repairs</legend>
+    <label><input type="radio" name="repair" value="wires" checked><span class="tape">Wires</span></label>
+    <label><input type="radio" name="repair" value="breakers"><span class="tape">Breakers</span></label>
   </fieldset>
   <div class="play">
     <button id="create" class="green big tilted">Create</button>

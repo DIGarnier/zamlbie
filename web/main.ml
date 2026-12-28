@@ -59,6 +59,7 @@ open struct
       | Panel panel -> Some panel
       | No_task | Breaker _ -> None
     in
+    let news = News.between ~board:t.board before scene in
     t.board <- Board.next t.board panel ~now;
     Page.show_status scene;
     (match t.session with
@@ -67,8 +68,9 @@ open struct
          (Practice.lesson practice)
          ~repair:Rules.default_config.repair
          ~can_act:(Option.is_some (News.action scene))
+         ~is_open:(Board.is_open t.board)
      | Some (Looking | Online _ | Alone _) | None ->
-       Option.iter Page.show_news (News.between before scene));
+       Option.iter Page.show_news news);
     Option.iter Controls.next_view t.controls
   ;;
 

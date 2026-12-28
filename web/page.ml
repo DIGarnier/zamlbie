@@ -157,8 +157,14 @@ let on_choice choose =
       | "Cave" -> `Cave
       | "Warehouse" -> `Warehouse
       | _ -> `Mixed
-    and max_player_count = Option.value (int_of_string_opt (value "players")) ~default:4 in
-    choose (Create { Rules.default_config with map; max_player_count }))
+    and max_player_count = Option.value (int_of_string_opt (value "players")) ~default:4
+    and repair =
+      let chosen = value "repair" in
+      match List.find_opt (fun (kind, _) -> Repair.word kind = chosen) Repair.kinds with
+      | Some (kind, _) -> kind
+      | None -> Rules.default_config.repair
+    in
+    choose (Create { Rules.default_config with map; max_player_count; repair }))
 ;;
 
 (** What the player should know before they do anything. *)
@@ -432,7 +438,7 @@ let on_plan ~pull ~press =
 ;;
 
 (** What to do now, for those who learn. *)
-let show_lesson step ~repair ~can_act =
+let show_lesson step ~repair ~can_act ~is_open =
   let steps = find "lesson-steps" in
   let rec count i = function
     | [] -> i
@@ -446,7 +452,7 @@ let show_lesson step ~repair ~can_act =
     Lesson.steps;
   write
     (find "lesson-now")
-    (Lesson.explain step ~repair ~has_fingers:(has_fingers ()) ~can_act);
+    (Lesson.explain step ~repair ~has_fingers:(has_fingers ()) ~can_act ~is_open);
   show (find "lesson")
 ;;
 

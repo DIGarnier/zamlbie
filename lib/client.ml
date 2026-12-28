@@ -234,9 +234,10 @@ open struct
         | Panel panel -> Some panel
         | No_task | Breaker _ -> None
       in
+      let news = News.between ~board:t.board before scene in
       t.board <- Board.next t.board panel ~now:(seconds now);
       let news =
-        match (News.between before scene, old_news) with
+        match (news, old_news) with
         | Some text, _ ->
           Option.map (fun until -> { text; until }) (Mtime.add_span now news_duration)
         | None, Some { until; _ } when Mtime.is_later now ~than:until -> None

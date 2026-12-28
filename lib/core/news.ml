@@ -21,8 +21,9 @@ end
     the screen. *)
 let duration = 2500
 
-(** [before] is the last scene, if there was one. *)
-let between (before : Scene.t option) now =
+(** [before] is the last scene, if there was one, and [board] the panel that was in front of
+    them then. *)
+let between ?(board = Board.none) (before : Scene.t option) now =
   let role = (Scene.player now).role
   and status = Scene.status now in
   let since =
@@ -53,6 +54,8 @@ let between (before : Scene.t option) now =
          | 0, Zombie -> "The exits are open. Stop them!"
          | needed, Human -> "One works! " ^ count needed ^ " to go"
          | needed, Zombie -> Printf.sprintf "They repaired one. %d to go" needed)
+    else if role = Human && status.needed > 0 && Board.is_left_half_done board status.task
+    then Some "It scrambled, and they heard it!"
     else None
 ;;
 

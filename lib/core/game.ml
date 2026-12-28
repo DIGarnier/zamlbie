@@ -311,6 +311,20 @@ include (struct
     List.fold_left work_on generator Sides.all
   ;;
 
+  (* Whoever was at a panel may have walked away, been caught or quit. *)
+  let leave_panels t generator =
+    let leave generator side =
+      if List.exists (is_at generator side) t.players
+      then generator
+      else (
+        match Repair.leave generator.repair side with
+        | _, `Quiet -> generator
+        | repair, `Noise ->
+          { generator with repair; loud_for = Rules.roar t.rules })
+    in
+    List.fold_left leave generator Sides.all
+  ;;
+
   (* Humans do what they do from where they were [before], and are heard where they are. *)
   let repair ~before t ~acts ~panels generator =
     let quieter = { generator with noise = Silence; loud_for = Int.max 0 (generator.loud_for - 1) } in
@@ -318,9 +332,9 @@ include (struct
     then quieter
     else (
       let was = Repair.lamps generator.repair in
-      let generator = work before ~acts ~panels quieter in
+      let generator = leave_panels t (work before ~acts ~panels quieter) in
       if Repair.works generator.repair
-      then { generator with loud_for = Rules.ticks t.rules ~seconds:3. }
+      then { generator with loud_for = Rules.roar t.rules }
       else if Repair.is_pulled generator.repair
               || (Repair.has_breakers generator.repair && Repair.lamps generator.repair <> was)
       then { generator with noise = On_its_floor }
@@ -665,8 +679,8 @@ sig
 
       Humans next to a generator who [act] start to pull the breaker on their side, instead
       of a shelf. It flips after a while, unless they leave. If it isn't one that had to be,
-      every zombie hears it. If there are panels, the
-      one in front of them is as they say. *)
+      every zombie hears it. If there are panels, the one in front of them is as they say. Each
+      that is left half done changes, and every zombie hears that too. *)
   val step
     :  ?acts:(int -> bool)
     -> ?panels:(int -> Panel.t option)

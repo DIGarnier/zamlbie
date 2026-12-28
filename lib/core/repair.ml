@@ -1,11 +1,11 @@
-(** What it takes to repair a generator, as chosen when the game is created: breakers all
-    around it, or panels on two of its sides. *)
+(** What it takes to repair a generator, as chosen when the game is created: panels on two of
+    its sides, or breakers all around it. *)
 
 type kind = Game_t.repair
 
 (** All of them, by the names that players choose from. *)
 let kinds : (kind * string) list =
-  [ (`Breakers, "Breakers"); (`Wires, "Wires") ]
+  [ (`Wires, "Wires"); (`Breakers, "Breakers") ]
 ;;
 
 (** In a single word. *)
@@ -15,18 +15,18 @@ let word (kind : kind) =
   | `Wires -> "wires"
 ;;
 
-(** For those who have never done it. *)
-let explain (kind : kind) ~has_fingers =
+(** For those who have never done it. [is_open] is whether they are at a panel. *)
+let explain (kind : kind) ~has_fingers ~is_open =
   match kind with
   | `Breakers ->
     (if has_fingers then "Tap PULL" else "Tap SPACE")
     ^ ", then stay put. It flips your lamp and the ones beside it. Light them all!"
+  | #Panel.kind when not is_open ->
+    "Two sides have a panel. " ^ if has_fingers then "OPEN this one" else "SPACE opens this one"
   | #Panel.kind as kind ->
-    (if has_fingers
-     then "OPEN the panel and tap in it. "
-     else "SPACE opens the panel. Arrows and SPACE work in it. Hold SPACE to get out. ")
-    ^ Panel.how kind
-    ^ " Then do the other side."
+    Panel.how kind
+    ^ (if has_fingers then "" else " Arrows and SPACE work in it.")
+    ^ " Leave it half done, and zombies hear you!"
 ;;
 
 (** Whether a breaker is being pulled. If so, it is how far it will be by the next tick, from 1
@@ -46,15 +46,23 @@ include (struct
   type t =
     { lamps : Sides.t;
       (* None if there are breakers. *)
-      panels : (Sides.side * Panel.t) list option;
+      panels : (Sides.side * slot) list option;
       (* The breakers that some pull, and for how many ticks they have. *)
       pulls : (Sides.side * effort) list
+    }
+
+  and slot =
+    { panel : Panel.t;
+      dealt : Panel.t;  (* How it was before anyone touched it. *)
+      seed : int  (* For the next one. *)
     }
 
   and effort =
     { by : int list;
       ticks : int
     }
+
+  let deal rng panel = { panel; dealt = panel; seed = Random.State.bits rng }
 
   let make (kind : kind) rng sides =
     match kind with
@@ -68,7 +76,7 @@ include (struct
         | pairs -> List.nth pairs (Random.State.int rng (List.length pairs))
       in
       { lamps = List.fold_left (fun lamps side -> Sides.set lamps side Dark) Sides.none sides;
-        panels = Some (List.map (fun side -> (side, Panel.make rng kind)) sides);
+        panels = Some (List.map (fun side -> (side, deal rng (Panel.make rng kind))) sides);
         pulls = []
       }
   ;;
@@ -104,7 +112,7 @@ include (struct
 
   let[@zero_alloc] rec on_side (side : Sides.side) = function
     | [] -> no_task
-    | (other, panel) :: panels ->
+    | (other, { panel; _ }) :: panels ->
       if other = side then first_panel + Panel.to_int panel else on_side side panels
   ;;
 
@@ -171,13 +179,26 @@ include (struct
 
   let put t side panel =
     match (Sides.get t.lamps side, t.panels) with
-    | Dark, Some panels when Panel.is_same (List.assoc side panels) panel ->
-      let panels = (side, panel) :: List.remove_assoc side panels in
+    | Dark, Some panels when Panel.is_same (List.assoc side panels).panel panel ->
+      let slot = { (List.assoc side panels) with panel } in
       { t with
-        panels = Some panels;
+        panels = Some ((side, slot) :: List.remove_assoc side panels);
         lamps = (if Panel.is_solved panel then Sides.set t.lamps side Lit else t.lamps)
       }
     | (No_lamp | Dark | Lit), _ -> t
+  ;;
+
+  let leave t side =
+    match (Sides.get t.lamps side, t.panels) with
+    | Dark, Some panels when not (works t) ->
+      let { panel; dealt; seed } = List.assoc side panels in
+      if Panel.to_int panel = Panel.to_int dealt
+      then (t, `Quiet)
+      else (
+        let rng = Random.State.make [| seed |] in
+        let slot = deal rng (Panel.another rng panel) in
+        ({ t with panels = Some ((side, slot) :: List.remove_assoc side panels) }, `Noise))
+    | (No_lamp | Dark | Lit), _ -> (t, `Quiet)
   ;;
 end :
 sig
@@ -216,4 +237,8 @@ sig
 
   (** The panel there is as they say now, unless it can't be. *)
   val put : t -> Sides.side -> Panel.t -> t
+
+  (** Nobody is there. If its panel was left half done, another one takes its place, and that
+      can be heard. What was undone was never started. *)
+  val leave : t -> Sides.side -> t * [ `Quiet | `Noise ]
 end)

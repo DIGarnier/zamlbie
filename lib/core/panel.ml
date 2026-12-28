@@ -37,6 +37,11 @@ include (struct
     pack which (P.to_int (P.make rng))
   ;;
 
+  let another rng t =
+    let (module P) = puzzle t in
+    pack (which t) (P.to_int (P.make rng))
+  ;;
+
   let press t i =
     let (module P) = puzzle t in
     pack (which t) (P.to_int (P.press (get (module P) t) i))
@@ -81,6 +86,9 @@ sig
   type t : immediate
 
   val make : Random.State.t -> kind -> t
+
+  (** Of the same kind. *)
+  val another : Random.State.t -> t -> t
 
   (** These are as in {!Puzzle.S}. *)
   val press : t -> int -> t

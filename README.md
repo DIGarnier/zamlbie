@@ -295,7 +295,7 @@ You can customize various aspects of the game when creating a new session:
 | `--time-limit`           | Game time limit in seconds           | 300     |
 | `--tick-delta`           | Time between game updates in seconds | 0.5     |
 | `--map`                  | What floors look like: `rooms`, `maze`, `cave`, `warehouse`, `open`, or `mixed` for a different one of the first four on each | mixed   |
-| `--repair` / `-r`        | How generators are [repaired](#repairs): `breakers` or `wires`          | breakers |
+| `--repair` / `-r`        | How generators are [repaired](#repairs): `wires` or `breakers`          | wires    |
 | `--staircases-per-floor` | Number of staircases between floors  | 2       |
 | `--number-of-floor`      | Total number of floors in the game   | 3       |
 | `--server-url` / `-u`    | Server to play on                    | The public one, see [below](#moving-the-server) |
@@ -393,8 +393,8 @@ game must not let them.
 1. Two **generators** must be repaired to open the exits, three from 3 players on, and four
    from 8 on. There are always two more than that in the building
 2. Humans **repair** a generator from next to it. It works once its lamps are all lit, and
-   what was done is kept if they leave. How they light them is chosen when the game is
-   created, see [below](#repairs)
+   those that are stay so. How they light them is chosen when the game is created, see
+   [below](#repairs)
 3. The 4 **exits** are at the edges of the ground floor. Once they are open, a human who walks
    into one is out, and watches the others. **Daylight** comes in, 2 steps far: humans are
    safe in it, and zombies can't go there. They can't just wait in front of the exits.
@@ -411,8 +411,8 @@ game must not let them.
    who have just been infected. It catches who runs straight ahead, not who steps aside, and
    it stops at a barricade
 8. Zombies **hear** repairs within 7 cells on their floor, and breakers being pulled from
-   anywhere on it. All of them hear a generator that starts to work, or a wrong breaker. An
-   arrow tells them which way
+   anywhere on it. All of them hear a generator that starts to work, a panel that is left half
+   done, or a wrong breaker. An arrow tells them which way
 9. Zombies see the **tracks** of humans, for 3 seconds: red feet on the floor, brighter as
    they are fresh. Humans don't see them
 10. Humans feel their **heart** beat when a zombie is near on their floor, even behind a wall:
@@ -456,14 +456,17 @@ players, and two fifths with 2 or 3.
 ### Repairs
 There are two ways, to try them out:
 
+- `wires`: two opposite sides of the generator have a panel. Its nine wires must bring the
+  current from left to right, and turn when they are pressed. Whoever starts one has to finish
+  it: if they run away, are caught or quit, and nobody else is there, another panel takes its
+  place and all zombies hear the generator for 3 seconds. Looking is free, and so is undoing
+  what was done
 - `breakers`: there is one on each side of the generator that can be reached. The space bar
   pulls the one where the player stands. It is heavy: it flips after 2 seconds, with those
   around its corners, or springs back if they leave. Players have to remember that rule: only
   the lamps are shown. There is a single set of breakers to
   flip, three or more of four, and all zombies hear the ones that aren't in it. Two humans
   can each pull their own
-- `wires`: two sides of the generator have a panel, on opposite sides if there is room. Its
-  nine wires must bring the current from left to right, and turn when they are pressed
 
 The space bar opens a panel. The arrows then move in it, and the space bar presses. Holding
 it gets out, which undoes what it pressed on its way down, and so does `esc`. The panel
