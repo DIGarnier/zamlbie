@@ -92,6 +92,11 @@ first, then the same one moving, unless the player prefers less motion. The prog
 `web/art/make` draw them all, body by body, wide for computers and tall for phones. After a
 change there, `python3 web/art/make/scenes.py` makes them again. It needs numpy and Pillow.
 
+`Device` stops browsers from treating the game as a page: nothing zooms, no menu opens under
+a thumb, the screen of a phone stays on during a game, and going back leads to the menu, not
+out of the site. `web/manifest.json` lets phones put it with their other games, without the
+bars of the browser.
+
 A frame takes less than a millisecond of JavaScript. `test/test_browser.ml` checks that
 people walk evenly even if updates don't come so, and `web/test` that a game is exactly the
 same once compiled to JavaScript.
@@ -262,7 +267,8 @@ Open <https://digarnier.github.io/zamlbie/>, or the address of a server of your 
 <http://localhost:7777>. *Play*
 joins those who wait for others, or opens a game for them to come. Whoever waits gets a link
 to send to friends. *How to play* is a short lesson, which starts by itself the first time.
-On a phone, drag a finger anywhere to walk.
+On a phone, drag a finger anywhere to walk. *Add to Home Screen*, in the menu of the browser,
+makes it fill the screen.
 
 The server only has the page if it was built where js_of_ocaml is installed:
 ```bash

@@ -50,11 +50,7 @@ open struct
     let is_next =
       Option.fold before ~none:false ~some:(fun before -> Scene.is_next ~before scene)
     in
-    if Option.is_none before
-    then (
-      Page.show_game ();
-      (* It had no size until now. *)
-      resize t);
+    if Option.is_none before then Page.show_game ();
     t.scene <- Some scene;
     t.waits <- None;
     Stage.show t.stage scene ~is_next ~now ~duration:(Pace.next_view t.pace ~now);
@@ -109,7 +105,10 @@ open struct
     t.board <- Board.none;
     t.pace <- Pace.create ~tick;
     Stage.hide t.stage;
-    Option.iter (Controls.turn ~on:(Option.is_some session)) t.controls
+    let is_away = Option.is_some session in
+    (if is_away then Device.Way_back.open_ else Device.Way_back.close) ();
+    Device.Screen.stay_on is_away;
+    Option.iter (Controls.turn ~on:is_away) t.controls
   ;;
 
   (* Makes time go by for a game without a server. *)
@@ -183,7 +182,6 @@ open struct
      (* They have seen enough of it. *)
      | Some (Learning _) -> Page.Memory.learned ()
      | Some (Looking | Alone _) | None -> ());
-    Page.forget_link ();
     start t None ~link:None ~tick;
     Page.show_home ?notice ();
     look_at_lobbies t ~number:t.number ~notice:(Option.value notice ~default:"")
@@ -346,7 +344,10 @@ open struct
       let now = Js.to_float now /. 1000. in
       if Option.is_some t.scene
       then (
-        if Quality.measure t.quality ~now then resize t;
+        let (_ : bool) = Quality.measure t.quality ~now in
+        (* Not when the size changes, but right before it is drawn again: in between, there
+           would be nothing on the screen. *)
+        resize t;
         Stage.draw t.stage ~now ~leans:(leans t));
       Page.show_plan (Option.bind t.scene (News.plan ~board:t.board ~now));
       draw_frames t
@@ -373,7 +374,7 @@ open struct
     | Some stage ->
       let t =
         { stage; canvas; controls = None; session = None; number = 0; link = None;
-          scene = None; waits = None; board = Board.none; pace = Pace.create ~tick:Rules.default_config.tick_delta;
+          scene = None; waits = None; board = Board.none; pace = Pace.create ~tick;
           quality = Quality.create () }
       in
       let controls =
@@ -392,10 +393,8 @@ open struct
       Page.on_plan ~pull:(fun () -> press t Act) ~press:(touch t);
       Page.on_lesson ~learn:(fun () -> learn t) ~go_on:(fun () -> go_on t);
       Page.on_copy ();
-      window##.onresize
-      := Dom_html.handler (fun _ ->
-        resize t;
-        Js._true);
+      Device.behave_like_a_game ();
+      Device.Way_back.on_back (fun () -> go_home t);
       let follow_link () =
         match Page.linked_game () with
         | Some game -> choose t (Join game)

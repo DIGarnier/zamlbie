@@ -17,7 +17,7 @@ RUN dune build --profile release bin/main_server.exe
 
 # The page alone, for a site of its own: docker build --target page --output <directory> .
 FROM scratch AS page
-COPY --from=build /src/web/index.html /src/servers.json /
+COPY --from=build /src/web/index.html /src/web/manifest.json /src/servers.json /
 COPY --from=build /src/_build/default/web/main.bc.js /client.js
 COPY --from=build /src/web/art/*.png /src/web/art/*.webp /art/
 

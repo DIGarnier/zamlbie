@@ -143,8 +143,12 @@ end
 let on_choice choose =
   let choices = [ ("play", Play); ("practise", Practise) ] in
   List.iter (fun (id, choice) -> on_click (find id) (fun () -> choose choice)) choices;
-  on_click (find "new") (fun () -> go_to New_game);
-  on_click (find "back") (fun () -> go_to Home);
+  on_click (find "new") (fun () ->
+    Device.Way_back.open_ ();
+    go_to New_game);
+  on_click (find "back") (fun () ->
+    Device.Way_back.close ();
+    go_to Home);
   on_click (find "create") (fun () ->
     let map =
       match value "map" with
@@ -576,14 +580,6 @@ let on_new_link f =
   := Dom_html.handler (fun _ ->
     f ();
     Js._true)
-;;
-
-let forget_link () =
-  let window = Dom_html.window in
-  window##.history##replaceState
-    Js.null
-    (Js.string "")
-    (Js.some window##.location##.pathname)
 ;;
 
 let on_copy () =
