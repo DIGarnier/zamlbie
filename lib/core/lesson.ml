@@ -1,12 +1,13 @@
-(** A game for those who have never played: a single floor, always the same, with one thing to
-    do after the other. A zombie walks along behind a glass wall. *)
+(** A game for those who have never played: always the same, with one thing to do after the
+    other. A zombie walks along behind a glass wall, and the exit is downstairs, as in all
+    games. *)
 
 open struct
-  let rows =
+  let upstairs =
     [| "##################";
        "#Z.........#.....#";
-       "#==========#.....E";
-       "#..........S.....#";
+       "#==========#.....#";
+       "#..........S...v.#";
        "#@.........#.....#";
        "#.....G....#.....#";
        "#..........#.....#";
@@ -14,23 +15,39 @@ open struct
     |]
   ;;
 
-  let width = String.length rows.(0)
-  let height = Array.length rows
+  let downstairs =
+    [| "###########E######";
+       "########.........#";
+       "########.........#";
+       "########.......^.#";
+       "########.........#";
+       "########.........#";
+       "##################";
+       "##################"
+    |]
+  ;;
+
+  let storeys = [| downstairs; upstairs |]
+  let width = String.length upstairs.(0)
+  let height = Array.length upstairs
+  let floors = Array.length storeys
 
   let level =
-    Level.init ~width ~height ~floors:1 (fun { x; y; _ } ->
-      match rows.(y).[x] with
+    Level.init ~width ~height ~floors (fun { x; y; z } ->
+      match storeys.(z).(y).[x] with
       | '#' -> Wall
       | '=' -> Glass
       | 'S' -> Shelf
       | 'G' -> Generator
       | 'E' -> Exit
+      | '^' -> Stairs_up
+      | 'v' -> Stairs_down
       | _ -> Empty)
   ;;
 
   let find letter : Level.pos =
-    let y = Option.get (Array.find_index (fun row -> String.contains row letter) rows) in
-    { x = String.index rows.(y) letter; y; z = 0 }
+    let y = Option.get (Array.find_index (fun row -> String.contains row letter) upstairs) in
+    { x = String.index upstairs.(y) letter; y; z = 1 }
   ;;
 
   let start = find '@'
@@ -44,7 +61,7 @@ let rules repair =
     { Rules.default_config with
       width;
       height;
-      number_of_floor = 1;
+      number_of_floor = floors;
       staircases_per_floor = 0;
       time_limit = 600;
       repair
@@ -90,16 +107,21 @@ type step =
   | Go_to_generator
   | Repair
   | Drop_shelf
+  | Go_down
   | Get_out
 
-let steps = [ Walk; Go_to_generator; Repair; Drop_shelf; Get_out ]
+let steps = [ Walk; Go_to_generator; Repair; Drop_shelf; Go_down; Get_out ]
 
 let step (game : Game.t) =
   let pos = Option.value (place game player) ~default:start in
   if game.still_needed = 0
   then (
     let is_standing (shelf : Game.shelf) = shelf.state = Standing in
-    if pos.x <= door.x && Iarray.exists is_standing game.shelves then Drop_shelf else Get_out)
+    if pos.z < start.z
+    then Get_out
+    else if pos.x <= door.x && Iarray.exists is_standing game.shelves
+    then Drop_shelf
+    else Go_down)
   else if Iarray.exists
             (fun ({ place; _ } : Game.generator) ->
               (* They may be on their way around it. *)
@@ -126,6 +148,7 @@ let explain step ~(repair : Game_t.repair) ~has_fingers =
   | Drop_shelf ->
     with_ ~keys:"SPACE" ~fingers:"DROP"
     ^ " by the shelf makes it fall. It stops zombies, but not you"
+  | Go_down -> "The exits are on floor 1: walk onto the stairs"
   | Get_out ->
     "Run for the daylight!"
 ;;

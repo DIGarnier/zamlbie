@@ -68,9 +68,10 @@ include (struct
     t.top <- (2 * (height / 4)) - pixels_down y
   ;;
 
-  (* All the cells that show, and those next to them. *)
+  (* All the cells that show, and those around them: the shape of a wall depends on what is up
+     to two cells away. *)
   let look t cells f =
-    let margin = 2 in
+    let margin = 4 in
     Cells.fill
       cells
       ~left:(-(t.left / cell_width) - margin)
@@ -265,7 +266,9 @@ include (struct
         Some (Option.value (Scene.remembered_before scene ~x ~y) ~default:known)
       | (Appears | Seen | Disappears | Unseen), known -> known);
     let every_place f =
-      for y = -(t.top / cell_height) - 1 to ((t.height - t.top) / cell_height) + 1 do
+      (* Walls go out of their cells, and can show when those don't. *)
+      let further = 1 + (Tile.most_behind / cell_height) in
+      for y = -(t.top / cell_height) - 2 to ((t.height - t.top) / cell_height) + further do
         for x = -(t.left / cell_width) - 1 to (((2 * t.columns) - t.left) / cell_width) + 1 do
           (* What the player sees well hides them. *)
           if

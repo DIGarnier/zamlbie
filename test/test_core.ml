@@ -1080,7 +1080,7 @@ let test_lesson () =
          | Repair, None -> failwith "nothing to repair"
          | Drop_shelf, _ when drops && News.action scene = Some Drop_shelf ->
            Practice.obey practice Act
-         | (Walk | Go_to_generator | Drop_shelf | Get_out), _ -> explore ());
+         | (Walk | Go_to_generator | Drop_shelf | Go_down | Get_out), _ -> explore ());
         Practice.tick practice;
         go ()
     in
