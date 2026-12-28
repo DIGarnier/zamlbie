@@ -220,7 +220,7 @@ let show_game () =
   List.iter (fun id -> show (find id)) [ "hud"; "act"; "leave" ];
   shown_labels := [];
   (find "status")##.innerHTML := Js.string "";
-  List.iter (fun id -> hide (find id)) [ "advice"; "way" ];
+  List.iter (fun id -> hide (find id)) [ "advice"; "noise" ];
   remove_class (find "news") "on";
   remove_class Dom_html.document##.body "at-home"
 ;;
@@ -315,16 +315,15 @@ let show_status scene ~link =
     shown_labels := labels;
     status##.innerHTML := Js.string "";
     List.iter (fun (tone, text) -> set_tape (add_child "span" status text) tone) labels);
-  let way = find "way" in
-  (match News.way scene with
-   | None -> hide way
-   | Some (tone, text, (x, y)) ->
-     write way text;
-     set_tape way tone;
+  let noise = find "noise" in
+  (match News.noise scene with
+   | None -> hide noise
+   | Some (text, (x, y)) ->
+     write noise text;
      let #(at_x, at_y) = Signpost.place scene ~x ~y in
      let place = Printf.sprintf "--side:%d;--x:%.1f;--y:%.1f" x at_x at_y in
-     way##setAttribute (Js.string "style") (Js.string place);
-     show way);
+     noise##setAttribute (Js.string "style") (Js.string place);
+     show noise);
   let action = News.action scene in
   outside
   := (match action with

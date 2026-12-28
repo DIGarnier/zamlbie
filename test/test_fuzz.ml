@@ -21,19 +21,19 @@ let decode phase message =
 ;;
 
 (* The format of updates, written a second time on purpose: 'U', the floor, the motion, or
-   the place and the seed, the stage, what is needed, the danger, the hint, the time, what is under the
+   the place and the seed, the stage, what is needed, the danger, the noise, the time, what is under the
    player, their catches, when they will be out, what they smell and their task in 4 bytes, then the
    cells. *)
 let is_update message =
   let length = String.length message in
   let rec tiles_are_known at =
-    at >= length || (Char.code message.[at] <= 101 && tiles_are_known (at + 3))
+    at >= length || (Char.code message.[at] <= 97 && tiles_are_known (at + 3))
   in
   length >= 20
   && message.[0] = 'U'
   && length mod 3 = 2
   && tiles_are_known 22
-  && message.[12] <= '\101'
+  && message.[12] <= '\097'
   && message.[15] <= '\018'
   && Option.is_some
        (Repair.decode_task (Int32.to_int (String.get_int32_be message 16) land 0xffffffff))
@@ -99,11 +99,11 @@ let random_view () =
   let tiles =
     [| View.Floor; Wall; Glass; Stairs_up; Stairs_down; Human; Zombie; Exit_closed; Exit_open;
        Daylight; Generator { lamps = Option.get (Sides.of_int (int 81)) }; Shelf; Barricade { planks = 1 + int 3 };
-       Tracks { freshness = 1 + int 3 }; Route { towards = List.nth Sides.all (int 4) }
+       Tracks { freshness = 1 + int 3 }
     |]
   in
   let cells =
-    List.init count (fun _ -> (int 21 - 10, int 21 - 10, tiles.(int 15)))
+    List.init count (fun _ -> (int 21 - 10, int 21 - 10, tiles.(int 14)))
   in
   let floor = int 50 in
   View.Builder.start builder ~floor;
@@ -126,16 +126,16 @@ let random_view () =
   and seconds_left = int 65_536
   and catches = int 256
   and countdown = int 256
-  and under = tiles.(int 15) in
+  and under = tiles.(int 14) in
   View.Builder.set_status builder stage ~needed ~danger ~seconds_left ~catches ~countdown;
   View.Builder.add builder ~x:0 ~y:0 under;
   View.Builder.take_as_under builder;
-  let hint =
+  let noise =
     let way = [| View.Straight; By_stairs_up; By_stairs_down |].(int 3) in
     match (int 3 - 1, int 3 - 1) with
     | 0, 0 -> None
     | dx, dy ->
-      View.Builder.set_hint builder way ~dx ~dy;
+      View.Builder.set_noise builder way ~dx ~dy;
       Some (way, dx, dy)
   in
   let scent =
@@ -164,7 +164,7 @@ let random_view () =
   let read = ref [] in
   View.iter view ~f:(fun ~x ~y tile -> read := (x, y, tile) :: !read);
   if List.rev !read <> cells || View.floor view <> floor || View.motion view <> motion
-     || View.status view <> { stage; needed; danger; hint; scent; seconds_left; under; catches; countdown; task }
+     || View.status view <> { stage; needed; danger; noise; scent; seconds_left; under; catches; countdown; task }
   then failwith "view changed";
   view
 ;;

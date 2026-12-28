@@ -27,14 +27,6 @@ let[@zero_alloc] dy = function
   | Down -> 1
 ;;
 
-(** As a number, from 0 to 3. *)
-let[@zero_alloc] index = function
-  | Up -> 0
-  | Right -> 1
-  | Down -> 2
-  | Left -> 3
-;;
-
 type lamp =
   | No_lamp
   | Dark

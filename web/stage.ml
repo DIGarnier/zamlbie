@@ -352,10 +352,11 @@ include (struct
     for y = -rows to rows do
       every_cell y (fun ground ~x ~column ~row ->
         if not (Tile.is_solid (Some ground)) then add Shaders.ground ~x ~y ~column ~row;
-        let add_marks column = add Shaders.tracks ~x ~y ~column ~row:Sheet.rows in
         match Scene.ground scene ~x ~y with
-        | Some (Tracks { freshness }) -> add_marks (Sheet.tracks ~freshness)
-        | Some (Route { towards }) -> add_marks (Sheet.route ~towards)
+        | Some (Tracks { freshness }) ->
+          let column = Sheet.tracks ~freshness
+          and row = Sheet.rows in
+          add Shaders.tracks ~x ~y ~column ~row
         | Some _ | None -> ())
     done;
     for y = -around_rows to around_rows do
@@ -366,7 +367,7 @@ include (struct
           | Wall | Glass -> add Shaders.solid_things ~x ~y ~column ~row
           | Generator _ | Shelf | Barricade _ | Exit_closed | Exit_open ->
             add Shaders.things ~x ~y ~column ~row
-          | Floor | Stairs_up | Stairs_down | Daylight | Tracks _ | Route _ -> ());
+          | Floor | Stairs_up | Stairs_down | Daylight | Tracks _ -> ());
       row_ends.(y + around_rows) <- !count
     done;
     t.arrangement.wide <- wide;

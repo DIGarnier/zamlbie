@@ -26,7 +26,7 @@ let things_height = behind + Cells.height + 4
 let slot_height = ground_height + things_height
 let width = columns * slot_width
 
-(** The last row is for people, tracks and routes, see {!person}, {!tracks} and {!route}. *)
+(** The last row is for people and tracks, see {!person} and {!tracks}. *)
 let height = (rows + 1) * slot_height
 
 let bytes_of_color = 4
@@ -39,7 +39,7 @@ open struct
   (* All that the shape of a cell can depend on in its neighbours, in 3 bits. *)
   let kind : Scene.ground option -> int = function
     | None -> 0
-    | Some (Floor | Tracks _ | Route _) -> 1
+    | Some (Floor | Tracks _) -> 1
     | Some Wall -> 2
     | Some Glass -> 3
     | Some (Exit_closed | Exit_open) -> 4
@@ -47,10 +47,9 @@ open struct
     | Some (Stairs_up | Stairs_down | Generator _ | Daylight | Barricade _) -> 6
   ;;
 
-  (* And in itself, in 7 bits: it all fits in the 31 of a browser. Tracks and routes are
-     drawn apart. *)
+  (* And in itself, in 7 bits: it all fits in the 31 of a browser. Tracks are drawn apart. *)
   let details : Scene.ground -> int = function
-    | Floor | Tracks _ | Route _ -> 0
+    | Floor | Tracks _ -> 0
     | Wall -> 1
     | Glass -> 2
     | Stairs_up -> 3
@@ -132,7 +131,6 @@ include (struct
   ;;
 
   let tracks ~freshness = 3 + freshness
-  let route ~towards = tracks ~freshness:View.freshest + 1 + Sides.index towards
 
   let create () =
     let bytes size = Bigarray.(Array1.create int8_unsigned c_layout (size * width * height)) in
@@ -158,10 +156,6 @@ include (struct
     for freshness = 1 to View.freshest do
       Tile.draw_tracks (paint_ground t ~column:(tracks ~freshness) ~row) ~freshness
     done;
-    List.iter
-      (fun towards ->
-        Tile.draw_route (paint_ground t ~column:(route ~towards) ~row) ~towards)
-      Sides.all;
     t
   ;;
 
@@ -257,5 +251,4 @@ sig
   val person : Game.role -> is_player:bool -> int
 
   val tracks : freshness:int -> int
-  val route : towards:Sides.side -> int
 end)

@@ -9,7 +9,7 @@
 let is_solid = function
   | Some (Scene.Wall | Glass) -> true
   | Some (Floor | Stairs_up | Stairs_down | Generator _ | Exit_closed | Exit_open
-        | Daylight | Shelf | Barricade _ | Tracks _ | Route _)
+        | Daylight | Shelf | Barricade _ | Tracks _)
   | None -> false
 ;;
 
@@ -64,13 +64,6 @@ open struct
     |]
   ;;
 
-  let route_arrow : Sides.side -> string array = function
-    | Up -> [| "....aaaa...."; "..aaaaaaaa.."; ".aaa....aaa." |]
-    | Down -> [| ".aaa....aaa."; "..aaaaaaaa.."; "....aaaa...." |]
-    | Left -> [| "......aaaa.."; "...aaaa....."; "......aaaa.." |]
-    | Right -> [| "..aaaa......"; ".....aaaa..."; "..aaaa......" |]
-  ;;
-
   (* Doors as high as the walls, in a frame that is red as long as they are shut. Then it is
      green, and the light of the day is behind. *)
   let closed_door =
@@ -122,7 +115,6 @@ open struct
     | 'R' -> Light.rgb 230 36 32
     | 'W' -> Light.rgb 255 244 240
     | 'G' -> Light.rgb 40 214 104
-    | 'a' -> Light.rgb 16 158 84
     | 'L' -> Light.rgb 236 248 255
     | 'l' -> sunlight ()
     | 'H' -> Light.rgb 140 168 210
@@ -136,21 +128,21 @@ open struct
 
   let is_open = function
     | Some (Scene.Floor | Stairs_up | Stairs_down | Generator _ | Exit_closed | Exit_open
-          | Daylight | Shelf | Barricade _ | Tracks _ | Route _) -> true
+          | Daylight | Shelf | Barricade _ | Tracks _) -> true
     | Some (Wall | Glass) | None -> false
   ;;
 
   let is_exit = function
     | Some (Scene.Exit_closed | Exit_open) -> true
     | Some (Floor | Stairs_up | Stairs_down | Generator _ | Daylight | Shelf | Barricade _
-          | Tracks _ | Route _ | Wall | Glass)
+          | Tracks _ | Wall | Glass)
     | None -> false
   ;;
 
   let is_wall = function
     | Some Scene.Wall -> true
     | Some (Floor | Stairs_up | Stairs_down | Generator _ | Daylight | Shelf | Barricade _
-          | Tracks _ | Route _ | Exit_closed | Exit_open | Glass)
+          | Tracks _ | Exit_closed | Exit_open | Glass)
     | None -> false
   ;;
 
@@ -193,7 +185,7 @@ let most_in_front = 3
 (** How high are the things that nobody should hide, in pixels from the front of their
     cell. *)
 let height_of_thing = function
-  | Some (Scene.Stairs_up | Stairs_down | Barricade _ | Tracks _ | Route _) -> cell_height
+  | Some (Scene.Stairs_up | Stairs_down | Barricade _ | Tracks _) -> cell_height
   | Some (Generator _) -> Array.length generator
   | Some Shelf -> Array.length shelf
   | Some (Exit_closed | Exit_open) -> Array.length open_door
@@ -569,18 +561,6 @@ include (struct
     foot 8 1 [@nontail]
   ;;
 
-  (* As painted on the floor of ships, for people to find the way out in the dark. *)
-  let draw_route (paint @ local) ~(towards : Sides.side) =
-    let arrow = route_arrow towards in
-    for dy = 0 to Array.length arrow - 1 do
-      for dx = 0 to cell_width - 1 do
-        if arrow.(dy).[dx] <> '.'
-        then
-          paint #{ dx; dy; plan = whole; least = 80; opacity = #0.85; color = ink arrow.(dy).[dx] }
-      done
-    done
-  ;;
-
   (* A machine with lamps at the top, where someone in front of it doesn't hide them. *)
   let draw_generator (paint @ local) ~lamps =
     let works = Sides.works lamps
@@ -663,9 +643,6 @@ include (struct
     | Tracks { freshness } ->
       draw_floor lab ~x ~y paint;
       draw_tracks paint ~freshness
-    | Route { towards } ->
-      draw_floor lab ~x ~y paint;
-      draw_route paint ~towards
     | Daylight ->
       draw_floor lab ~x ~y paint;
       draw_daylight paint
@@ -686,14 +663,12 @@ include (struct
     | Exit_closed -> draw_exit lab ~x ~y paint ~leads_out:false
     | Exit_open -> draw_exit lab ~x ~y paint ~leads_out:true
     | Barricade { planks } -> draw_barricade paint ~planks
-    | Floor | Stairs_up | Stairs_down | Daylight | Tracks _ | Route _ -> ()
+    | Floor | Stairs_up | Stairs_down | Daylight | Tracks _ -> ()
   ;;
 end :
 sig
   (** On their own, for who draws them over the ground. *)
   val draw_tracks : paint @ local -> freshness:int -> unit
-
-  val draw_route : paint @ local -> towards:Sides.side -> unit
 
   (** The ground, which hides nothing. *)
   val draw_low : lab -> Scene.ground -> x:int -> y:int -> paint @ local -> unit

@@ -9,6 +9,7 @@ let is_first view =
   | Moved _ -> false
 ;;
 
+let rng = Random.State.make [| 3 |]
 let check what ok = if not ok then failwith ("check failed: " ^ what)
 
 let config : Game_t.config =
@@ -18,44 +19,6 @@ let config : Game_t.config =
     window_probability = 0.;
     number_of_floor = 2
   }
-;;
-
-let steps : (Game.move * (int * int)) list =
-  [ (`Up, (0, -1)); (`Down, (0, 1)); (`Left, (-1, 0)); (`Right, (1, 0)) ]
-;;
-
-(* Goes where the hint says, around what is in the way. *)
-let choose_move view : Game.move option =
-  let around = Hashtbl.create 200 in
-  View.iter view ~f:(fun ~x ~y tile -> Hashtbl.replace around (x, y) tile);
-  let next_to wanted =
-    List.find_opt
-      (fun (_, place) -> Option.fold (Hashtbl.find_opt around place) ~none:false ~some:wanted)
-      steps
-  in
-  let is_broken = function
-    | View.Generator { lamps } -> not (Sides.works lamps)
-    | _ -> false
-  in
-  let is_way_out tile = tile = View.Exit_open in
-  match (next_to is_way_out, next_to is_broken, (View.status view).hint) with
-  | Some (move, _), _, _ -> Some move
-  | None, Some _, _ -> None
-  | None, None, None -> None
-  | None, None, Some (way, dx, dy) ->
-    let is_free (_, place) =
-      match Hashtbl.find_opt around place with
-      | Some (Floor | Route _ | Daylight | Human | Shelf | Barricade _) -> true
-      | Some Stairs_up -> way = By_stairs_up
-      | Some Stairs_down -> way = By_stairs_down
-      | _ -> false
-    in
-    let free = List.filter is_free steps in
-    let good = List.filter (fun (_, (x, y)) -> (x * dx) + (y * dy) > 0) free in
-    let choices = if good = [] || Random.int 6 = 0 then free else good in
-    if choices = []
-    then None
-    else Some (fst (List.nth choices (Random.int (List.length choices))))
 ;;
 
 type report =
@@ -87,7 +50,8 @@ type rest =
 (* Plays until they are sent away or leave, and reports on every game. Some won't leave the
    building, for the others to have someone to watch. *)
 let take_part ~stays ~rest game_match seat =
-  let was_lit = ref false in
+  let was_lit = ref false
+  and scene = ref None in
   let rec watch reports (last : View.t option) ~watched =
     match Match.Seat.next_screen seat with
     | Aborted -> (`Sent_away, List.rev reports)
@@ -102,6 +66,8 @@ let take_part ~stays ~rest game_match seat =
          wait reports ~is_ready:true
        | Sleep -> wait reports ~is_ready:false)
     | View view ->
+      let now = Scene.of_view ?before:!scene view in
+      scene := Some now;
       let stage view = (View.status view).stage in
       if stage view = Playing && (View.status view).under = Daylight then was_lit := true;
       (match (Option.map stage last, stage view) with
@@ -120,7 +86,7 @@ let take_part ~stays ~rest game_match seat =
          | Some (Put panel) -> Match.Seat.put seat panel
          | Some (Go _) | None ->
            if Random.int 10 = 0 then Match.Seat.act seat;
-           Option.iter (Match.Seat.move seat) (choose_move view)))
+           Option.iter (Match.Seat.move seat) (Explorer.next ~rng now)))
       else if stage view = Playing && role view = Human
       then (
         let is_still =
@@ -133,9 +99,9 @@ let take_part ~stays ~rest game_match seat =
       then
         (* Zombies are lazy, and wait for humans to come. *)
         List.iter
-          (fun (move, (dx, dy)) ->
+          (fun (move, dx, dy) ->
             if List.mem (dx, dy, View.Human) (cells view) then Match.Seat.move seat move)
-          steps;
+          Explorer.steps;
       watch reports (Some view) ~watched:(if stage view = Watching then watched + 1 else watched)
   and wait reports ~is_ready =
     match Match.Seat.next_screen seat with

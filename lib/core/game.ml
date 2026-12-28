@@ -135,7 +135,6 @@ include (struct
       shelves : shelf iarray;
       exits : Level.pos iarray;
       from_exits : Level.distances;
-      to_exits : Level.ways;
       tracks : track list;
       in_light : (int * int) list;
       lunges : rest list;
@@ -200,7 +199,6 @@ include (struct
           (Level.find_all level Shelf);
       exits;
       from_exits = Level.distances level (Iarray.to_list exits) ~up_to:Rules.daylight;
-      to_exits = Level.ways level (Iarray.to_list exits);
       tracks = [];
       in_light = [];
       lunges = [];
@@ -625,7 +623,6 @@ sig
       shelves : shelf iarray;
       exits : Level.pos iarray;
       from_exits : Level.distances;  (** As far as the light of the day comes. *)
-      to_exits : Level.ways;
       tracks : track list;  (** The last ones first. *)
       in_light : (int * int) list;
           (** For how many ticks some humans have been in the light. *)
@@ -858,6 +855,29 @@ open struct
       draw_cells canvas t ~from (i + 1))
   ;;
 
+  let[@zero_alloc] draw_level canvas t viewer =
+    let config = Rules.config t.rules in
+    let radius =
+      match viewer.role with
+      | Human -> config.human_view_radius
+      | Zombie -> config.zombie_view_radius
+    in
+    let from = viewer.pos in
+    Visibility.scan canvas.visibility t.level ~from ~radius;
+    View.Builder.start canvas.builder ~floor:from.z;
+    let _ : bool = Visibility.claim canvas.visibility ~x:from.x ~y:from.y in
+    draw_cell t canvas.builder ~from ~x:from.x ~y:from.y;
+    View.Builder.take_as_under canvas.builder;
+    if viewer.role = Zombie
+    then draw_tracks canvas t ~from ~max_age:t.max_age_of_tracks t.tracks;
+    draw_cells canvas t ~from 0;
+    (* People hide nothing. On a shared cell players see themselves first, then zombies: the
+       first to occupy a cell is the one shown. *)
+    draw_player canvas ~from viewer;
+    draw_players canvas ~from Zombie t.players;
+    draw_players canvas ~from Human t.players
+  ;;
+
   (* Humans hear their heart when a zombie is near, even behind a wall. *)
   let[@zero_alloc] rec danger (from : Level.pos) players worst =
     match players with
@@ -936,32 +956,17 @@ open struct
       else show By_stairs_down (closest ~from Null t.stairs_down)
   ;;
 
-  (* Which generator a player would go to, or -1. [least] is how far it is. *)
-  let[@zero_alloc] rec nearest_generator t viewer i ~best ~least =
+  (* The nearest generator that a zombie hears, or -1. [least] is how far it is. *)
+  let[@zero_alloc] rec nearest_noise t viewer i ~best ~least =
     if i = Iarray.length t.generators
     then best
     else (
       let generator = Iarray.get t.generators i in
       let ({ x; y; z } : Level.pos) = viewer.pos in
       let steps = Level.steps t.level generator.ways ~x ~y ~z in
-      let matters =
-        match viewer.role with
-        | Human -> not (Repair.works generator.repair)
-        | Zombie -> is_heard generator viewer.pos
-      in
-      if matters && steps < least
-      then nearest_generator t viewer (i + 1) ~best:i ~least:steps
-      else nearest_generator t viewer (i + 1) ~best ~least)
-  ;;
-
-  (* The ways to where the player should go, if anywhere: an exit once they are open, for a
-     human, or a generator. *)
-  let[@zero_alloc] goal t viewer : Level.ways or_null =
-    if t.still_needed = 0 && viewer.role = Human
-    then This t.to_exits
-    else (
-      let generator = nearest_generator t viewer 0 ~best:(-1) ~least:Level.no_way in
-      if generator < 0 then Null else This (Iarray.get t.generators generator).ways)
+      if is_heard generator viewer.pos && steps < least
+      then nearest_noise t viewer (i + 1) ~best:i ~least:steps
+      else nearest_noise t viewer (i + 1) ~best ~least)
   ;;
 
   (* Whether one can walk from a cell to the other in a straight line, more or less. *)
@@ -993,108 +998,21 @@ open struct
     if 2 * abs d <= abs other then 0 else Int.compare d 0
   ;;
 
-  (* How far it still is for who walks onto a cell, which can take them to another floor. *)
-  let[@zero_alloc] steps_from level ways ~x ~y ~z =
-    match Level.get level ~x ~y ~z with
-    | Empty | Shelf | Generator | Exit -> Level.steps level ways ~x ~y ~z
-    | Stairs_up -> Level.steps level ways ~x ~y ~z:(z + 1)
-    | Stairs_down -> Level.steps level ways ~x ~y ~z:(z - 1)
-    | Wall | Glass | Outside -> Level.no_way
-  ;;
-
-  (* Where to step to have only [next] steps left. There must be a way. *)
-  let[@zero_alloc] next_side level ways ~x ~y ~z ~next : Sides.side =
-    let[@inline] is_next ~by_stairs (side : Sides.side) =
-      let x = x + Sides.dx side
-      and y = y + Sides.dy side in
-      steps_from level ways ~x ~y ~z = next
-      &&
-      match Level.get level ~x ~y ~z with
-      | Stairs_up | Stairs_down -> by_stairs
-      | Empty | Shelf | Wall | Glass | Generator | Exit | Outside -> not by_stairs
-    in
-    (* A staircase is only worth it if it is shorter. *)
-    let by_stairs =
-      not
-        (is_next ~by_stairs:false Up
-         || is_next ~by_stairs:false Down
-         || is_next ~by_stairs:false Left
-         || is_next ~by_stairs:false Right)
-    in
-    if is_next ~by_stairs Up
-    then Up
-    else if is_next ~by_stairs Down
-    then Down
-    else if is_next ~by_stairs Left
-    then Left
-    else Right
-  ;;
-
-  (* How many cells ahead a route is shown. *)
-  let longest_route = 12
-
-  (* Arrows on the floor up to where the player can't see it, or to another floor. They are not
-     on the cell of the player, nor on what isn't just the floor. *)
-  let[@zero_alloc] rec draw_route canvas t ways ~(from : Level.pos) ~x ~y ~left ~count =
-    let { visibility; builder } = canvas in
-    if left > 1 && left < Level.no_way && count > 0
-    then (
-      let z = from.z in
-      let side = next_side t.level ways ~x ~y ~z ~next:(left - 1) in
-      let x = x + Sides.dx side
-      and y = y + Sides.dy side
-      and left = left - 1 in
-      let[@inline] go_on () =
-        draw_route canvas t ways ~from ~x ~y ~left ~count:(count - 1)
-      in
-      match Level.get t.level ~x ~y ~z with
-      | Empty when in_daylight t (stack_ { x; y; z }) -> go_on ()
-      | Empty ->
-        if Visibility.claim visibility ~x ~y
-        then (
-          let towards = next_side t.level ways ~x ~y ~z ~next:(left - 1) in
-          View.Builder.add_route builder ~x:(x - from.x) ~y:(y - from.y) ~towards;
-          go_on ())
-      | Shelf -> go_on ()
-      | Stairs_up | Stairs_down | Wall | Glass | Generator | Exit | Outside -> ())
-  ;;
-
-  let[@zero_alloc] draw_level canvas t viewer =
-    let config = Rules.config t.rules in
-    let radius =
-      match viewer.role with
-      | Human -> config.human_view_radius
-      | Zombie -> config.zombie_view_radius
-    in
-    let from = viewer.pos in
-    Visibility.scan canvas.visibility t.level ~from ~radius;
-    View.Builder.start canvas.builder ~floor:from.z;
-    let _ : bool = Visibility.claim canvas.visibility ~x:from.x ~y:from.y in
-    draw_cell t canvas.builder ~from ~x:from.x ~y:from.y;
-    View.Builder.take_as_under canvas.builder;
-    (match viewer.role with
-     | Zombie -> draw_tracks canvas t ~from ~max_age:t.max_age_of_tracks t.tracks
-     | Human ->
-       (match goal t viewer with
-        | Null -> ()
-        | This ways ->
-          let ({ x; y; z } : Level.pos) = from in
-          let left = Level.steps t.level ways ~x ~y ~z in
-          draw_route canvas t ways ~from ~x ~y ~left ~count:longest_route));
-    draw_cells canvas t ~from 0;
-    (* People hide nothing. On a shared cell players see themselves first, then zombies: the
-       first to occupy a cell is the one shown. *)
-    draw_player canvas ~from viewer;
-    draw_players canvas ~from Zombie t.players;
-    draw_players canvas ~from Human t.players
-  ;;
-
   (* Follows the shortest way until it leaves the floor or is over. The hint is the direction
      of the last place on it that is straight ahead. *)
   let[@zero_alloc] point_to builder t viewer ways =
     let ({ x = from_x; y = from_y; z } : Level.pos) = viewer.pos in
     let level = t.level in
     let from_here = Level.steps level ways ~x:from_x ~y:from_y ~z in
+    let[@inline] steps_from ~x ~y ~dx ~dy =
+      let x = x + dx
+      and y = y + dy in
+      match Level.get level ~x ~y ~z with
+      | Empty | Shelf | Generator | Exit -> Level.steps level ways ~x ~y ~z
+      | Stairs_up -> Level.steps level ways ~x ~y ~z:(z + 1)
+      | Stairs_down -> Level.steps level ways ~x ~y ~z:(z - 1)
+      | Wall | Glass | Outside -> Level.no_way
+    in
     let x = ref from_x
     and y = ref from_y
     and hint_x = ref from_x
@@ -1108,9 +1026,29 @@ open struct
     then (
       while !left > 0 do
         let next = !left - 1 in
-        let side = next_side level ways ~x:!x ~y:!y ~z ~next in
-        x := !x + Sides.dx side;
-        y := !y + Sides.dy side;
+        let[@inline] is_next ~by_stairs ~dx ~dy =
+          steps_from ~x:!x ~y:!y ~dx ~dy = next
+          &&
+          match Level.get level ~x:(!x + dx) ~y:(!y + dy) ~z with
+          | Stairs_up | Stairs_down -> by_stairs
+          | Empty | Shelf | Wall | Glass | Generator | Exit | Outside -> not by_stairs
+        in
+        (* A staircase is only worth it if it is shorter. *)
+        let by_stairs =
+          not
+            (is_next ~by_stairs:false ~dx:0 ~dy:(-1)
+             || is_next ~by_stairs:false ~dx:0 ~dy:1
+             || is_next ~by_stairs:false ~dx:(-1) ~dy:0
+             || is_next ~by_stairs:false ~dx:1 ~dy:0)
+        in
+        let[@inline] leads ~dx ~dy = is_next ~by_stairs ~dx ~dy in
+        if leads ~dx:0 ~dy:(-1)
+        then decr y
+        else if leads ~dx:0 ~dy:1
+        then incr y
+        else if leads ~dx:(-1) ~dy:0
+        then decr x
+        else incr x;
         left := next;
         if next = from_here - 1
         then (
@@ -1141,7 +1079,7 @@ open struct
       let[@inline] is_detour ~dx ~dy =
         match Level.get level ~x:(from_x + dx) ~y:(from_y + dy) ~z with
         | Empty | Shelf | Stairs_up | Stairs_down ->
-          steps_from level ways ~x:(from_x + dx) ~y:(from_y + dy) ~z <> from_here - 1
+          steps_from ~x:from_x ~y:from_y ~dx ~dy <> from_here - 1
         | Wall | Glass | Generator | Exit | Outside -> false
       in
       (* Nobody walks along a diagonal: either of its sides must do, or there is only one way
@@ -1149,8 +1087,8 @@ open struct
       if step_x <> 0
          && step_y <> 0
          && (is_detour ~dx:step_x ~dy:0 || is_detour ~dx:0 ~dy:step_y)
-      then View.Builder.set_hint builder !way ~dx:!first_dx ~dy:!first_dy
-      else View.Builder.set_hint builder !way ~dx:step_x ~dy:step_y)
+      then View.Builder.set_noise builder !way ~dx:!first_dx ~dy:!first_dy
+      else View.Builder.set_noise builder !way ~dx:step_x ~dy:step_y)
   ;;
 
   let[@zero_alloc] rec count_catches id count = function
@@ -1216,9 +1154,13 @@ open struct
     (match (stage, viewer.role) with
      | Playing, Human when needed > 0 -> draw_task builder t viewer 0
      | (Playing | Waiting | Watching), _ -> ());
-    match goal t viewer with
-    | Null -> ()
-    | This ways -> point_to builder t viewer ways
+    match viewer.role with
+    (* Finding the way is their game. *)
+    | Human -> ()
+    | Zombie ->
+      let generator = nearest_noise t viewer 0 ~best:(-1) ~least:Level.no_way in
+      if generator >= 0
+      then point_to builder t viewer (Iarray.get t.generators generator).ways
   ;;
 end
 

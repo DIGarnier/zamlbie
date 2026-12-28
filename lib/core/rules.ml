@@ -67,10 +67,10 @@ let load t =
   int_of_float (Float.ceil (float max_player_count /. tick_delta))
 ;;
 
-(* These were chosen by letting simulated players play thousands of games, with zombies who
-   chase, or follow tracks, and others who wait at the exits: when humans hesitate a quarter
-   of the time they see a zombie, about a third of them escape. It is a quarter with 8 to 12
-   players, and two fifths with 2 or 3. *)
+(* These were chosen when humans were still told where to go, by letting simulated players
+   play thousands of games, with zombies who chase, or follow tracks, and others who wait at
+   the exits: when humans hesitate a quarter of the time they see a zombie, about a third of
+   them escape. It is a quarter with 8 to 12 players, and two fifths with 2 or 3. *)
 
 (** How many generators must work for the exits to open. *)
 let generators_needed t =

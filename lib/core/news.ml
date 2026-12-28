@@ -184,40 +184,28 @@ let labels scene =
     ]
 ;;
 
-(** Where the player should go, with the words to put on that side of them. Nowhere for a human
-    who is at a generator to repair, or has a route to follow on the floor, unless there is a
-    staircase to look for. *)
-let way scene =
-  let { View.stage; hint; needed; _ } = Scene.status scene in
-  match (stage, hint) with
-  | Playing, Some _
-    when (Scene.player scene).role = Human && needed > 0 && Option.is_some (generator scene) ->
-    None
-  | Playing, Some (Straight, _, _) when Scene.has_route scene -> None
+(** Which way a zombie hears noise, with the words to put on that side of them. Humans find
+    their way themselves. *)
+let noise scene =
+  let { View.stage; noise; _ } = Scene.status scene in
+  match (stage, noise) with
   | Playing, Some (way, dx, dy) ->
     (* The arrow is towards the stairs, so "up" next to it could be about the arrow. *)
-    let floor by = Some (Printf.sprintf "Floor %d" (Scene.floor scene + 1 + by)) in
+    let floor by = Printf.sprintf "\nFloor %d" (Scene.floor scene + 1 + by) in
     let floor =
       match (way : View.way) with
-      | Straight -> None
+      | Straight -> ""
       | By_stairs_up -> floor 1
       | By_stairs_down -> floor (-1)
     in
-    let tone, words =
-      match ((Scene.player scene).role, floor) with
-      | Human, None -> (Way_out, "Go")
-      | Human, Some floor -> (Way_out, floor)
-      | Zombie, None -> (Notice, "Noise")
-      | Zombie, Some floor -> (Notice, "Noise\n" ^ floor)
-    in
-    Some (tone, words ^ " " ^ arrow ~dx ~dy, (dx, dy))
+    Some ("Noise" ^ floor ^ " " ^ arrow ~dx ~dy, (dx, dy))
   | (Waiting | Watching | Playing), _ -> None
 ;;
 
 open struct
   (* The same with more words, for a single line. *)
   let status scene =
-    let ({ stage; needed; hint; _ } as status : View.status) = Scene.status scene in
+    let ({ stage; needed; noise; _ } as status : View.status) = Scene.status scene in
     let where =
       Option.map
         (fun (way, dx, dy) ->
@@ -227,16 +215,15 @@ open struct
           | Straight -> ""
           | By_stairs_up -> " stairs up"
           | By_stairs_down -> " stairs down")
-        hint
+        noise
     in
-    let towards goal = Option.fold where ~none:goal ~some:(fun where -> goal ^ ": " ^ where) in
     let time = time status in
     let who role = Printf.sprintf "%s %s, floor %d" time role (Scene.floor scene + 1) in
     match (stage, (Scene.player scene).role) with
     | Waiting, _ -> [ "Waiting for other players" ]
     | Watching, _ -> [ time; "You escaped! Someone is still inside" ]
     | Playing, Human ->
-      [ who "HUMAN"; towards (if needed = 0 then "Get out" else "Repair " ^ count needed) ]
+      [ who "HUMAN"; (if needed = 0 then "Get out" else "Repair " ^ count needed) ]
     | Playing, Zombie ->
       [ who "ZOMBIE"; (if needed = 0 then "Exits open" else count needed ^ " to fix") ]
       @ Option.fold where ~none:[] ~some:(fun where -> [ "Noise: " ^ where ])

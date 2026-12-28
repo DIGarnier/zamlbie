@@ -104,7 +104,7 @@ h1 .red { margin: -6px -6px 6px; z-index: 1; }
 }
 #news.on { opacity: 1; transform: translate(-50%, 0) rotate(-1deg); transition-duration: .08s; }
 /* Next to the player, who is in the middle. */
-#way {
+#noise {
   --far: 30%;
   position: absolute; left: calc(50% + var(--x) * var(--row)); top: calc(50% + var(--y) * var(--row));
   transform: translate(calc(-50% + var(--side) * var(--far)), -50%); white-space: pre; line-height: 26px;
@@ -173,7 +173,7 @@ h1 .red { margin: -6px -6px 6px; z-index: 1; }
   #status { gap: 4px; }
   /* There is no room for all, and they can see who they are. */
   #status :nth-child(2):nth-last-child(3) { display: none; }
-  #way { --far: 8%; }
+  #noise { --far: 8%; }
 }
 @media (pointer: coarse) {
   button, select { padding-top: calc(6 * var(--dot)); padding-bottom: calc(4 * var(--dot)); }
@@ -197,7 +197,7 @@ h1 .red { margin: -6px -6px 6px; z-index: 1; }
 <canvas id="screen"></canvas>
 
 <div id="hud" hidden>
-  <div id="way" class="tape" hidden></div>
+  <div id="noise" class="tape yellow" hidden></div>
   <div id="status"></div>
   <div id="news" class="lines" role="status"><span id="news-text" class="tape yellow"></span></div>
   <div id="advice" class="tape yellow" hidden></div>

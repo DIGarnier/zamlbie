@@ -177,11 +177,11 @@ Every message is a byte telling what it is, followed by its content
 | `G` standing | game over: what became of the player (`E`scaped, `I`nfected, `L`eft behind, or first `Z`ombie), whether they are ready for the next game (`R` or `-`), then 10 numbers of 16 bits: how many escaped, were infected and were left behind, how many humans the player caught, the games played, their points, the most points anyone has, how many players are there, how many are ready, and in how many seconds the next game starts (65535 if it waits). Sent again when any of it changes. A `U` means that the next game has started |
 
 The status is what players know besides what they see, in 14 bytes: whether they wait, play or
-watch, the generators to repair, how close danger is, which way to go, the seconds left
+watch, the generators to repair, how close danger is, which way noise comes from, the seconds left
 (16 bits), the tile they stand on, how many humans they caught, in how many seconds the
 daylight gets them out, what they smell, and the breaker or the whole panel in front of them (4
 bytes). As the client must never be told where things are,
-danger is only a number from 0 to 3, a way to go is one of 8 directions, sometimes by a
+danger is only a number from 0 to 3, noise is in one of 8 directions, sometimes by a
 staircase, and a scent is one of 6.
 
 The client sends `u`, `d`, `l` or `r` to move, `b` to pull a breaker, drop a
@@ -404,13 +404,14 @@ game must not let them.
     seconds. It comes from one of six arcs, so it only tells roughly where to look, and the last line says
     if it is upstairs or downstairs. The arc is then towards the staircase
 
-The last line of the screen tells humans which way the next generator or exit is, and
-zombies which way noise comes from. They have to find the exits themselves. The arrow is the
-start of the shortest way to walk there, and says so when it goes by a staircase. For humans
-that way is also on the floor, as green arrows from one cell to the next. The server only sends
-those on cells that the player sees. Staircases
-can be entered from every side, and take those who walk onto them. They arrive on the one that
-goes back, which does nothing to who stands there: to take it, they walk off and onto it again.
+Nobody tells humans where to go: looking for generators and exits is their game, with what
+they remember of the lab. An exit that is shut has a red frame, and a green one once it is open.
+Zombies have to find the exits themselves too, but they are told which way noise comes from: the
+arrow is the start of the shortest way to walk there, and says so when it goes by a staircase.
+
+Staircases can be entered from every side, and take those who walk onto them. They arrive on
+the one that goes back, which does nothing to who stands there: to take it, they walk off and
+onto it again.
 
 Places that were seen stay on the screen, in the dark. What is there may have changed.
 
@@ -429,7 +430,7 @@ What happens is announced at the top: who you are, that a generator works, that 
 someone.
 
 How many generators there are is in `Rules`. Simulated players chose the number, when a repair
-took 8 seconds, some with zombies that wait near the exits: when humans hesitate a quarter of
+took 8 seconds and humans were told the way, some with zombies that wait near the exits: when humans hesitate a quarter of
 the time they see a zombie, about a third of them escape. It is a quarter with 8 to 12
 players, and two fifths with 2 or 3.
 
