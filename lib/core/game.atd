@@ -16,7 +16,7 @@ type config =
     max_player_count : int;
     time_limit : int;
     tick_delta : float;
-    theme_name : theme_name;
+    ~theme_name <ocaml default="`Default"> : theme_name;
     ~map <ocaml default="`Mixed"> : map;
     staircases_per_floor : int;
     number_of_floor : int;

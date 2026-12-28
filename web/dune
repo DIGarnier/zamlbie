@@ -10,7 +10,14 @@
   (:standard -open Zamlbie_core))
  (js_of_ocaml
   (flags
-   (:standard --opt 3))))
+   (:standard --opt 3 --target-env=browser))))
+
+; It makes the page smaller. Tests are built this way too, as strings work differently.
+(env
+ (_
+  (js_of_ocaml
+   (flags
+    (:standard --enable use-js-string)))))
 
 ; Nothing here is built for itself: files/ asks for it if it can be.
 (rule

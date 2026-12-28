@@ -432,7 +432,9 @@ def save(name, frames, directory):
     frames = frames[first:] + frames[:first]
     frames[0].save(still, optimize=True)
     moving = os.path.join(directory, name + ".webp")
-    more = dict(duration=frame_ms, loop=0, lossless=True, quality=80, method=4)
+    # With less, blood on dark walls becomes blurry. No frame but the first is a whole picture,
+    # as nobody jumps to the middle.
+    more = dict(duration=frame_ms, loop=0, quality=93, method=6, kmin=0, kmax=0)
     frames[0].save(moving, save_all=True, append_images=frames[1:], **more)
     print(name, os.path.getsize(still) // 1024, "KB,", os.path.getsize(moving) // 1024, "KB")
 

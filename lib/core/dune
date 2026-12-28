@@ -10,7 +10,7 @@
  (deps game.atd)
  (mode fallback)
  (action
-  (run atdgen -j %{deps})))
+  (run atdgen -j -j-std %{deps})))
 
 (rule
  (targets message_t.ml message_t.mli)
@@ -24,7 +24,7 @@
  (deps message.atd)
  (mode fallback)
  (action
-  (run atdgen -j %{deps})))
+  (run atdgen -j -j-std %{deps})))
 
 (rule
  (targets theme_t.ml theme_t.mli)
@@ -38,7 +38,7 @@
  (deps theme.atd)
  (mode fallback)
  (action
-  (run atdgen -j %{deps})))
+  (run atdgen -j -j-std %{deps})))
 
 (rule
  (targets servers_t.ml servers_t.mli)
