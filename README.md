@@ -34,8 +34,8 @@ and how it looks are the same for the server, terminals and browsers. The client
   starts, that they were caught, that the exits are open.
 - `Tile` paints a cell, and `Person` someone. What is made of many cells is drawn as one
   thing: walls bend around rooms, panes share a frame, and racks touch. Walls are dark with a
-  bright outline, for rooms to read like a floor plan even where the light is poor, and the
-  blue in them is glass.
+  bright outline, for rooms to read like a floor plan even where the light is poor, and
+  glass is a bright blue pane in them.
 - `Picture` puts them together and lights them, for terminals. A wall is drawn low when the
   player sees what is behind it, so nothing that was sent is ever hidden. People are partly
   transparent in front of things that matter, such as generators and stairs. Remembered
