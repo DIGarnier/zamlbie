@@ -133,8 +133,9 @@ let step (game : Game.t) =
   else Walk
 ;;
 
-(** What to tell the player, whether they have a keyboard or only their fingers. *)
-let explain step ~(repair : Game_t.repair) ~has_fingers =
+(** What to tell the player, whether they have a keyboard or only their fingers. [can_act] is
+    whether the space bar would do something. *)
+let explain step ~(repair : Game_t.repair) ~has_fingers ~can_act =
   let with_ ~keys ~fingers = if has_fingers then fingers else keys in
   match step with
   | Walk ->
@@ -143,6 +144,8 @@ let explain step ~(repair : Game_t.repair) ~has_fingers =
       ~fingers:"Drag a finger to walk"
   | Go_to_generator ->
     "Go to the generator: it opens the exit"
+  | Repair when not can_act ->
+    "Stand right beside the generator, not at its corner"
   | Repair ->
     Repair.explain repair ~has_fingers
   | Drop_shelf ->

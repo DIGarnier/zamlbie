@@ -257,7 +257,8 @@ include (struct
         sight.is_seen <- Option.is_some (Scene.ground scene ~x ~y);
         sight.is_known <- Option.is_some known;
         sight.is_solid <- Tile.is_solid known;
-        t.sight_bytes.{(4 * slot) + 3} <- 16 * Tile.height_of_thing known;
+        t.sight_bytes.{(4 * slot) + 3}
+        <- (16 * Tile.height_of_thing known) + Bool.to_int (Tile.is_only_seen_under known);
         write_sight t slot;
         if not (is_settled sight) then t.fading <- slot :: t.fading
       done

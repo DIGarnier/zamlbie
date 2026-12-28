@@ -1062,10 +1062,12 @@ let test_lesson () =
         check "it has an end" (!ticks < 200);
         let step = Practice.lesson practice in
         if not (List.mem step !seen) then seen := step :: !seen;
-        List.iter
-          (fun has_fingers -> check "told" (Lesson.explain step ~repair ~has_fingers <> ""))
-          [ true; false ];
         let scene = Scene.of_view ?before:!before view in
+        let can_act = Option.is_some (News.action scene) in
+        List.iter
+          (fun has_fingers ->
+            check "told" (Lesson.explain step ~repair ~has_fingers ~can_act <> ""))
+          [ true; false ];
         before := Some scene;
         let explore () =
           Option.iter

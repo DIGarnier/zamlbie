@@ -50,7 +50,7 @@ open struct
     |]
   ;;
 
-  let stairs_down = [| "vvvvkkkkkkkk"; "XXXXVVVVkkkk"; "XXXXXXXXYYYY"; "XXXXXXXXXXXX" |]
+  let stairs_down = [| "vvvkkkkkkkkk"; "YYYvvvkkkkkk"; "kkkYYYvvvkkk"; "kkkkkkYYYvvv" |]
 
   (* A little higher than its cell, to show above the head of who repairs it. The lamps go
      in the first row. *)
@@ -122,9 +122,7 @@ open struct
     | 'u' -> Light.rgb 92 232 248
     | 'v' -> Light.rgb 255 178 84
     | 'U' -> Light.rgb 22 100 118
-    | 'V' -> Light.rgb 226 140 56
     | 'Y' -> Light.rgb 176 100 34
-    | 'X' -> Light.rgb 88 46 16
     | 'm' -> Light.rgb 150 156 170
     | 'i' -> Light.rgb 74 80 96
     | 'R' -> Light.rgb 230 36 32
@@ -197,6 +195,13 @@ let height_of_thing = function
   | Some Shelf -> Array.length shelf
   | Some (Exit_closed | Exit_open) -> Array.length open_door
   | Some (Floor | Daylight | Wall | Glass) | None -> 0
+;;
+
+(** Whether people only let it through when they stand on it. Those in front of stairs would
+    seem to be on them already. *)
+let is_only_seen_under = function
+  | Some (Scene.Stairs_up | Stairs_down) -> true
+  | Some _ | None -> false
 ;;
 
 (** All that a cell depends on, besides itself. *)
@@ -304,10 +309,10 @@ include (struct
             if Unboxed.to_float a > Unboxed.to_float b then a else b
           in
           most
-            (most (when_ behind 0.46 (v /. 5.)) (when_ left 0.34 (u /. 5.)))
+            (most (when_ behind 0.34 (v /. 5.)) (when_ left 0.22 (u /. 5.)))
             (most
-               (when_ right 0.2 ((6. -. u) /. 3.))
-               (when_ corner 0.4 (Float.sqrt ((u *. u) +. (v *. v)) /. 5.)))
+               (when_ right 0.12 ((6. -. u) /. 3.))
+               (when_ corner 0.26 (Float.sqrt ((u *. u) +. (v *. v)) /. 5.)))
         in
         let sill =
           if sill_across && (dy = 1 || dy = 2)

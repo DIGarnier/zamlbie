@@ -263,14 +263,29 @@ let test_see_through () =
             draw_small (scene (((0, 0), Human) :: ((2, 0), someone) :: (place, tile) :: floors))
           in
           let changed place = differences (picture place Floor) (picture place thing) in
-          let compare what place =
+          let compare what place least =
             let n = changed place in
             check (Printf.sprintf "seen %s someone: %d of %d" what n least) (n >= least)
           in
-          compare "under" (2, 0);
-          compare "behind" (2, -1))
+          compare "under" (2, 0) least;
+          (* Those in front of stairs hide more of them: they must not seem to be on them. *)
+          let is_stairs = thing = View.Stairs_up || thing = Stairs_down in
+          compare "behind" (2, -1) (if is_stairs then 14 else least))
         things)
     [ View.Human; Zombie ]
+;;
+
+(* Those in front of stairs are not see-through, or they would seem to be on them. *)
+let test_in_front_of_stairs () =
+  let shown behind =
+    let picture = draw_small (scene [ ((0, 0), Human); ((0, -1), behind) ]) in
+    List.concat_map
+      (fun x -> List.map (fun y -> Shot.quarter picture ~x ~y) [ 21; 22; 23 ])
+      [ 68; 69; 70; 71 ]
+  in
+  let changes tile = shown tile <> shown Floor in
+  check "a generator shows" (changes (generator 0));
+  check "stairs don't" (not (changes Stairs_up || changes Stairs_down))
 ;;
 
 (* Each lamp counts: it tells how the repair goes. *)
@@ -1172,7 +1187,8 @@ let () =
         test_moves ();
         test_gliding ();
         test_fading ();
-        test_see_through ());
+        test_see_through ();
+        test_in_front_of_stairs ());
       (fun () ->
         test_lamps ();
         test_heartbeat ();

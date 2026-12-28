@@ -38,7 +38,8 @@ and how it looks are the same for the server, terminals and browsers. The client
   glass is a bright blue pane in them.
 - `Picture` puts them together and lights them, for terminals. A wall is drawn low when the
   player sees what is behind it, so nothing that was sent is ever hidden. People are partly
-  transparent in front of things that matter, such as generators and stairs. Remembered
+  transparent in front of things that matter, such as generators, but only on stairs, not in
+  front of them: it has to be clear whether one is on the steps. Remembered
   places are dim and colder: they may have changed since. `Lighting` and `Decor` tell how
   bright and how stained each place is, and `Glow` reddens the edges of the screen.
   `test/test_picture.ml` checks that, whatever the tiles.
@@ -479,7 +480,7 @@ Points add up from game to game.
    loops to escape through, though there are still dead ends to avoid.
 5. Doors are opened again, so that zombies never have to go through the light of the exits.
 6. Windows are added, which let players see each other through walls that they must walk
-   around.
+   around. They are up to 4 cells long: many small ones would make a maze hard to read.
 7. Shelves are put in doorways, one for 35 cells, where they block a way once dropped.
 
 `test/test_core.ml` checks all of this on thousands of random maps.

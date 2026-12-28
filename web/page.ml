@@ -449,7 +449,7 @@ let on_plan ~pull ~press =
 ;;
 
 (** What to do now, for those who learn. *)
-let show_lesson step ~repair =
+let show_lesson step ~repair ~can_act =
   let steps = find "lesson-steps" in
   let rec count i = function
     | [] -> i
@@ -461,7 +461,9 @@ let show_lesson step ~repair =
   List.iteri
     (fun i _ -> if i <= now then add_class (add_child "i" steps "") "on" else ignore (add_child "i" steps ""))
     Lesson.steps;
-  write (find "lesson-now") (Lesson.explain step ~repair ~has_fingers:(has_fingers ()));
+  write
+    (find "lesson-now")
+    (Lesson.explain step ~repair ~has_fingers:(has_fingers ()) ~can_act);
   show (find "lesson")
 ;;
 

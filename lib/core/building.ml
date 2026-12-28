@@ -284,11 +284,47 @@ open struct
     done
   ;;
 
+  (* Windows are as long as the walls they are in let them, up to a few cells. Many small ones
+     would cut walls in bits: a maze could hardly be read. *)
   let add_windows rng ~probability floor =
+    let longest = 4 in
+    let ways = Hashtbl.create 64 in
     Array.iter
-      (fun (wall, _, _) ->
-        if Random.State.float rng 1. < probability then floor.tiles.(wall) <- Glass)
-      (thin_walls rng floor)
+      (fun (wall, side, _) -> Hashtbl.replace ways (wall, wall - side) ())
+      (thin_walls rng floor);
+    (* Walls that go one way, those of a row or of a column after the others. *)
+    let add ~across ~lines ~length ~cell =
+      for line = 0 to lines - 1 do
+        let is_thin along =
+          along < length && Hashtbl.mem ways (cell ~line ~along, across)
+        in
+        let rec look along =
+          if along < length
+          then (
+            let rec until along = if is_thin along then until (along + 1) else along in
+            let until = until along in
+            cut along ~until;
+            look (until + 1))
+        and cut along ~until =
+          if along < until
+          then (
+            let size = Int.min (until - along) (between rng 2 longest) in
+            let likely = if size = 1 then probability *. probability else probability in
+            if Random.State.float rng 1. < likely
+            then
+              for along = along to along + size - 1 do
+                floor.tiles.(cell ~line ~along) <- Glass
+              done;
+            cut (along + size) ~until)
+        in
+        look 0
+      done
+    in
+    let { width; height; _ } = floor in
+    add ~across:width ~lines:height ~length:width ~cell:(fun ~line ~along ->
+      (line * width) + along);
+    add ~across:1 ~lines:width ~length:height ~cell:(fun ~line ~along ->
+      (along * width) + line)
   ;;
 
   (* Opens walls until there are [count] free cells, all connected. *)
@@ -582,15 +618,17 @@ let generate ~rng rules =
     (fun z (floor, taken) ->
       connect rng floor;
       shorten_ways rng ~far floor;
-      if z = 0
-      then (
-        make_room floor ~count:config.max_player_count;
-        (* Each can make the other necessary: a door lets light in, and leaves thin walls. *)
-        for _ = 1 to 3 do
-          connect_without_light rng floor;
-          shorten_ways rng ~far floor
-        done);
-      go_around_stairs floor;
+      if z = 0 then make_room floor ~count:config.max_player_count;
+      (* Each can make the others necessary: a door lets light in, and leaves thin walls. They
+         only ever open walls, so it has an end. *)
+      let rec settle () =
+        let before = Array.copy floor.tiles in
+        if z = 0 then connect_without_light rng floor;
+        shorten_ways rng ~far floor;
+        go_around_stairs floor;
+        if floor.tiles <> before then settle ()
+      in
+      settle ();
       (match style z with
        | `Cave -> ()
        | `Rooms | `Maze | `Warehouse | `Open ->

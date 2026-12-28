@@ -52,7 +52,10 @@ open struct
       Page.show_status scene ~link:t.link;
       (match t.session with
        | Some (Learning (practice, _)) ->
-         Page.show_lesson (Practice.lesson practice) ~repair:(Page.repair ())
+         Page.show_lesson
+           (Practice.lesson practice)
+           ~repair:(Page.repair ())
+           ~can_act:(Option.is_some (News.action scene))
        | Some (Online _ | Alone _ | Nobody_plays _) | None ->
          Option.iter Page.show_news (News.between before scene));
       Option.iter Controls.next_view t.controls)

@@ -188,7 +188,8 @@ h1 .red { margin: -6px -6px 6px; z-index: 1; }
     padding: 9px 15px 3px; text-align: center; touch-action: none;
   }
   #act.useful { --tape: var(--yellow); --ink: #14181a; }
-  #advice { right: 16px; bottom: max(128px, calc(env(safe-area-inset-bottom) + 118px)); }
+  #advice { left: 16px; right: 16px; width: max-content; max-width: calc(100vw - 32px); margin-left: auto;
+    white-space: normal; text-align: right; bottom: max(128px, calc(env(safe-area-inset-bottom) + 118px)); }
 }
 @media (prefers-reduced-motion: reduce) { #news { transition: none; } }
 </style>

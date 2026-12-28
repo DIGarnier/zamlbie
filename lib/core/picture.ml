@@ -99,7 +99,7 @@ include (struct
       Lighting.shine t.lighting ~x:((x * cell_width) + dx) ~y:((y * cell_height) + dy) color
     | Memories ->
       Light.mix
-        (Light.scale 0.23 (Light.mix color (Light.grey color) ~amount:0.35))
+        (Light.scale 0.34 (Light.mix color (Light.grey color) ~amount:0.35))
         (Light.rgb 6 12 18)
         ~amount:0.2
   ;;
@@ -115,7 +115,7 @@ include (struct
           ~y:((y * cell_height) + (cell_height / 2))
       in
       Float.max (float least /. 100.) (Unboxed.to_float light)
-    | Memories -> 0.3
+    | Memories -> 0.36
   ;;
 
   (* What the player sees fades into what they remember, and that into the dark, instead of
@@ -283,14 +283,18 @@ include (struct
   ;;
 
   (* Whether there is something behind people, or under their feet, in a pixel. It is placed
-     from the corner of the cell the player is on. *)
-  let is_on_something t ~dx ~dy =
+     from the corner of the cell the player is on. They are in the cell [#(at_x, at_y)]. *)
+  let is_on_something t ~at:#(at_x, at_y) ~dx ~dy =
     let down i size = if i >= 0 then i / size else ((i + 1) / size) - 1 in
     let x = down dx cell_width
     and y = down dy cell_height in
     let from_front = ((y + 1) * cell_height) - dy in
-    Tile.height_of_thing (Cells.get t.ground ~x ~y) >= from_front
-    || Tile.height_of_thing (Cells.get t.ground ~x ~y:(y + 1)) >= from_front + cell_height
+    let shows y ~height =
+      let thing = Cells.get t.ground ~x ~y in
+      Tile.height_of_thing thing >= height
+      && ((x = at_x && y = at_y) || not (Tile.is_only_seen_under thing))
+    in
+    shows y ~height:from_front || shows (y + 1) ~height:(from_front + cell_height)
   ;;
 
   let draw_character t ~progress ({ role; x; y; _ } as character : Scene.character) =
@@ -298,6 +302,8 @@ include (struct
     let #(at_x, at_y) = on_the_way ~progress character in
     let left = pixels_across at_x
     and top = pixels_down at_y in
+    let nearest at = Float.to_int (Float.floor (at +. 0.5)) in
+    let at = #(nearest at_x, nearest at_y) in
     let light =
       Lighting.brightness
         t.lighting
@@ -313,7 +319,7 @@ include (struct
       let dx = left + dx
       and dy = top + dy in
       let shown =
-        if (not is_solid) && is_on_something t ~dx ~dy then Person.see_through else 1.
+        if (not is_solid) && is_on_something t ~at ~dx ~dy then Person.see_through else 1.
       in
       paint
         t
