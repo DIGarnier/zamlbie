@@ -900,6 +900,48 @@ let test_fading () =
     (steps wall)
 ;;
 
+(* Where people can walk is lighter than what is in their way, seen or remembered. *)
+let test_ways () =
+  for floor = 0 to 7 do
+    let me = ((0, 0), View.Human) in
+    let row y tile = List.init 9 (fun i -> ((i - 4, y), tile)) in
+    let is_door (cell, _) = cell = (3, 2) in
+    let cells =
+      (me :: ((3, 2), View.Floor) :: List.filter (fun (cell, _) -> cell <> (0, 0)) (row 0 View.Floor))
+      @ row (-2) View.Wall
+      @ row (-1) View.Wall
+      @ row 1 View.Floor
+      @ List.filter (fun cell -> not (is_door cell)) (row 2 View.Wall)
+      @ row 3 View.Floor
+    in
+    let before = scene ~floor cells in
+    let after = Scene.of_view ~before (view ~floor ~moved:(0, 0) [ me ]) in
+    List.iter
+      (fun (what, scene) ->
+        let picture = draw scene in
+        let light (cell_x, cell_y) =
+          let left = ((width - 6) / 2) + (6 * cell_x)
+          and top = (height / 2) + (4 * cell_y) in
+          List.init 24 (fun i ->
+            let { Theme.r; g; b } = Shot.pixel picture ~x:(left + (i mod 6)) ~y:(top + (i / 6)) in
+            r + g + b)
+          |> List.fold_left ( + ) 0
+        in
+        let compare_ name cell other =
+          check
+            (Printf.sprintf "%s, %s, floor %d: %d for %d" name what floor (light cell) (light other))
+            (light cell * 10 < light other * 7)
+        in
+        List.iter
+          (fun x ->
+            compare_ "a wall in front" (x, -1) (x, 1);
+            compare_ "the top of one" (x, -2) (x, 1))
+          [ -2; -1; 1; 2 ];
+        check "a way through" (light (3, 2) * 10 > light (3, 1) * 8))
+      [ ("seen", before); ("remembered", after) ]
+  done
+;;
+
 (* A walk through real games: what the scene remembers must be what was last seen in each
    place, found here with the positions that the client is never told. *)
 let test_memory () =
@@ -1085,7 +1127,7 @@ let test_news () =
   in
   let turned = fst (Option.get (Board.press board 4 ~now:0.)) in
   check "it scrambled" (has "scrambled" (leave turned No_task));
-  check "in front of them" (has "scrambled" (leave turned (Panel (Panel.make rng `Wires))));
+  check "in front of them" (has "scrambled" (leave turned (Panel (Panel.another rng panel))));
   check "still at it" (leave turned (Panel (Panel.press panel 4)) = None);
   check "they only looked" (leave board No_task = None);
   let solved =
@@ -1237,6 +1279,7 @@ let () =
       ("news", test_news);
       ("gliding", test_gliding);
       ("fading", test_fading);
+      ("ways", test_ways);
       ("see_through", test_see_through);
       ("in_front_of_stairs", test_in_front_of_stairs);
       ("people", test_people);

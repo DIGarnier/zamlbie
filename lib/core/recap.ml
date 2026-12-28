@@ -53,9 +53,11 @@ let gain ({ result; _ } : Standing.t) =
   let points = Game.points result in
   if points > 0 then Some ("+" ^ count points "point") else None
 
-(** The points of all games. After the first one, there is nothing to add. *)
+(** The points of all games. After the first one, there is nothing to add for who leads. *)
 let total ({ round; points; best; _ } : Standing.t) =
-  if points = best
-  then if round = 1 then None else Some (Printf.sprintf "%d in all, the best!" points)
-  else Some (Printf.sprintf "%d in all, best is %d" points best)
+  if best = 0 || (points = best && round = 1)
+  then None
+  else (
+    let yours = "You have " ^ count points "point" in
+    Some (if points = best then yours ^ ", the most!" else Printf.sprintf "%s, the best has %d" yours best))
 ;;

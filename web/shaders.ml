@@ -166,7 +166,7 @@ vec3 shine(vec3 color, vec2 where) {
 
 vec3 remember(vec3 color) {
   float grey = dot(color, vec3(0.3, 0.5, 0.2));
-  return mix(0.34 * mix(color, vec3(grey), 0.35), vec3(6., 12., 18.) / 255., 0.2);
+  return mix(0.5 * mix(color, vec3(grey), 0.35), vec3(6., 16., 30.) / 255., 0.2);
 }
 
 // Whether what stands in the cell is that high, in pixels of the sheet, and shows through

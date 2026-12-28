@@ -456,8 +456,8 @@ players, and two fifths with 2 or 3.
 ### Repairs
 There are two ways, to try them out:
 
-- `wires`: two opposite sides of the generator have a panel. Its nine wires must bring the
-  current from left to right, and turn when they are pressed. Whoever starts one has to finish
+- `wires`: two opposite sides of the generator have a panel. Its nine tiles turn when
+  they are pressed, and the current that comes in on the left must light them all. Whoever starts one has to finish
   it: if they run away, are caught or quit, and nobody else is there, another panel takes its
   place and all zombies hear the generator for 3 seconds. Looking is free, and so is undoing
   what was done

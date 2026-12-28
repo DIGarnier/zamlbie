@@ -364,15 +364,16 @@ open struct
         (if cursor = Some i then " on" else "")
         (90 * quarters)
         (match face with
+         | End -> {|<path class="wire" d="M26 0V26"/><path class="bulb" d="M16 16h20v20h-20z"/>|}
          | Straight -> {|<path class="wire" d="M0 26H52"/>|}
-         | Bent -> {|<path class="wire" d="M26 0V26H52"/>|})
+         | Bent -> {|<path class="wire" d="M26 0V26H52"/>|}
+         | Tee -> {|<path class="wire" d="M26 0V52M26 26H52"/>|})
     in
-    let ends = {|<span class="end in"></span><span class="end out"></span>|} in
     Printf.sprintf
       {|<p class="lines"><span class="tape">%s</span></p><div class="tiles">%s%s</div><p class="lines"><span class="tape yellow">%s</span></p>|}
       (if Panel.is_solved panel then "It works!" else Panel.title panel)
       (String.concat "" (List.init Puzzle.cells cell))
-      (if Panel.has_ends panel then ends else "")
+      (if Panel.has_source panel then {|<span class="end"></span>|} else "")
       (if has_fingers () then "Tap, or walk away" else "Hold SPACE to get out")
   ;;
 end
@@ -409,8 +410,7 @@ let show_plan (now : Plan.t option) =
           | Some _ | None -> plan##.innerHTML := Js.string (picture_of_breakers lamps side));
          show_pull pull
        | Panel look ->
-         plan##.innerHTML := Js.string (picture_of_panel look);
-         (if Panel.is_solved look.panel then add_class else remove_class) plan "solved");
+         plan##.innerHTML := Js.string (picture_of_panel look));
       show plan);
     (* What is written elsewhere is about the outside. *)
     write (find "act") (if is_inside () then "Back" else !outside);

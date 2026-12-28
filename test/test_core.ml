@@ -839,7 +839,10 @@ let test_sides () =
 
 (* What all puzzles have to be. *)
 let test_panels () =
-  let presses = ref [] in
+  let kinds = ref [] in
+  let is_solved_without i panel solution =
+    Panel.is_solved (List.fold_left Panel.press panel (List.filter (( <> ) i) solution))
+  in
   List.iter
     (fun kind ->
       check "explained" (Panel.how kind <> "");
@@ -851,8 +854,11 @@ let test_panels () =
         check "a title that fits" (String.length (Panel.title panel) <= 20);
         check "not solved" (not (Panel.is_solved panel));
         let solution = Panel.solution panel in
-        check "some work" (List.length solution >= 3);
-        presses := (kind, List.length solution) :: !presses;
+        check "some work, never too much" (List.length solution >= 10 && List.length solution <= 14);
+        check "nothing to spare" (not (List.exists (fun i -> is_solved_without i panel solution) solution));
+        kinds := panel :: List.filter (fun other -> not (Panel.is_same other panel)) !kinds;
+        let another = Panel.another rng panel in
+        check "another one" (not (Panel.is_same panel another || Panel.is_solved another));
         let steps = List.fold_left (fun all i -> Panel.press (List.hd all) i :: all) [ panel ] solution in
         check "it can be solved" (Panel.is_solved (List.hd steps));
         check "and not before" (not (List.exists Panel.is_solved (List.tl steps)));
@@ -864,15 +870,14 @@ let test_panels () =
         done
       done)
     [ `Wires ];
-  let longest kind = List.fold_left max 0 (List.filter_map (fun (k, n) -> if k = kind then Some n else None) !presses) in
-  let wires = longest `Wires in
-  check (Printf.sprintf "tiny: %d presses" wires) (wires <= 17);
-  check "not another one" (not (Panel.is_same (Panel.make rng `Wires) (Panel.make rng `Wires)));
+  check (Printf.sprintf "varied: %d" (List.length !kinds)) (List.length !kinds > 100);
   check "no such panel" (Panel.of_int (-1) = None && Panel.of_int Panel.count = None);
-  (* The current goes from left to right. *)
+  (* The current goes everywhere, from the left. *)
   let panel = Repairer.solved (Panel.make rng `Wires) in
-  let is_lit i = (Panel.cell panel i).is_lit in
-  check "from left to right" (is_lit 3 && is_lit 5)
+  let lit panel = List.filter (fun i -> (Panel.cell panel i).is_lit) (List.init Puzzle.cells Fun.id) in
+  check "everywhere" (List.length (lit panel) = Puzzle.cells);
+  let turned = List.init 4 (fun n -> List.fold_left Panel.press panel (List.init n (fun _ -> 3))) in
+  check "from the left" (List.exists (fun panel -> lit panel = []) turned)
 ;;
 
 (* Someone in front of a panel. *)
@@ -2856,11 +2861,12 @@ let test_recap () =
      | None -> check "nothing gained" (gained = 0)
      | Some text -> check "gained" (gained > 0 && contains text (Printf.sprintf "+%d" gained)));
     match Recap.total standing with
-    | None -> check "nothing to add" (standing.round = 1 && points = standing.best)
+    | None ->
+      check "nothing to add" (standing.best = 0 || (standing.round = 1 && points = standing.best))
     | Some text ->
       check "their points" (contains text (string_of_int points));
       check "and the best" (contains text (string_of_int standing.best) || points = standing.best);
-      check "who leads" (contains text "the best!" = (points = standing.best))
+      check "who leads" (contains text "the most!" = (points = standing.best))
   done
 ;;
 

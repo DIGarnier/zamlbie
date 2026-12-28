@@ -309,10 +309,10 @@ include (struct
             if Unboxed.to_float a > Unboxed.to_float b then a else b
           in
           most
-            (most (when_ behind 0.34 (v /. 5.)) (when_ left 0.22 (u /. 5.)))
+            (most (when_ behind 0.2 (v /. 5.)) (when_ left 0.14 (u /. 5.)))
             (most
                (when_ right 0.12 ((6. -. u) /. 3.))
-               (when_ corner 0.26 (Float.sqrt ((u *. u) +. (v *. v)) /. 5.)))
+               (when_ corner 0.16 (Float.sqrt ((u *. u) +. (v *. v)) /. 5.)))
         in
         let sill =
           if sill_across && (dy = 1 || dy = 2)
@@ -324,8 +324,8 @@ include (struct
         let ground = light theme.ground in
         let color =
           match sill with
-          | 1 -> Light.scale 0.62 (Light.mix ground (steel ()) ~amount:0.35)
-          | 2 -> Light.scale 0.5 (Light.mix ground (steel ()) ~amount:0.35)
+          | 1 -> Light.scale 1.12 ground
+          | 2 -> Light.scale 0.86 ground
           | _ ->
             let is_joint =
               place_x mod slab_width = 0 || place_y mod slab_height = slab_height - 1
@@ -388,12 +388,16 @@ include (struct
       not (wall_behind || wall_on_the_left || wall_on_the_right || wall_in_front)
     in
     let is_pane ~row ~dx =
-      let across = row >= 1 && row <= if height = low_wall_height then 3 else 2 in
+      let across = row = if height = low_wall_height then 2 else 1 in
       if dx < 2
       then across && (wall_on_the_left || is_alone) && (dx > 0 || glass (-1) 0)
       else if dx >= cell_width - 2
       then across && (wall_on_the_right || is_alone) && (dx < cell_width - 1 || glass 1 0)
-      else across || (row < 1 && wall_behind) || (row > 2 && wall_in_front && glass 0 1)
+      else
+        across
+        || dx >= 4
+           && dx < cell_width - 4
+           && ((row < 2 && wall_behind) || (row > 1 && wall_in_front && glass 0 1))
     in
     let is_glint ~dx ~row =
       let along = ((lab.at_x + x) * cell_width) + dx
@@ -451,8 +455,8 @@ include (struct
         and edge =
           (* All that shows of a low one behind something tall. *)
           if is_glass
-          then Light.mix (light theme.wall_face) (glass_pane ()) ~amount:0.4
-          else light theme.wall_face
+          then Light.mix (light theme.wall_edge) (glass_pane ()) ~amount:0.4
+          else light theme.wall_edge
         in
         let[@inline] shown ~least color =
           let plan = Int.max 0 (Int.min (cell_height - 1) plan) in

@@ -169,10 +169,9 @@ label input:focus-visible + .tape { outline: 2px solid var(--pale); outline-offs
 .inside #advice { display: none; }
 #plan .wire { fill: none; stroke: #97a19c; stroke-width: 12; }
 #plan .live .wire { stroke: var(--lit); }
-#plan .end { position: absolute; top: 50%; width: 12px; height: 16px; margin-top: -8px; background: var(--lit); }
-#plan .end.in { left: 0; }
-#plan .end.out { right: 0; background: var(--blood); }
-#plan.solved .end.out { background: var(--lit); }
+#plan .bulb { fill: #97a19c; }
+#plan .live .bulb { fill: var(--lit); }
+#plan .end { position: absolute; top: 50%; left: 0; width: 12px; height: 16px; margin-top: -8px; background: var(--lit); }
 #plan .machine { fill: var(--machine); }
 #plan .lamp { fill: var(--blood); }
 #plan .lamp.lit { fill: var(--lit); }

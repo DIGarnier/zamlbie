@@ -99,8 +99,8 @@ include (struct
       Lighting.shine t.lighting ~x:((x * cell_width) + dx) ~y:((y * cell_height) + dy) color
     | Memories ->
       Light.mix
-        (Light.scale 0.34 (Light.mix color (Light.grey color) ~amount:0.35))
-        (Light.rgb 6 12 18)
+        (Light.scale 0.5 (Light.mix color (Light.grey color) ~amount:0.35))
+        (Light.rgb 6 16 30)
         ~amount:0.2
   ;;
 
