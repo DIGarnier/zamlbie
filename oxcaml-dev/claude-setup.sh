@@ -3,7 +3,7 @@
 # the Docker image digarnier/oxcaml-dev that holds it. The rest of the image isn't needed.
 set -euo pipefail
 image=digarnier/oxcaml-dev
-layer=0d6961bbab42cc6da31ed0254af06545093d195fc4b44689627b4f6feddf88e4
+layer=a82abc9647f94f0a44f8734fff9ad1b3651128d935e443ab8b56e5fbfdfb8a3e
 
 [ -x /opt/oxcaml/install.sh ] && exit 0
 apt-get update -qq || true

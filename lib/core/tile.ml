@@ -24,11 +24,12 @@ open struct
   let low_wall_height = 1
   let[@inline] light ({ r; g; b } : Theme.color) = Light.rgb r g b
   let black () = Light.rgb 0 0 0
-  let glass () = Light.rgb 96 176 236
-  let glass_frame () = Light.rgb 206 226 238
+  let glass_pane () = Light.rgb 84 176 244
+  let glass_glint () = Light.rgb 214 240 255
   let steel () = Light.rgb 60 124 154
   let lamp_on () = Light.rgb 255 214 96
   let lamp_off () = Light.rgb 34 32 42
+  let lamp_dark () = Light.rgb 206 30 34
   let sunlight () = Light.rgb 255 232 150
   let spilled () = Light.rgb 60 200 120
   let bloody () = Light.rgb 236 36 40
@@ -36,9 +37,20 @@ open struct
 
   (* One letter per pixel, which is twice as high as wide. A dot is transparent. As a
      character of the terminal has only two colours, they look best when no four pixels that
-     are in the same one have more. *)
-  let stairs_up = [| "....uuuu...."; "..uuuuuuuu.."; ".uuu....uuu."; "uu........uu" |]
-  let stairs_down = [| "vv........vv"; ".vvv....vvv."; "..vvvvvvvv.."; "....vvvv...." |]
+     are in the same one have more.
+
+     Steps from the side: some rise above the floor, and the others go down into a dark hole. *)
+  let stairs_up =
+    [| "........uuuu";
+       "........UUUU";
+       "....uuuuUUUU";
+       "....UUUUUUUU";
+       "uuuuUUUUUUUU";
+       "UUUUUUUUUUUU"
+    |]
+  ;;
+
+  let stairs_down = [| "vvvkkkkkkkkk"; "YYYvvvkkkkkk"; "kkkYYYvvvkkk"; "kkkkkkYYYvvv" |]
 
   (* A little higher than its cell, to show above the head of who repairs it. The lamps go
      in the first row. *)
@@ -63,16 +75,17 @@ open struct
     |]
   ;;
 
-  (* Doors as high as the walls, with a no entry sign or the light of the day behind. *)
+  (* Doors as high as the walls, in a frame that is red as long as they are shut. Then it is
+     green, and the light of the day is behind. *)
   let closed_door =
-    [| "mmmmmmmmmmmm";
-       "mmRRRRRRRRmm";
-       "mRWWWWWWWWRm";
-       "mmRRRRRRRRmm";
-       "miiiiiiiiiim";
-       "miiiiiiiikkm";
-       "miiiiiiiiiim";
-       "miiiiiiiiiim"
+    [| "RRRRRRRRRRRR";
+       "RRiiikkiiiRR";
+       "RRiuikkiuiRR";
+       "RRiuikkiuiRR";
+       "RRiiikkiiiRR";
+       "RRWWWkkWWWRR";
+       "RRiiikkiiiRR";
+       "RRiiikkiiiRR"
     |]
   ;;
 
@@ -89,7 +102,7 @@ open struct
   ;;
 
   (* What shows of them when they would hide something, or someone. *)
-  let low_closed_door = [| "mmRRRRRRRRmm"; "mRWWWWWWWWRm"; "mRWWWWWWWWRm"; "mmRRRRRRRRmm" |]
+  let low_closed_door = [| "RRRRRRRRRRRR"; "RRiuikkiuiRR"; "RRWWWkkWWWRR"; "RRiiikkiiiRR" |]
   let low_open_door = [| "GGGGGGGGGGGG"; "GGLLLLLLLLGG"; "GGLLLLLLLLGG"; "GGllllllllGG" |]
 
   let[@zero_alloc] ink = function
@@ -106,8 +119,10 @@ open struct
     | 'c' -> Light.rgb 60 206 188
     | 'C' -> Light.rgb 26 142 130
     | 'o' -> Light.rgb 22 32 38
-    | 'u' -> Light.rgb 130 236 244
+    | 'u' -> Light.rgb 92 232 248
     | 'v' -> Light.rgb 255 178 84
+    | 'U' -> Light.rgb 22 100 118
+    | 'Y' -> Light.rgb 176 100 34
     | 'm' -> Light.rgb 150 156 170
     | 'i' -> Light.rgb 74 80 96
     | 'R' -> Light.rgb 230 36 32
@@ -136,15 +151,6 @@ open struct
           | Tracks _ | Wall | Glass)
     | None -> false
   ;;
-
-  let is_wall = function
-    | Some Scene.Wall -> true
-    | Some (Floor | Stairs_up | Stairs_down | Generator _ | Daylight | Shelf | Barricade _
-          | Tracks _ | Exit_closed | Exit_open | Glass)
-    | None -> false
-  ;;
-
-
 
   (* How far in a round corner is from where a square one would be, in pixels, for a radius
      and a distance to the side that are also in pixels, but as wide as high. *)
@@ -183,11 +189,19 @@ let most_in_front = 3
 (** How high are the things that nobody should hide, in pixels from the front of their
     cell. *)
 let height_of_thing = function
-  | Some (Scene.Stairs_up | Stairs_down | Barricade _ | Tracks _) -> cell_height
+  | Some (Scene.Stairs_down | Barricade _ | Tracks _) -> cell_height
+  | Some Stairs_up -> Array.length stairs_up
   | Some (Generator _) -> Array.length generator
   | Some Shelf -> Array.length shelf
   | Some (Exit_closed | Exit_open) -> Array.length open_door
   | Some (Floor | Daylight | Wall | Glass) | None -> 0
+;;
+
+(** Whether people only let it through when they stand on it. Those in front of stairs would
+    seem to be on them already. *)
+let is_only_seen_under = function
+  | Some (Scene.Stairs_up | Stairs_down) -> true
+  | Some _ | None -> false
 ;;
 
 (** All that a cell depends on, besides itself. *)
@@ -295,10 +309,10 @@ include (struct
             if Unboxed.to_float a > Unboxed.to_float b then a else b
           in
           most
-            (most (when_ behind 0.46 (v /. 5.)) (when_ left 0.34 (u /. 5.)))
+            (most (when_ behind 0.34 (v /. 5.)) (when_ left 0.22 (u /. 5.)))
             (most
-               (when_ right 0.2 ((6. -. u) /. 3.))
-               (when_ corner 0.4 (Float.sqrt ((u *. u) +. (v *. v)) /. 5.)))
+               (when_ right 0.12 ((6. -. u) /. 3.))
+               (when_ corner 0.26 (Float.sqrt ((u *. u) +. (v *. v)) /. 5.)))
         in
         let sill =
           if sill_across && (dy = 1 || dy = 2)
@@ -337,12 +351,12 @@ include (struct
 
   (* Walls are one shape with round corners: each column of pixels starts and ends where it
      has to. Pipes run along their middle. *)
-  let draw_wall ({ known; decor; theme; time_gone; _ } as lab) ~x ~y (paint @ local) =
+  let draw_wall ({ known; decor; theme; time_gone; _ } as lab) ~x ~y ~is_glass (paint @ local) =
     let cell = Decor.cell ~x:(lab.at_x + x) ~y:(lab.at_y + y)
     and at_x = lab.at_x + x in
     let known dx dy = Cells.get known ~x:(x + dx) ~y:(y + dy) in
     let solid dx dy = is_solid (known dx dy)
-    and wall dx dy = is_wall (known dx dy)
+    and glass dx dy = known dx dy = Some Scene.Glass
     (* Doors must stay in line with walls. *)
     and free dx dy = is_open (known dx dy) && not (is_exit (known dx dy))
     and bare dx dy = known dx dy = Some Floor in
@@ -354,8 +368,6 @@ include (struct
       then low_wall_height
       else height
     in
-    let block side end_ = solid side 0 && solid 0 end_ && solid side end_ in
-    let is_thick = block 1 1 || block (-1) 1 || block 1 (-1) || block (-1) (-1) in
     (* Corners that stick out are cut, and those of rooms are filled. *)
     let cut_front_left = free (-1) 0 && free 0 1
     and cut_front_right = free 1 0 && free 0 1
@@ -370,10 +382,26 @@ include (struct
     let wall_behind = solid 0 (-1)
     and wall_on_the_left = solid (-1) 0
     and wall_on_the_right = solid 1 0
-    and pipe_left = wall (-1) 0
-    and pipe_right = wall 1 0
-    and pipe_back = wall 0 (-1)
-    and pipe_front = wall 0 1 in
+    and wall_in_front = solid 0 1 in
+    (* The glass goes from wall to wall, and stops just before them. *)
+    let is_alone =
+      not (wall_behind || wall_on_the_left || wall_on_the_right || wall_in_front)
+    in
+    let is_pane ~row ~dx =
+      let across = row >= 1 && row <= if height = low_wall_height then 3 else 2 in
+      if dx < 2
+      then across && (wall_on_the_left || is_alone) && (dx > 0 || glass (-1) 0)
+      else if dx >= cell_width - 2
+      then across && (wall_on_the_right || is_alone) && (dx < cell_width - 1 || glass 1 0)
+      else across || (row < 1 && wall_behind) || (row > 2 && wall_in_front && glass 0 1)
+    in
+    let is_glint ~dx ~row =
+      let along = ((lab.at_x + x) * cell_width) + dx
+      and down = ((lab.at_y + y) * cell_height) + row in
+      match Noise.wrap (along + (2 * down)) 24 with
+      | 0 | 1 | 2 | 6 -> true
+      | _ -> false
+    in
     let filled = if face = low_wall_height then 3. else 5. in
     let[@inline] bends ~radius on_the_left on_the_right dx =
       let from_left = (float dx +. 0.5) /. 2. in
@@ -397,6 +425,15 @@ include (struct
       and right = if dx = cell_width - 1 then here else at (dx + 1) in
       Int.max left right - here
     in
+    (* What is in front can hide the glass of a low one, but for what stands up. It can be
+       seen through. *)
+    if is_glass && height = low_wall_height && (wall_in_front || is_exit (known 0 1))
+    then
+      for dy = -3 to -2 do
+        for dx = 2 to cell_width - 3 do
+          paint #{ dx; dy; plan = 0; least = 70; opacity = #0.5; color = glass_pane () }
+        done
+      done;
     for dx = 0 to cell_width - 1 do
       let from_left = (float dx +. 0.5) /. 2. in
       let from_right = 6. -. from_left in
@@ -409,29 +446,29 @@ include (struct
         let is_rim =
           (dy - back + height <= back_step && not wall_behind)
           || (dx < 2 && not wall_on_the_left)
-        and is_far_rim = dx >= cell_width - 2 && not wall_on_the_right
-        and is_pipe =
-          (not is_thick)
-          &&
-          if dx = 5 || dx = 6
-          then
-            row = 1 || (row < 1 && pipe_back) || (row > 1 && pipe_front)
-          else row = 1 && if dx < 5 then pipe_left else pipe_right
+        and is_far_rim = dx >= cell_width - 2 && not wall_on_the_right in
+        let plan = row * cell_height / (cell_height + height - face)
+        and edge =
+          (* All that shows of a low one behind something tall. *)
+          if is_glass
+          then Light.mix (light theme.wall_face) (glass_pane ()) ~amount:0.4
+          else light theme.wall_face
         in
-        let top = light theme.wall_top in
-        let color =
-          if is_rim
-          then Light.scale 1.3 top
-          else if is_pipe
-          then Light.scale 1.05 (Light.mix top (steel ()) ~amount:0.3)
-          else if is_far_rim
-          then Light.scale 0.86 top
-          else top
+        let[@inline] shown ~least color =
+          let plan = Int.max 0 (Int.min (cell_height - 1) plan) in
+          paint #{ dx; dy; plan; least; opacity = #1.; color }
         in
-        stain decor cell ~time_gone ~bleeds:false ~dx ~dy color
-        |> lit paint ~dx ~dy ~plan:(row * cell_height / (cell_height + height - face))
+        if is_rim
+        then shown ~least:60 edge
+        else if is_far_rim
+        then shown ~least:45 (Light.scale 0.75 edge)
+        else if is_glass && is_pane ~row ~dx
+        then shown ~least:70 (if is_glint ~dx ~row then glass_glint () else glass_pane ())
+        else
+          stain decor cell ~time_gone ~bleeds:false ~dx ~dy (light theme.wall_top)
+          |> lit paint ~dx ~dy ~plan
       done;
-      if not pipe_front
+      if not wall_in_front
       then (
         (* Panels are of three cells. Some have a vent. *)
         let place = Noise.wrap ((at_x * cell_width) + dx) around_width in
@@ -451,6 +488,8 @@ include (struct
           let panel = light theme.wall_face in
           let color =
             match row with
+            | _ when is_glass && dx >= 2 && dx < cell_width - 2 && row < face - 1 ->
+              if is_glint ~dx ~row then glass_glint () else glass_pane ()
             | 0 when face = low_wall_height -> Light.scale 0.7 panel
             | _ when row >= 1 && row <= 1 + front_step -> light theme.stripe
             | 3 -> Light.scale 0.5 panel
@@ -461,50 +500,6 @@ include (struct
           |> stain decor cell ~time_gone ~bleeds:true ~dx ~dy
           |> lit paint ~dx ~dy ~plan:dy
         done)
-    done
-  ;;
-
-  (* Panes that touch are a single one, in one frame. *)
-  let draw_glass ({ known; _ } as lab) ~x ~y (paint @ local) =
-    draw_floor lab ~x ~y paint;
-    let at_x = lab.at_x + x
-    and at_y = lab.at_y + y in
-    let solid dx dy = is_solid (Cells.get known ~x:(x + dx) ~y:(y + dy)) in
-    let left = solid (-1) 0
-    and right = solid 1 0
-    and behind = solid 0 (-1)
-    and in_front = solid 0 1 in
-    let last = if in_front then -1 else cell_height - 1 in
-    for dy = -wall_height to last do
-      for dx = 0 to cell_width - 1 do
-        let is_frame =
-          (dx < 2 && not left)
-          || (dx >= cell_width - 2 && not right)
-          || (dy = -wall_height && not behind)
-          || dy = cell_height - 1
-          || (dy = -1 && not in_front)
-        in
-        let across = (at_x * cell_width) + dx + (2 * ((at_y * cell_height) + dy)) in
-        let is_glint =
-          dy >= 0
-          &&
-          match Noise.wrap across 40 with
-          | 0 | 1 | 2 | 6 -> true
-          | _ -> false
-        in
-        let color = if is_frame || is_glint then glass_frame () else glass ()
-        and opacity =
-          if is_frame
-          then #0.55
-          else if is_glint
-          then #0.6
-          else if dy < 0
-          then #0.42
-          else #0.52
-        in
-        (* It reflects what light there is, whatever its colour. *)
-        paint #{ dx; dy; plan = Int.max 0 dy; least = 65; opacity; color }
-      done
     done
   ;;
 
@@ -521,20 +516,6 @@ include (struct
           paint #{ dx; dy; plan = whole; least; opacity = #1.; color = ink letter }
       done
     done
-  ;;
-
-  let draw_stairs (paint @ local) pattern =
-    let least = 55 in
-    for dy = 0 to cell_height - 1 do
-      for dx = 0 to cell_width - 1 do
-        let is_corner =
-          (dy = 0 || dy = cell_height - 1) && (dx = 0 || dx = cell_width - 1)
-        in
-        if not is_corner
-        then paint #{ dx; dy; plan = whole; least; opacity = #0.55; color = black () }
-      done
-    done;
-    draw_pattern paint ~least pattern
   ;;
 
   let draw_daylight (paint @ local) =
@@ -561,14 +542,26 @@ include (struct
 
   (* A machine with lamps at the top, where someone in front of it doesn't hide them. *)
   let draw_generator (paint @ local) ~lamps =
-    let works = lamps = View.lamps
+    let works = Sides.works lamps
     and rows = Array.length generator in
     for row = 0 to rows - 1 do
       for dx = 0 to cell_width - 1 do
+        (* Those of the sides are where the sides are, from above. *)
+        let lamp : Sides.side option =
+          match (row, dx) with
+          | 0, (0 | 1 | 2) -> Some Left
+          | 0, (5 | 6) -> Some Up
+          | 0, (9 | 10 | 11) -> Some Right
+          | 2, (4 | 5 | 6 | 7) -> Some Down
+          | _ -> None
+        in
+        let lamp = Option.fold lamp ~none:Sides.No_lamp ~some:(Sides.get lamps) in
         let color =
-          if row = 0
-          then if dx / 2 < lamps then lamp_on () else lamp_off ()
-          else (
+          match lamp with
+          | Lit -> lamp_on ()
+          | Dark -> lamp_dark ()
+          | No_lamp when row = 0 -> lamp_off ()
+          | No_lamp -> (
             let color = ink generator.(row).[dx] in
             if works && row < rows - 1
             then Light.mix color (lamp_on ()) ~amount:0.4
@@ -625,31 +618,29 @@ include (struct
   let draw_low lab ground ~x ~y (paint @ local) =
     match (ground : Scene.ground) with
     | Wall | Glass | Exit_closed | Exit_open -> ()
-    | Floor | Generator _ | Shelf | Barricade _ -> draw_floor lab ~x ~y paint
+    | Floor | Generator _ | Shelf | Barricade _ | Stairs_up -> draw_floor lab ~x ~y paint
     | Tracks { freshness } ->
       draw_floor lab ~x ~y paint;
       draw_tracks paint ~freshness
     | Daylight ->
       draw_floor lab ~x ~y paint;
       draw_daylight paint
-    | Stairs_up ->
-      draw_floor lab ~x ~y paint;
-      draw_stairs paint stairs_up
     | Stairs_down ->
       draw_floor lab ~x ~y paint;
-      draw_stairs paint stairs_down
+      draw_pattern paint ~least:75 stairs_down
   ;;
 
   let draw_high lab ground ~x ~y (paint @ local) =
     match (ground : Scene.ground) with
-    | Wall -> draw_wall lab ~x ~y paint
-    | Glass -> draw_glass lab ~x ~y paint
+    | Wall -> draw_wall lab ~x ~y ~is_glass:false paint
+    | Glass -> draw_wall lab ~x ~y ~is_glass:true paint
+    | Stairs_up -> draw_pattern paint ~least:75 stairs_up
     | Generator { lamps } -> draw_generator paint ~lamps
     | Shelf -> draw_shelf lab ~x ~y paint
     | Exit_closed -> draw_exit lab ~x ~y paint ~leads_out:false
     | Exit_open -> draw_exit lab ~x ~y paint ~leads_out:true
     | Barricade { planks } -> draw_barricade paint ~planks
-    | Floor | Stairs_up | Stairs_down | Daylight | Tracks _ -> ()
+    | Floor | Stairs_down | Daylight | Tracks _ -> ()
   ;;
 end :
 sig

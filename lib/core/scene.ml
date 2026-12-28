@@ -11,7 +11,7 @@ type ground =
   | Glass
   | Stairs_up
   | Stairs_down
-  | Generator of { lamps : int }
+  | Generator of { lamps : Sides.t }
   | Exit_closed
   | Exit_open
   | Daylight
@@ -275,7 +275,7 @@ include (struct
     if t.longest = 0 then 0. else 1. -. (float t.status.seconds_left /. float t.longest)
   ;;
 
-  let is_alarm_on t = t.status.stage <> Waiting && t.status.needed = 0
+  let is_alarm_on t = t.status.needed = 0
   let status t = t.status
 
   let ground t ~x ~y =

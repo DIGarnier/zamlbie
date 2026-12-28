@@ -15,6 +15,7 @@ type status =
 include (struct
   module Seat = struct
     type screen =
+      | Waiting of Waiting.t
       | View of View.t
       | Game_over of Standing.t
       | Aborted
@@ -24,6 +25,7 @@ include (struct
         mutable points : int;
         mutable move : Game.move or_null;
         mutable acts : bool;
+        mutable panel : Panel.t or_null;
         (* With the position of the player, in a view of the game. *)
         screens : (screen * Level.pos or_null) Latest.t;
         mutable send_now : (View.Builder.t -> bool) or_null;
@@ -39,6 +41,7 @@ include (struct
         points = 0;
         move = Null;
         acts = false;
+        panel = Null;
         screens = Latest.create ();
         send_now = Null;
         last_seen_from = Null;
@@ -49,11 +52,13 @@ include (struct
     let id t = t.id
     let move t move = t.move <- This move
     let act t = t.acts <- true
+    let put t panel = t.panel <- This panel
 
     (* Keys pressed while waiting don't count. *)
     let forget_keys t =
       t.move <- Null;
-      t.acts <- false
+      t.acts <- false;
+      t.panel <- Null
     ;;
 
     let next_screen t =
@@ -91,6 +96,14 @@ include (struct
       | This move ->
         t.move <- Null;
         Some move
+    ;;
+
+    let take_panel t =
+      match t.panel with
+      | Null -> None
+      | This panel ->
+        t.panel <- Null;
+        Some panel
     ;;
 
     let take_act t =
@@ -138,8 +151,10 @@ include (struct
   let empty_lobby_span = Mtime.Span.(1 * min)
   let rest_span = Mtime.Span.(5 * min)
 
-  (* How long those who want to play again wait for the others. *)
-  let patience = Mtime.Span.(20 * s)
+  (* How long those who are ready wait for the others. *)
+  let patience (lobby : Lifecycle.lobby Lifecycle.t) =
+    if lobby.round = 0 then Mtime.Span.(10 * s) else Mtime.Span.(20 * s)
+  ;;
 
   let create ~clock ~canvas ~notify rules =
     let now () = Eio.Time.Mono.now clock in
@@ -184,9 +199,10 @@ include (struct
         (Game.to_watch game)
   ;;
 
-  let show_standings t (lobby : Lifecycle.lobby Lifecycle.t) game =
-    let (Lobby { ready; resting; _ }) = lobby.phase in
-    let points =
+  (* Those who came later have seen no game. *)
+  let show_lobby t (lobby : Lifecycle.lobby Lifecycle.t) =
+    let (Lobby { ready; resting }) = lobby.phase in
+    let best =
       Hashtbl.fold (fun _ (seat : Seat.t) best -> Int.max best seat.points) t.seats 0
     in
     let starts_in =
@@ -200,23 +216,23 @@ include (struct
       match Hashtbl.find t.seats id with
       | exception Not_found -> ()
       | seat ->
+        let next : Waiting.t =
+          { here = List.length ready + List.length resting;
+            seats = (Rules.config t.rules).max_player_count;
+            ready = List.length ready;
+            is_ready = List.mem id ready;
+            starts_in
+          }
+        in
         Seat.show
           seat
-          (Game_over
-             { result = Game.result game id;
-               round = lobby.round;
-               points = seat.points;
-               best = points;
-               here = List.length ready + List.length resting;
-               ready = List.length ready;
-               is_ready = List.mem id ready;
-               starts_in
-             })
+          (match t.last_game with
+           | Some game when Game.has_played game id ->
+             let result = Game.result game id in
+             Game_over { result; round = lobby.round; points = seat.points; best; next }
+           | Some _ | None -> Waiting next)
     in
-    (* Those who came later have seen no game. *)
-    List.iter
-      (fun id -> if Game.has_played game id then show id)
-      (Lifecycle.players lobby)
+    List.iter show (Lifecycle.players lobby)
   ;;
 
   let enter_lobby t (lobby : Lifecycle.lobby Lifecycle.t) =
@@ -229,11 +245,11 @@ include (struct
     let players = Lifecycle.players lobby in
     let from_now span = Some (after (t.now ()) span) in
     if Lifecycle.can_start lobby
-    then (if not could_start then t.deadline <- from_now patience)
+    then (if not could_start then t.deadline <- from_now (patience lobby))
     else if lobby.round > 0
     then t.deadline <- from_now rest_span
     else t.deadline <- (if players = [] then from_now empty_lobby_span else None);
-    Option.iter (show_standings t lobby) t.last_game;
+    show_lobby t lobby;
     Eio.Condition.broadcast t.changed;
     t.notify (Waiting { players = List.length players })
   ;;
@@ -279,10 +295,10 @@ include (struct
     | State _ | Over -> ()
   ;;
 
-  let play_again t (seat : Seat.t) =
+  let get_ready t (seat : Seat.t) =
     match t.state with
     | State ({ phase = Lobby { resting; _ }; _ } as lobby) when List.mem seat.id resting ->
-      apply t (Lifecycle.play_again ~rng:t.rng lobby seat.id)
+      apply t (Lifecycle.get_ready ~rng:t.rng lobby seat.id)
     | State _ | Over -> ()
   ;;
 
@@ -319,7 +335,7 @@ include (struct
          apply
            t
            (if Lifecycle.can_start lobby
-            then Lifecycle.start_without_resting ~rng:t.rng lobby
+            then Lifecycle.stop_waiting ~rng:t.rng lobby
             else Lifecycle.expire lobby));
       wait_for_players ~clock t
     | State { phase = Running _; _ } | Over -> ()
@@ -361,6 +377,7 @@ include (struct
              running
              ~moves:(ask None Seat.take_move)
              ~acts:(ask false Seat.take_act)
+             ~panels:(ask None Seat.take_panel)
              ~elapsed:(seconds_since start));
         (* After falling behind, don't catch up. A match that is always late must also
            sleep, or the others on its domain would never run. *)
@@ -406,7 +423,6 @@ include (struct
         ~finally:(fun () -> leave t seat)
         (fun () ->
           Hashtbl.replace t.seats seat.id seat;
-          Seat.show seat (View (Game.waiting_view t.canvas t.rules));
           apply t (Lifecycle.join ~rng:t.rng lobby seat.id);
           Ok (f seat))
   ;;
@@ -417,6 +433,7 @@ sig
 
     (** What the match shows a player. *)
     type screen =
+      | Waiting of Waiting.t  (** Until the first game that they play. *)
       | View of View.t
       | Game_over of Standing.t  (** Until the next game. *)
       | Aborted  (** Final: the match ended, or the others play without them. *)
@@ -429,6 +446,9 @@ sig
 
     (** At the next tick. *)
     val act : t -> unit
+
+    (** How the panel in front of them is, from the next tick on. *)
+    val put : t -> Panel.t -> unit
 
     (** Waits for something new to show. A player too slow to see every view
         misses the older ones, but never the final screen. *)
@@ -466,9 +486,9 @@ sig
       again. *)
   val expire : t -> unit
 
-  (** Someone whose game is over is ready for another one. It starts when everyone is, or 20
-      seconds after two are. *)
-  val play_again : t -> Seat.t -> unit
+  (** Someone is ready for the next game. It starts when everyone is, or some seconds after
+      enough of them are. The first one also starts when no seat is left. *)
+  val get_ready : t -> Seat.t -> unit
 
   (** [with_seat t f] joins the match and calls [f] with the seat obtained. The seat is
       given up when [f] returns, raises or is cancelled. *)

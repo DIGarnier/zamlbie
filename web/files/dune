@@ -1,10 +1,12 @@
-; The page and the client are small enough to be in the server, already compressed: all
-; browsers can read that.
+; The page, the client and its pictures are small enough to be in the server. What is text
+; is already compressed: all browsers can read that.
 (rule
  (targets web_files.built.ml)
  (deps
   (:page ../index.html)
-  (:client ../main.bc.js))
+  (:client ../main.bc.js)
+  (:art
+   (glob_files ../art/*)))
  (enabled_if %{lib-available:js_of_ocaml})
  (action
   (progn
@@ -16,7 +18,7 @@
     (run gzip -9nc %{client}))
    (with-stdout-to
     web_files.built.ml
-    (run ./embed.exe /=index.html.gz /client.js=client.js.gz)))))
+    (run ./embed.exe /=index.html.gz /client.js=client.js.gz %{art})))))
 
 (executable
  (name embed)

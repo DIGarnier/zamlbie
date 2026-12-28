@@ -65,6 +65,7 @@ let expect_refused ~env uri =
 
 let rec play conn ~moves_left =
   match Ws_conn.receive conn Playing with
+  | Waiting _ -> play conn ~moves_left
   | Update _ ->
     if moves_left > 0 then Ws_conn.send conn (Move `Up);
     play conn ~moves_left:(moves_left - 1)
@@ -150,15 +151,11 @@ let check_motions env =
     (- !left, - !top)
   in
   let take_part seat =
-    let last = ref None
-    and firsts = ref 0 in
+    let last = ref None in
     let got view =
       let ((x, y) as pos) = position view in
       (match (View.motion view, !last) with
-       (* The waiting view, and the first of the game. *)
-       | Elsewhere _, _ ->
-         incr firsts;
-         check "the game goes on" (!firsts <= 2)
+       | Elsewhere _, _ -> check "the game goes on" (!last = None)
        | Moved _, None -> failwith "moved from nowhere"
        | Moved { dx; dy }, Some ((from_x, from_y), floor) ->
          check "moved as told" ((x, y) = (from_x + dx, from_y + dy));
@@ -179,6 +176,9 @@ let check_motions env =
       | View view ->
         got view;
         Eio.Time.Mono.sleep clock (Random.float 0.05);
+        watch ()
+      | Waiting { here; seats; _ } ->
+        check "a free seat" (here < seats && !last = None);
         watch ()
       | Game_over _ | Aborted -> ()
     in

@@ -284,11 +284,47 @@ open struct
     done
   ;;
 
+  (* Windows are as long as the walls they are in let them, up to a few cells. Many small ones
+     would cut walls in bits: a maze could hardly be read. *)
   let add_windows rng ~probability floor =
+    let longest = 4 in
+    let ways = Hashtbl.create 64 in
     Array.iter
-      (fun (wall, _, _) ->
-        if Random.State.float rng 1. < probability then floor.tiles.(wall) <- Glass)
-      (thin_walls rng floor)
+      (fun (wall, side, _) -> Hashtbl.replace ways (wall, wall - side) ())
+      (thin_walls rng floor);
+    (* Walls that go one way, those of a row or of a column after the others. *)
+    let add ~across ~lines ~length ~cell =
+      for line = 0 to lines - 1 do
+        let is_thin along =
+          along < length && Hashtbl.mem ways (cell ~line ~along, across)
+        in
+        let rec look along =
+          if along < length
+          then (
+            let rec until along = if is_thin along then until (along + 1) else along in
+            let until = until along in
+            cut along ~until;
+            look (until + 1))
+        and cut along ~until =
+          if along < until
+          then (
+            let size = Int.min (until - along) (between rng 2 longest) in
+            let likely = if size = 1 then probability *. probability else probability in
+            if Random.State.float rng 1. < likely
+            then
+              for along = along to along + size - 1 do
+                floor.tiles.(cell ~line ~along) <- Glass
+              done;
+            cut (along + size) ~until)
+        in
+        look 0
+      done
+    in
+    let { width; height; _ } = floor in
+    add ~across:width ~lines:height ~length:width ~cell:(fun ~line ~along ->
+      (line * width) + along);
+    add ~across:1 ~lines:width ~length:height ~cell:(fun ~line ~along ->
+      (along * width) + line)
   ;;
 
   (* Opens walls until there are [count] free cells, all connected. *)
@@ -344,52 +380,90 @@ open struct
 
   let set floor (x, y) tile = floor.tiles.((y * floor.width) + x) <- tile
 
-  (* Adds a staircase between two floors, if there is room for it. It goes up from (x, y) to
-     (x, y) on the floor above, next to which another goes down from (x, y + 1) to
-     (x, y + 1). Nothing else can come where they lead, which is next to the other. *)
+  (* Digs next to it if there are only walls. *)
+  let open_a_side rng floor (x, y) =
+    let sides =
+      List.filter
+        (fun (x, y) -> is_on floor ~x ~y)
+        [ (x - 1, y); (x + 1, y); (x, y - 1); (x, y + 1) ]
+    in
+    if not (List.exists (fun (x, y) -> is_empty floor ~x ~y) sides)
+    then set floor (List.nth sides (Random.State.int rng (List.length sides))) Empty
+  ;;
+
+  (* Adds a staircase between two floors, if there is room for it: up from a cell, and down
+     from the one above. *)
   let add_staircase rng (floor, taken) (floor_above, taken_above) =
     let { width; height; _ } = floor in
-    let places = Array.init (width * (height - 1)) (fun i -> (i mod width, i / width)) in
-    let below (x, y) = (x, y + 1) in
-    let score up =
-      let down = below up in
-      if fits !taken up && fits !taken_above down
-      then (
-        let is_dug (x, y) = not (is_empty floor ~x ~y && is_empty floor_above ~x ~y) in
-        let score = score floor !taken up + score floor_above !taken_above down in
-        Some (if is_dug up || is_dug down then score - 4 else score))
+    let places = Array.init (width * height) (fun i -> (i mod width, i / width)) in
+    let score place =
+      if fits !taken place && fits !taken_above place
+      then Some (score floor !taken place + score floor_above !taken_above place)
       else None
     in
     match find_place rng places ~score with
     | None -> ()
-    | Some up ->
-      let down = below up in
-      set floor up Stairs_up;
-      set floor down Empty;
-      set floor_above down Stairs_down;
-      set floor_above up Empty;
-      taken := up :: !taken;
-      taken_above := down :: !taken_above
+    | Some place ->
+      set floor place Stairs_up;
+      set floor_above place Stairs_down;
+      open_a_side rng floor place;
+      open_a_side rng floor_above place;
+      taken := place :: !taken;
+      taken_above := place :: !taken_above
   ;;
 
-  (* Adds something that is used from the cells next to it. *)
-  let add_object rng (floor, taken) places tile =
+  (* Nobody can walk across a staircase. In a corridor, the best would often be to take it, then
+     to come back: this digs a way around, between all of the sides that are open. *)
+  let rec go_around_stairs floor =
+    let before = Array.copy floor.tiles in
+    let is_open (x, y) = is_on floor ~x ~y && is_empty floor ~x ~y in
+    let dig_one_of ways =
+      let walls way = List.length (List.filter (fun cell -> not (is_open cell)) way) in
+      List.filter (List.for_all (fun (x, y) -> is_on floor ~x ~y)) ways
+      |> List.sort (fun a b -> Int.compare (walls a) (walls b))
+      |> List.hd
+      |> List.iter (fun cell -> set floor cell Empty)
+    in
+    Array.iteri
+      (fun i tile ->
+        match (tile : Level.tile) with
+        | Stairs_up | Stairs_down ->
+          let x = i mod floor.width
+          and y = i / floor.width in
+          let along d = [ (x + d, y - 1); (x + d, y); (x + d, y + 1) ]
+          and across d = [ (x - 1, y + d); (x, y + d); (x + 1, y + d) ] in
+          let is_open_across () = is_open (x, y - 1) && is_open (x, y + 1) in
+          if is_open_across () then dig_one_of [ along (-1); along 1 ];
+          if is_open (x - 1, y) && is_open (x + 1, y)
+          then (
+            dig_one_of [ across (-1); across 1 ];
+            (* It may have opened the other side. *)
+            if is_open_across () then dig_one_of [ along (-1); along 1 ]);
+          List.iter
+            (fun (dx, dy) ->
+              if is_open (x + dx, y) && is_open (x, y + dy) then set floor (x + dx, y + dy) Empty)
+            [ (-1, -1); (-1, 1); (1, -1); (1, 1) ]
+        | Empty | Shelf | Wall | Glass | Generator | Exit | Outside -> ())
+      before;
+    (* What was dug may be next to another one. *)
+    if floor.tiles <> before then go_around_stairs floor
+  ;;
+
+  (* Adds something that is used from the cells next to it. [dug] is how many walls have to go
+     for that. *)
+  let add_object ?(dug = fun _ -> 0) rng (floor, taken) places tile =
     let alike = List.filter (fun (x, y) -> floor.tiles.((y * floor.width) + x) = tile) !taken in
     let score place =
-      if fits !taken place then Some (score floor !taken place ~alike) else None
+      if fits !taken place
+      then Some (score floor !taken place ~alike - (2 * dug place))
+      else None
     in
     match find_place rng places ~score with
     | None -> ()
-    | Some ((x, y) as place) ->
+    | Some place ->
       set floor place tile;
       taken := place :: !taken;
-      let sides =
-        List.filter
-          (fun (x, y) -> is_on floor ~x ~y)
-          [ (x - 1, y); (x + 1, y); (x, y - 1); (x, y + 1) ]
-      in
-      if not (List.exists (fun (x, y) -> is_empty floor ~x ~y) sides)
-      then set floor (List.nth sides (Random.State.int rng (List.length sides))) Empty
+      open_a_side rng floor place
   ;;
 
   let add_exit rng ((floor, _) as on) =
@@ -429,10 +503,32 @@ open struct
     List.iter (fun i -> floor.tiles.(i) <- Level.Empty) lit
   ;;
 
-  let add_generator rng ((floor, _) as on) =
-    let places = Array.init (area floor) (fun i -> (i mod floor.width, i / floor.width)) in
-    add_object rng on places Generator
+  (* Humans walk around it, so there is free floor all around, but for the edge of the map. It
+     is never in a corner, where it would only have two sides. *)
+  let add_generator rng ((floor, taken) as on) =
+    let is_corner (x, y) =
+      (x = 0 || x = floor.width - 1) && (y = 0 || y = floor.height - 1)
+    in
+    let places =
+      Seq.init (area floor) (fun i -> (i mod floor.width, i / floor.width))
+      |> Seq.filter (fun place -> not (is_corner place))
+      |> Array.of_seq
+    in
+    let around (x, y) =
+      List.concat_map
+        (fun dy -> List.map (fun dx -> (x + dx, y + dy)) [ -1; 0; 1 ])
+        [ -1; 0; 1 ]
+      |> List.filter (fun ((x', y') as cell) ->
+        cell <> (x, y) && is_on floor ~x:x' ~y:y' && not (is_empty floor ~x:x' ~y:y'))
+    in
+    let before = !taken in
+    add_object rng on places Generator ~dug:(fun place -> List.length (around place));
+    match !taken with
+    | place :: others when others == before ->
+      List.iter (fun cell -> set floor cell Empty) (around place)
+    | _ -> ()
   ;;
+
   (* Shelves go where they are the most useful: between two walls, or else anywhere. They
      don't take the last places that players can start from, and are of no use in the light,
      where zombies don't go. *)
@@ -472,7 +568,8 @@ end
 
 (** Always terminates. All the cells of a floor that are empty or have a shelf are
     connected, without taking any staircase. Staircases, generators and exits are all next to
-    an empty cell, and staircases lead to one. The ground floor has at least
+    an empty cell, and each staircase leads to the one that goes back. There is a short way
+    around those that are in the middle of one. The ground floor has at least
     [max_player_count] of them, all the exits, and there is at least one generator, on a
     floor that can be reached. If there is no room for all the staircases, generators and
     shelves asked for, there are fewer. *)
@@ -521,14 +618,17 @@ let generate ~rng rules =
     (fun z (floor, taken) ->
       connect rng floor;
       shorten_ways rng ~far floor;
-      if z = 0
-      then (
-        make_room floor ~count:config.max_player_count;
-        (* Each can make the other necessary: a door lets light in, and leaves thin walls. *)
-        for _ = 1 to 3 do
-          connect_without_light rng floor;
-          shorten_ways rng ~far floor
-        done);
+      if z = 0 then make_room floor ~count:config.max_player_count;
+      (* Each can make the others necessary: a door lets light in, and leaves thin walls. They
+         only ever open walls, so it has an end. *)
+      let rec settle () =
+        let before = Array.copy floor.tiles in
+        if z = 0 then connect_without_light rng floor;
+        shorten_ways rng ~far floor;
+        go_around_stairs floor;
+        if floor.tiles <> before then settle ()
+      in
+      settle ();
       (match style z with
        | `Cave -> ()
        | `Rooms | `Maze | `Warehouse | `Open ->

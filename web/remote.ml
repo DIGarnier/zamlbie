@@ -162,7 +162,7 @@ end = struct
          | Ok event ->
            (state
             := match event with
-               | Update _ -> Playing
+               | Waiting _ | Update _ -> Playing
                | Game_over _ -> Between_games);
            on_event event
          | Error reason -> finish (Lost ("The server sent something wrong: " ^ reason)))

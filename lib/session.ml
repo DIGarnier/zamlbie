@@ -44,6 +44,9 @@ open struct
     in
     let rec show_screens () =
       match Match.Seat.next_screen seat with
+      | Waiting waiting ->
+        send (Waiting waiting);
+        show_screens ()
       | View view ->
         send (Update view);
         show_screens ()
@@ -63,8 +66,11 @@ open struct
          | Some Act ->
            Match.Seat.act seat;
            handle_commands ()
-         | Some Play_again ->
-           Match.play_again game_match seat;
+         | Some (Panel panel) ->
+           Match.Seat.put seat panel;
+           handle_commands ()
+         | Some Ready ->
+           Match.get_ready game_match seat;
            handle_commands ()
          | Some Quit -> ()
          | None ->

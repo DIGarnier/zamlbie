@@ -42,6 +42,9 @@ RUN opam install \
 RUN opam install --jobs=1 ox && opam clean
 RUN opam install parallel && opam clean -a
 
+# To compile to JavaScript.
+RUN opam install js_of_ocaml js_of_ocaml-ppx && opam clean -a
+
 COPY slim.py /tmp/
 RUN python3 /tmp/slim.py /opt/oxcaml/opam
 
@@ -50,11 +53,12 @@ COPY template /opt/oxcaml/template
 
 FROM ubuntu:24.04
 
-# What opam needs to install more packages, and git for everyday work.
+# What opam needs to install more packages, git for everyday work, and node to run what
+# is compiled to JavaScript.
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \
-      autoconf build-essential bzip2 ca-certificates curl git less libgmp-dev m4 patch \
-      pkg-config rsync unzip && \
+      autoconf build-essential bzip2 ca-certificates curl git less libgmp-dev m4 nodejs \
+      patch pkg-config rsync unzip && \
     rm -rf /var/lib/apt/lists/*
 
 # All of OxCaml is in this one layer, so that it can be downloaded without the rest of

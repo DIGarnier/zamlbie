@@ -26,6 +26,7 @@ open struct
       staircases_per_floor
       number_of_floor
       window_probability
+      repair
       =
       { width;
         height;
@@ -38,7 +39,8 @@ open struct
         map;
         staircases_per_floor;
         number_of_floor;
-        window_probability
+        window_probability;
+        repair
       }
     in
     let opt_int ~short ~long default doc =
@@ -130,6 +132,15 @@ open struct
         Config.default_game_config.window_probability
         "Probability of windows appearing in walls (0.0-1.0)"
     in
+    let repair =
+      let ways = List.map (fun (kind, _) -> (Repair.word kind, kind)) Repair.kinds in
+      Arg.(
+        value
+        & opt (enum ways) Config.default_game_config.repair
+        & info
+            [ "r"; "repair" ]
+            ~doc:("What humans do to repair a generator: " ^ doc_alts_enum ways))
+    in
     Term.(
       const mk_config
       $ width
@@ -142,7 +153,8 @@ open struct
       $ style
       $ staircases_per_floor
       $ number_of_floor
-      $ window_probability)
+      $ window_probability
+      $ repair)
   ;;
 
   let server_url_term =

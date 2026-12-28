@@ -14,18 +14,36 @@ include (struct
 
   type t =
     { send : Protocol.command -> unit;
+      hold : since:float -> unit;
+      is_inside : unit -> bool;
       joystick : Dom_html.element Js.t;
       (* The last one first. *)
       mutable held : direction list;
       (* What was asked for since the last view. *)
       mutable asked : Game.move option;
       mutable is_on : bool;
+      (* When the space bar went down, if it still is. *)
+      mutable space : float option;
       (* The finger that steers, and where it started. *)
       mutable finger : (int * float * float) option
     }
 
   (* A tap is for a single step, even if a view comes in the middle of it. *)
   let tap = 0.18
+
+  (* Then a key is held, and no longer pressed. *)
+  let long = 0.45
+
+  let after seconds f =
+    ignore (Dom_html.setTimeout f (1000. *. seconds) : Dom_html.timeout_id_safe)
+  ;;
+
+  let press_space t =
+    let since = now () in
+    t.space <- Some since;
+    t.send Act;
+    after long (fun () -> if t.space = Some since then t.hold ~since)
+  ;;
 
   let ask t move =
     t.asked <- Some move;
@@ -45,6 +63,7 @@ include (struct
     let last = List.nth_opt t.held 0 in
     t.held <- List.filter (fun direction -> direction.move <> move) t.held;
     match (last, t.held) with
+    | _ when t.is_inside () -> ()
     (* Back to the one that is still held. *)
     | Some last, { move = other; _ } :: _ when last.move = move -> ask t other
     | _ -> ()
@@ -52,6 +71,7 @@ include (struct
 
   let release_all t =
     t.held <- [];
+    t.space <- None;
     t.finger <- None;
     t.joystick##.classList##remove (Js.string "on")
   ;;
@@ -60,6 +80,7 @@ include (struct
     t.asked <- None;
     match t.held with
     | [] -> ()
+    | _ when t.is_inside () -> ()
     | { move; since } :: _ ->
       if now () -. since >= tap
       then ask t move
@@ -68,18 +89,15 @@ include (struct
         let ask_later () =
           match t.held with
           | direction :: _ when direction.move = move && direction.since = since ->
-            if Option.is_none t.asked then ask t move
+            if Option.is_none t.asked && not (t.is_inside ()) then ask t move
           | _ -> ()
         in
-        ignore
-          (Dom_html.setTimeout
-             ask_later
-             (1000. *. (tap -. (now () -. since)))
-           : Dom_html.timeout_id_safe))
+        after (tap -. (now () -. since)) ask_later)
   ;;
 
   let goes t =
     match (t.asked, t.held) with
+    | _ when t.is_inside () -> None
     | (Some _ as move), _ -> move
     | None, { move; _ } :: _ -> Some move
     | None, [] -> None
@@ -120,11 +138,12 @@ include (struct
           if is_first then press t move
         | "Space", None ->
           Dom.preventDefault event;
-          if is_first then t.send Act
-        | ("Enter" | "NumpadEnter"), None -> if is_first then t.send Play_again
+          if is_first then press_space t
+        | ("Enter" | "NumpadEnter"), None -> if is_first then t.send Ready
         | "Escape", None -> t.send Quit
-        | _ -> ()));
+        | _, None -> ()));
     on window "keyup" (fun event ->
+      if code event = "Space" then t.space <- None;
       Option.iter (release t) (move_of_key (code event)));
     (* It will never know when the keys were released. *)
     on window "blur" (fun (_ : Dom_html.event Js.t) -> release_all t)
@@ -179,6 +198,8 @@ include (struct
             else `Up
           in
           t.held <- List.filter (fun direction -> direction.move = move) t.held;
+          (* Fingers press what they touch in a panel. Here, they walk away. *)
+          if t.is_inside () then t.send Quit;
           press t move)
       | Some _ | None -> ());
     let lift event =
@@ -190,8 +211,11 @@ include (struct
     on Dom_html.window "pointercancel" lift
   ;;
 
-  let create ~screen ~joystick ~send =
-    let t = { send; joystick; held = []; asked = None; is_on = false; finger = None } in
+  let create ~screen ~joystick ~send ~hold ~is_inside =
+    let t =
+      { send; hold; is_inside; joystick; held = []; asked = None; is_on = false; space = None;
+        finger = None }
+    in
     listen_to_keys t;
     listen_to_fingers t screen;
     t
@@ -214,6 +238,9 @@ sig
     :  screen:Dom_html.element Js.t
     -> joystick:Dom_html.element Js.t
     -> send:(Protocol.command -> unit)
+    -> hold:(since:float -> unit)  (** The space bar went down then, and still is. *)
+    -> is_inside:(unit -> bool)
+         (** A panel, where arrows only go one step each time. *)
     -> t
 
   val turn : t -> on:bool -> unit

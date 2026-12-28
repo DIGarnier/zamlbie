@@ -91,6 +91,7 @@ let test_ways () =
   let things = ref 0
   and shelves = ref 0
   and doorways = ref 0
+  and corridors = ref 0
   and loops = ref 0 in
   for _ = 1 to 1500 do
     let config = random_config () in
@@ -126,8 +127,28 @@ let test_ways () =
           and right = { pos with x = x + 1 }
           and above = { pos with y = y - 1 }
           and below = { pos with y = y + 1 } in
+          (* Between any two open sides, without leaving the 8 cells around. *)
+          let check_around () =
+            let corner x y = if is_empty { pos with x; y } then 1 else 0 in
+            let ring =
+              [ (above, corner (x + 1) (y - 1)); (right, corner (x + 1) (y + 1));
+                (below, corner (x - 1) (y + 1)); (left, corner (x - 1) (y - 1)) ]
+            in
+            let side i = is_empty (fst (List.nth ring (i land 3)))
+            and next i = snd (List.nth ring (i land 3)) = 1 in
+            for i = 0 to 3 do
+              if side i && side (i + 1) then check "around a corner of stairs" (next i);
+              if side i && side (i + 2)
+              then (
+                incr corridors;
+                check "around stairs"
+                  ((next i && side (i + 1) && next (i + 1))
+                   || (next (i + 2) && side (i + 3) && next (i + 3))))
+            done
+          in
           match Level.tile level pos with
-          | Stairs_up | Stairs_down | Generator | Exit ->
+          | (Stairs_up | Stairs_down | Generator | Exit) as tile ->
+            if List.mem tile [ Stairs_up; Stairs_down ] then check_around ();
             incr things;
             check "things can be used" (List.exists is_empty [ left; right; above; below ])
           | Shelf ->
@@ -153,7 +174,7 @@ let test_ways () =
         cells
     done
   done;
-  check "ways were varied" (!things > 5000 && !loops > 5000);
+  check "ways were varied" (!things > 5000 && !loops > 5000 && !corridors > 1000);
   check
     (Printf.sprintf "%d of %d shelves in doorways" !doorways !shelves)
     (!shelves > 3000 && 2 * !doorways > !shelves)
@@ -177,7 +198,8 @@ let test_levels () =
         | Stairs_up | Stairs_down ->
           let arrival = Level.follow_stairs level pos in
           check "stairs change floor" (abs (arrival.z - pos.z) = 1);
-          check "stairs lead to an empty cell" (Level.tile level arrival = Empty)
+          check "stairs lead to those that go back"
+            (Level.tile level arrival <> Level.tile level pos && Level.follow_stairs level arrival = pos)
         | Empty | Shelf | Wall | Glass | Generator | Exit | Outside ->
           check "no stairs, no move" (Level.follow_stairs level pos = pos))
       (positions level)
@@ -382,7 +404,10 @@ let test_views () =
               | Stairs_down -> Stairs_down
               | Exit -> Exit_closed
               | Shelf -> Shelf
-              | Generator -> Generator { lamps = 0 }
+              | Generator ->
+                let generators = Iarray.to_list game.generators in
+                let is_here (g : Game.generator) = g.place = { x; y; z = pos.z } in
+                Generator { lamps = Repair.lamps (List.find is_here generators).repair }
             in
             check "tile shown, even under someone" (tile = expected))
           !cells;
@@ -494,6 +519,7 @@ let test_steps () =
     let arrive p =
       let pos : Level.pos = target p in
       match Level.tile level pos with
+      | _ when pos = p.pos -> pos
       | Stairs_up -> { pos with z = pos.z + 1 }
       | Stairs_down -> { pos with z = pos.z - 1 }
       | _ -> pos
@@ -509,7 +535,9 @@ let test_steps () =
         in
         let bitten =
           List.exists
-            (fun (q : Game.player) -> q.role = Zombie && (arrive q = pos || crossed q))
+            (fun (q : Game.player) ->
+              let meets cell = List.mem cell [ target q; arrive q ] in
+              q.role = Zombie && (meets pos || meets (target p) || crossed q))
             players
         in
         if List.exists (fun (q : Game.player) -> q.role = Zombie && crossed q) players
@@ -621,28 +649,25 @@ let test_game () =
 ;;
 
 (* From the start to the way out, by hand. *)
-(* How many steps it takes from each cell to one of the goals, trying every move. Cells come
-   with the floor that no staircase leads to: the last one, for who just took a staircase. *)
+(* How many steps it takes from each cell to one of the goals, trying every move. *)
 let find_steps_to level goals =
   let come_from = Hashtbl.create 200 in
-  let add_moves (pos : Level.pos) not_to =
+  let add_moves (pos : Level.pos) =
     List.iter
       (fun (dx, dy) ->
         let next = { pos with x = pos.x + dx; y = pos.y + dy } in
-        let climb z =
-          if not_to <> Some z
-          then Hashtbl.add come_from ({ next with z }, Some pos.z) (pos, not_to)
+        let z =
+          match Level.tile level next with
+          | Stairs_up -> pos.z + 1
+          | Stairs_down -> pos.z - 1
+          | _ -> pos.z
         in
-        match Level.tile level next with
-        | Stairs_up -> climb (pos.z + 1)
-        | Stairs_down -> climb (pos.z - 1)
-        | _ -> Hashtbl.add come_from (next, None) (pos, not_to))
+        Hashtbl.add come_from { next with z } pos)
       [ (0, -1); (0, 1); (-1, 0); (1, 0) ]
   in
   List.iter
     (fun (pos : Level.pos) ->
-      if List.mem (Level.tile level pos) [ Empty; Shelf ]
-      then List.iter (add_moves pos) [ None; Some (pos.z - 1); Some (pos.z + 1) ])
+      if List.mem (Level.tile level pos) [ Empty; Shelf; Stairs_up; Stairs_down ] then add_moves pos)
     (positions level);
   let steps = Hashtbl.create 200 in
   let rec spread count = function
@@ -654,7 +679,7 @@ let find_steps_to level goals =
       List.iter (fun pos -> Hashtbl.add steps pos count) places;
       spread (count + 1) (List.concat_map (Hashtbl.find_all come_from) places)
   in
-  spread 0 (List.map (fun goal -> (goal, None)) goals);
+  spread 0 goals;
   steps
 ;;
 
@@ -675,18 +700,47 @@ let steps_to =
       steps
 ;;
 
-(* The hint must be towards some cell that is on one of the shortest ways, and that can be
+(* With a generator that was just repaired, and that all zombies hear for 300 ticks. Nobody can
+   be next to it. *)
+let make_noise config level players =
+  let rules = rules { config with tick_delta = 0.01; repair = `Wires } in
+  let place = Iarray.get (Level.find_all level Generator) 0 in
+  let helpers =
+    List.map (Level.next_to place) [ `Up; `Down; `Left; `Right ]
+    |> List.filter (fun pos -> List.mem (Level.tile level pos) [ Level.Empty; Shelf ])
+    |> List.mapi (fun i pos -> { Game.id = 100_000 + i; role = Human; pos })
+  in
+  let game = Game.make_unsafe rules level (players @ helpers)
+  and canvas = Game.canvas () in
+  let solve id =
+    match (View.status (Option.get (Game.view game canvas id))).task with
+    | Panel panel -> Some (Repairer.solved panel)
+    | No_task | Breaker _ -> None
+  in
+  let solved = List.map (fun (p : Game.player) -> (p.id, solve p.id)) helpers in
+  let after =
+    Game.step game
+      ~moves:(fun _ -> None)
+      ~panels:(fun id -> Option.join (List.assoc_opt id solved))
+      ~elapsed:0.
+  in
+  check "repaired by all" (after.still_needed = game.still_needed - 1);
+  let leave game (p : Game.player) = Game.remove_player game p.id in
+  (List.fold_left leave after helpers, place)
+;;
+
+(* The noise must be towards some cell that is on one of the shortest ways, and that can be
    seen. *)
-let check_hint level (from : Level.pos) goals hint =
+let check_noise level (from : Level.pos) goals noise =
   let steps = steps_to level goals in
-  match (hint : (View.way * int * int) option) with
+  match (noise : (View.way * int * int) option) with
   | None ->
-    let known = Hashtbl.find_opt steps (from, None) in
-    check "no hint" (known = None || known = Some 0);
+    let known = Hashtbl.find_opt steps from in
+    check "no noise" (known = None || known = Some 0);
     false
   | Some (way, dx, dy) ->
-    check "a hint for something" (Hashtbl.mem steps (from, None));
-    let all = Hashtbl.find steps (from, None) in
+    check "a noise for something" (Hashtbl.mem steps from);
+    let all = Hashtbl.find steps from in
     (* All the shortest ways, until they leave the floor. *)
     let reached = Hashtbl.create 50 in
     let ways = ref [] in
@@ -694,18 +748,16 @@ let check_hint level (from : Level.pos) goals hint =
       if not (Hashtbl.mem reached pos)
       then (
         Hashtbl.add reached pos ();
-        if Hashtbl.find steps (pos, None) = 0 then ways := View.Straight :: !ways;
+        if Hashtbl.find steps pos = 0 then ways := View.Straight :: !ways;
         List.iter
           (fun (dx, dy) ->
             let next = { pos with x = pos.x + dx; y = pos.y + dy } in
-            let is_next ?not_to pos' =
-              Hashtbl.find_opt steps (pos', not_to) = Some (Hashtbl.find steps (pos, None) - 1)
-            in
+            let is_next pos' = Hashtbl.find_opt steps pos' = Some (Hashtbl.find steps pos - 1) in
             match Level.tile level next with
-            | Stairs_up when is_next ~not_to:pos.z { next with z = pos.z + 1 } ->
+            | Stairs_up when is_next { next with z = pos.z + 1 } ->
               Hashtbl.replace reached next ();
               ways := By_stairs_up :: !ways
-            | Stairs_down when is_next ~not_to:pos.z { next with z = pos.z - 1 } ->
+            | Stairs_down when is_next { next with z = pos.z - 1 } ->
               Hashtbl.replace reached next ();
               ways := By_stairs_down :: !ways
             | Stairs_up | Stairs_down -> ()
@@ -740,8 +792,318 @@ let check_hint level (from : Level.pos) goals hint =
     true
 ;;
 
+(* All generators that there can be. *)
+let test_sides () =
+  for i = 0 to Sides.count - 1 do
+    let lamps = Option.get (Sides.of_int i) in
+    check "a number" (Sides.to_int lamps = i);
+    let sides = Sides.with_lamps lamps in
+    let is_lit side = Sides.get lamps side = Lit in
+    check "works" (Sides.works lamps = (sides <> [] && List.for_all is_lit sides));
+    let solution = Sides.solution lamps in
+    let flip_all = List.fold_left Sides.flip lamps in
+    check "it can be repaired" (sides = [] || Sides.works (flip_all solution));
+    check "in any order" (flip_all (List.rev solution) = flip_all solution);
+    check "nothing to do" (Sides.works lamps = (solution = [] && sides <> []));
+    List.iter
+      (fun side ->
+        let after = Sides.flip lamps side in
+        check "the same sides" (Sides.with_lamps after = sides);
+        check "both ways" (Sides.flip after side = lamps);
+        check "one's own" (List.mem side sides = List.mem side (Sides.flipped_by lamps side));
+        List.iter
+          (fun other ->
+            let is_changed = Sides.get lamps other <> Sides.get after other in
+            check "those that it says" (is_changed = List.mem other (Sides.flipped_by lamps side)))
+          Sides.all;
+        let left = List.length (Sides.solution after) - List.length solution in
+        check "closer or further"
+          (left = if not (List.mem side sides) then 0 else if List.mem side solution then -1 else 1))
+      Sides.all;
+    if sides <> []
+    then (
+      let scrambled = Sides.scramble rng sides in
+      check "something to do"
+        (Sides.with_lamps scrambled = sides
+         && List.length (Sides.solution scrambled)
+            >= (match List.length sides with 4 -> 3 | n -> min 2 n)))
+  done
+;;
+
+(* What all puzzles have to be. *)
+let test_panels () =
+  let presses = ref [] in
+  List.iter
+    (fun kind ->
+      check "explained" (Panel.how kind <> "");
+      for _ = 1 to 1000 do
+        let panel = Panel.make rng kind in
+        check "a number" (Panel.of_int (Panel.to_int panel) = Some panel);
+        check "sent" (Protocol.(decode_command (encode_command (Panel panel))) = Some (Panel panel));
+        check "a task" (Repair.(decode_task (encode_task (Panel panel))) = Some (Panel panel));
+        check "a title that fits" (String.length (Panel.title panel) <= 20);
+        check "not solved" (not (Panel.is_solved panel));
+        let solution = Panel.solution panel in
+        check "some work" (List.length solution >= 3);
+        presses := (kind, List.length solution) :: !presses;
+        let steps = List.fold_left (fun all i -> Panel.press (List.hd all) i :: all) [ panel ] solution in
+        check "it can be solved" (Panel.is_solved (List.hd steps));
+        check "and not before" (not (List.exists Panel.is_solved (List.tl steps)));
+        check "in any order" (List.fold_left Panel.press panel (List.rev solution) = List.hd steps);
+        check "the same panel" (List.for_all (Panel.is_same panel) steps);
+        let cells = List.init Puzzle.cells in
+        for i = 0 to Puzzle.cells - 1 do
+          check "a press is seen" (cells (Panel.cell panel) <> cells (Panel.cell (Panel.press panel i)))
+        done
+      done)
+    [ `Wires ];
+  let longest kind = List.fold_left max 0 (List.filter_map (fun (k, n) -> if k = kind then Some n else None) !presses) in
+  let wires = longest `Wires in
+  check (Printf.sprintf "tiny: %d presses" wires) (wires <= 17);
+  check "not another one" (not (Panel.is_same (Panel.make rng `Wires) (Panel.make rng `Wires)));
+  check "no such panel" (Panel.of_int (-1) = None && Panel.of_int Panel.count = None);
+  (* The current goes from left to right. *)
+  let panel = Repairer.solved (Panel.make rng `Wires) in
+  let is_lit i = (Panel.cell panel i).is_lit in
+  check "from left to right" (is_lit 3 && is_lit 5)
+;;
+
+(* Someone in front of a panel. *)
+let test_board () =
+  let open Board in
+  List.iter
+    (fun kind ->
+      for _ = 1 to 200 do
+        let panel = Panel.make rng kind in
+        let play t commands ~now =
+          List.fold_left
+            (fun (t, sent) command ->
+              let t, command = obey t command ~now in
+              (t, sent @ Option.to_list command))
+            (t, [])
+            commands
+        in
+        let all = [ Protocol.Move `Up; Act; Quit; Ready ] in
+        check "there is no panel" (play none all ~now:0. = (none, all));
+        let there = next none (Some panel) ~now:10. in
+        check "closed" ((not (is_open there)) && look there ~now:10. = None);
+        let others = [ Protocol.Move `Up; Quit; Ready ] in
+        check "it is only there" (play there others ~now:10. = (there, others));
+        let inside, sent = play there [ Act ] ~now:10. in
+        check "open" (is_open inside && sent = []);
+        check "in the middle" (look inside ~now:10. = Some { panel; cursor = Some 4 });
+        check "nothing to undo" (hold inside ~since:10. ~now:10.45 = (inside, None));
+        let steered, sent = play inside [ Move `Up; Move `Up; Move `Right; Act ] ~now:11. in
+        let pressed = Panel.press panel 2 in
+        check "steered" (look steered ~now:11. = Some { panel = pressed; cursor = Some 2 });
+        check "only the press is sent" (sent = [ Protocol.Panel pressed ]);
+        check "the server is late" (look (next steered (Some panel) ~now:11.4) ~now:11.4 = look steered ~now:11.);
+        let late = next steered (Some panel) ~now:13. in
+        check "it was changed" (look late ~now:13. = Some { panel; cursor = Some 2 });
+        (* Out, with a key that is held from now on. *)
+        let out, sent = play steered [ Act ] ~now:12. in
+        check "pressed" (sent = [ Protocol.Panel (Panel.press pressed 2) ]);
+        let out, sent = hold out ~since:12. ~now:12.45 in
+        check "that press is undone" (sent = Some (Panel pressed) && not (is_open out));
+        let out, _ = play out [ Act ] ~now:12.6 in
+        check "as it was" (look out ~now:12.6 = Some { panel = pressed; cursor = Some 4 });
+        let out, sent = play steered [ Quit; Quit ] ~now:12. in
+        check "one is for the panel" ((not (is_open out)) && sent = [ Protocol.Quit ]);
+        (* With fingers. *)
+        check "not from outside" (press there 3 ~now:12. = None);
+        check "nothing there" (press inside 9 ~now:12. = None && press inside (-1) ~now:12. = None);
+        let solved =
+          List.fold_left (fun t i -> fst (Option.get (press t i ~now:20.))) inside (Panel.solution panel)
+        in
+        check "solved" (not (is_open solved));
+        let shown = Some { panel = Repairer.solved panel; cursor = None } in
+        let gone = next solved None ~now:20.5 in
+        check "for a moment" (look gone ~now:20.5 = shown && look gone ~now:21. = None);
+        check "no more" (press solved 1 ~now:20. = None && snd (play solved [ Act ] ~now:20.) = []);
+        check "they can walk" (snd (play solved [ Move `Up ] ~now:20.) = [ Move `Up ]);
+        check "away" (next steered None ~now:12. = none)
+      done)
+    [ `Wires ]
+;;
+
+(* The space bar in a terminal, by when it comes. *)
+let test_repeats () =
+  let hear times =
+    List.fold_left
+      (fun (t, heard) now ->
+        let t, what = Repeats.press t ~now in
+        (t, heard @ [ what ]))
+      (Repeats.none, [])
+      times
+    |> snd
+  in
+  let held ~from ~delay ~every = from :: List.init 30 (fun i -> from +. delay +. (float i *. every)) in
+  check "taps" (List.for_all (( = ) `Pressed) (hear [ 0.; 0.15; 0.3; 1.; 5. ]));
+  List.iter
+    (fun (delay, every) ->
+      let heard = hear (0.5 :: 1. :: held ~from:2. ~delay ~every) in
+      check "held, once" (List.filteri (fun i _ -> i < 6) heard = [ `Pressed; `Pressed; `Pressed; `Pressed; `Repeated; `Held 2. ]);
+      check "then nothing" (List.for_all (( = ) `Repeated) (List.filteri (fun i _ -> i >= 6) heard)))
+    [ (0.25, 0.03); (0.4, 0.09); (0.66, 0.04) ]
+;;
+
+(* Around a generator, in the middle of nowhere. *)
+let test_breakers () =
+  let level =
+    Level.init ~width:40 ~height:8 ~floors:1 (fun { x; y; _ } ->
+      match (x, y) with
+      | 5, 3 | 20, 7 -> Generator
+      | 5, 5 -> Shelf
+      | _ -> Empty)
+  in
+  let canvas = Game.canvas () in
+  let sides_of = [ (1, Sides.Up, (5, 2)); (2, Right, (6, 3)); (3, Down, (5, 4)); (4, Left, (4, 3)) ] in
+  let lamps (game : Game.t) = Repair.lamps (Iarray.get game.generators 0).repair in
+  let step ?(acts = []) ?(moves = []) game =
+    Game.step
+      game
+      ~moves:(fun id -> List.assoc_opt id moves)
+      ~acts:(fun id -> List.mem id acts)
+      ~elapsed:0.
+  in
+  let status game id = View.status (Option.get (Game.view game canvas id)) in
+  let hears game = Option.is_some (status game 9).noise in
+  let rec wait n game = if n = 0 then game else wait (n - 1) (step game) in
+  let rules = rules { open_field with width = 40; height = 8; tick_delta = 0.5 } in
+  for seed = 0 to 100 do
+    let game =
+      Game.make_unsafe
+        ~seed
+        rules
+        level
+        (player 9 Zombie 39 0
+         :: player 5 Human 4 2
+         :: List.map (fun (id, _, (x, y)) -> player id Human x y) sides_of)
+    in
+    check "breakers"
+      (List.for_all (fun (id, _, _) -> (status game id).task = Breaker Idle) sides_of);
+    check "not from the corner, nor for zombies" ((status game 5).task = No_task && (status game 9).task = No_task);
+    check "nothing by itself" (lamps (wait 5 game) = lamps game && not (hears (wait 5 game)));
+    let solution = Sides.solution (lamps game) in
+    List.iter
+      (fun (id, side, _) ->
+        (* Two seconds are four ticks. *)
+        let pull ?(acts = [ id; 5 ]) () = wait 3 (step game ~acts) in
+        let after = pull () in
+        check "its own" (lamps after = Sides.flip (lamps game) side);
+        let started = step game ~acts:[ id ] in
+        let pulled n = (status (wait n started) id).task in
+        check "little by little"
+          (List.map pulled [ 0; 1; 2; 3 ]
+           = View.[ Breaker (Mine 50); Breaker (Mine 75); Breaker (Mine 100); Breaker Idle ]);
+        check "not before" (lamps (wait 2 started) = lamps game);
+        check "only once" (lamps (wait 9 started) = lamps after);
+        let is_right = List.mem side solution in
+        check "heard all along" (List.for_all (fun n -> hears (wait n started)) [ 0; 1; 2; 3 ]);
+        check "for two seconds more if wrong"
+          (List.for_all (fun n -> hears (wait n after) = not is_right) [ 1; 2; 3 ]
+           && not (hears (wait 4 after)));
+        check "not the shelf" ((Iarray.get after.shelves 0).state = Standing);
+        (* It is pulled from where they were. *)
+        let gone = step (wait 2 started) ~moves:[ (id, `Up); (id, `Left) ] in
+        check "on the way" (lamps gone = lamps after);
+        check "it springs back" (lamps (wait 9 (Game.remove_player started id)) = lamps game);
+        let out, back =
+          match side with
+          | Up -> (`Up, `Down)
+          | Down -> (`Down, `Up)
+          | Left -> (`Left, `Right)
+          | Right -> (`Right, `Left)
+        in
+        let away = step (wait 1 started) ~moves:[ (id, out) ] in
+        (* Who only stands there doesn't pull it, and is told so. *)
+        let stands (p : Game.player) = if p.id = 5 then { p with pos = (Option.get (find game id)).pos } else p in
+        let two = Game.make_unsafe ~seed rules level (List.map stands game.players) in
+        let theirs = step two ~acts:[ id ] in
+        check "whose it is"
+          ((status theirs id).task = Breaker (Mine 50) && (status theirs 5).task = Breaker (Theirs 50));
+        check "not theirs" (lamps (wait 9 (Game.remove_player theirs id)) = lamps two);
+        let helped = step theirs ~acts:[ 5 ] in
+        check "a hand" ((status helped 5).task = Breaker (Mine 75));
+        check "goes on without them"
+          (lamps (wait 9 (Game.remove_player helped id)) = Sides.flip (lamps two) side);
+        check "quiet once let go" (hears started && not (hears (step away)));
+        let back = step away ~moves:[ (id, back) ] in
+        check "all the way"
+          (lamps (wait 9 back) = lamps game && (status back id).task = Breaker Idle);
+        let mashed = List.fold_left (fun game () -> step game ~acts:[ id ]) game [ (); (); (); () ] in
+        check "no faster" (lamps mashed = lamps after))
+      sides_of;
+    let ids = List.filter_map (fun (id, side, _) -> if List.mem side solution then Some id else None) sides_of in
+    let together = wait 3 (step game ~acts:ids) in
+    check "together" (Sides.works (lamps together) && together.still_needed = 1 && hears together);
+    let repaired = List.fold_left (fun game id -> wait 3 (step game ~acts:[ id ])) game ids in
+    check "one by one" (Sides.works (lamps repaired) && repaired.still_needed = 1);
+    check "loud for three seconds" (hears (wait 5 repaired) && not (hears (wait 6 repaired)));
+    check "done" ((status repaired 1).task = No_task);
+    let after = step repaired ~acts:[ 1; 3 ] in
+    check "it stays so" (lamps (wait 9 after) = lamps repaired);
+    check "then the shelf" ((Iarray.get after.shelves 0).state <> Standing)
+  done
+;;
+
+(* Someone who does what the lesson says learns everything. *)
+let test_lesson () =
+  let learn ?(repair = `Breakers) ~drops () =
+    let practice = Practice.start_lesson repair in
+    let seen = ref []
+    and ticks = ref 0
+    and before = ref None in
+    let rec go () =
+      match Practice.now practice with
+      | Waiting _ -> failwith "nobody to wait for"
+      | Game_over { result; _ } -> result.fate
+      | Update view ->
+        incr ticks;
+        check "it has an end" (!ticks < 200);
+        let step = Practice.lesson practice in
+        if not (List.mem step !seen) then seen := step :: !seen;
+        let scene = Scene.of_view ?before:!before view in
+        let can_act = Option.is_some (News.action scene) in
+        List.iter
+          (fun has_fingers ->
+            check "told" (Lesson.explain step ~repair ~has_fingers ~can_act <> ""))
+          [ true; false ];
+        before := Some scene;
+        let explore () =
+          Option.iter
+            (fun move -> Practice.obey practice (Move move))
+            (Explorer.next ~rng scene)
+        in
+        (match (step, Repairer.next view) with
+         | Repair, Some (Go move) -> Practice.obey practice (Move move)
+         | Repair, Some Pull -> Practice.obey practice Act
+         | Repair, Some Stay -> ()
+         | Repair, Some (Put panel) -> Practice.obey practice (Panel panel)
+         | Repair, None -> failwith "nothing to repair"
+         | Drop_shelf, _ when drops && News.action scene = Some Drop_shelf ->
+           Practice.obey practice Act
+         | (Walk | Go_to_generator | Drop_shelf | Go_down | Get_out), _ -> explore ());
+        Practice.tick practice;
+        go ()
+    in
+    let fate = go () in
+    check "out" (fate = Escaped);
+    (List.rev !seen, !ticks)
+  in
+  List.iter
+    (fun repair ->
+      let seen, ticks = learn ~repair ~drops:true () in
+      check "all the steps, in order" (seen = Lesson.steps);
+      check "tiny" (float ticks *. 0.5 < 30.))
+    [ `Breakers; `Wires ];
+  check "without the shelf" (fst (learn ~drops:false ()) = Lesson.steps)
+;;
+
 let test_escape () =
-  let rules = rules { default with width = 12; height = 8; tick_delta = 1. } in
+  let rules =
+    rules { default with width = 12; height = 8; tick_delta = 1.; repair = `Wires }
+  in
   let rows =
     [ "E..........."; "...........G"; "............"; "....G......."; "............";
       "...........G"; "............"; "............" ]
@@ -764,48 +1126,72 @@ let test_escape () =
     !found
   in
   let rec wait n game = if n = 0 then game else wait (n - 1) (step game []) in
-  (* 1 and 2 are on two sides of the first generator, and 3 is upstairs. The zombie is next
-     to it too, which must not help. *)
+  (* 1 is next to the first generator, and 3 is upstairs. *)
   let upstairs = { (player 3 Human 9 0) with pos = { x = 9; y = 0; z = 1 } } in
-  let game =
-    Game.make_unsafe
-      rules
-      level
-      [ player 1 Human 3 3; player 2 Human 0 7; upstairs; player 4 Zombie 5 3 ]
+  let players = [ player 1 Human 3 3; player 2 Human 0 7; upstairs; player 4 Zombie 7 3 ] in
+  let rec with_panel seed =
+    let game = Game.make_unsafe ~seed rules level players in
+    match (status game 1).task with
+    | Panel wiring -> (game, wiring)
+    | Breaker _ -> failwith "no breakers"
+    | No_task -> with_panel (seed + 1)
+  in
+  let game, wiring = with_panel 0 in
+  let lamps left right =
+    let lamps = Sides.(set (set none Left left) Right right) in
+    Some (View.Generator { lamps })
+  in
+  let wire ?(id = 1) wiring game =
+    Game.step
+      game
+      ~moves:(fun _ -> None)
+      ~panels:(fun i -> if i = id then Some wiring else None)
+      ~elapsed:0.
   in
   check "two are needed" ((status game 1).needed = 2);
-  check "dark" (tile game 1 ~x:4 ~y:3 = Some (Generator { lamps = 0 }));
-  check "not heard before" ((status game 4).hint = None);
+  check "dark" (tile game 1 ~x:4 ~y:3 = lamps Dark Dark);
+  check "exits are closed" (tile game 1 ~x:0 ~y:0 = Some Exit_closed);
+  check "not heard before" ((status game 4).noise = None);
   check "can't walk on it" ((step game [ (1, `Right) ]).players = game.players);
   let game = wait 4 game in
-  check "half" (tile game 1 ~x:4 ~y:3 = Some (Generator { lamps = 3 }));
-  check "zombies hear it" ((status game 4).hint = Some (Straight, -1, 0));
-  check "very close" ((status game 1).danger = 3);
+  check "nothing by itself" (tile game 1 ~x:4 ~y:3 = lamps Dark Dark);
+  check "zombies hear it" ((status game 4).noise = Some (Straight, -1, 0));
+  check "close" ((status game 1).danger = 2);
   check "not for zombies" ((status game 4).danger = 0);
+  let turned = Panel.press wiring 0 in
+  let game = wire turned (wire ~id:2 (Panel.press wiring 8) game) in
   let left = step game [ (1, `Left) ] in
-  check "no noise when left" ((status left 4).hint = None);
+  check "no noise when left" ((status left 4).noise = None && (status left 1).task = No_task);
   let back = step (wait 5 left) [ (1, `Right) ] in
-  check "work stays" (tile back 1 ~x:4 ~y:3 = Some (Generator { lamps = 3 }));
-  let game = wait 2 back in
-  check "nearly" ((status game 1).needed = 2);
-  let game = wait 1 game in
+  check "work stays" ((status back 1).task = Panel turned);
+  let game = wire (Repairer.solved wiring) back in
+  check "half" (tile game 1 ~x:4 ~y:3 = lamps Lit Dark && (status game 1).needed = 2);
+  check "nothing more on this side" ((status game 1).task = No_task && (status game 4).noise = None);
+  check "it stays solved" (tile (wire turned game) 1 ~x:4 ~y:3 = lamps Lit Dark);
+  let around = List.fold_left (fun game move -> step game [ (1, move) ]) game in
+  let game = around [ `Up; `Right; `Right; `Down ] in
+  let other = match (status game 1).task with Panel other -> other | _ -> failwith "no panel" in
+  let game = wire (Repairer.solved other) game in
   check "repaired" ((status game 1).needed = 1);
-  check "all its lamps" (tile game 1 ~x:4 ~y:3 = Some (Generator { lamps = View.lamps }));
-  check "loud" ((status game 4).hint = Some (Straight, -1, 0));
-  let others = [ { Level.x = 11; y = 1; z = 0 }; { x = 11; y = 5; z = 0 } ] in
-  check "on to the next" (check_hint level { x = 3; y = 3; z = 0 } others (status game 1).hint);
+  check "all its lamps" (tile game 1 ~x:4 ~y:3 = lamps Lit Lit);
+  check "loud" ((status game 4).noise = Some (Straight, -1, 0));
+  check "humans find the next themselves" ((status game 1).noise = None);
   check "for the zombie too" ((status game 4).catches = 0);
-  check "quiet after a while" ((status (wait 3 game) 4).hint = None);
-  check "exits are closed" (tile game 1 ~x:0 ~y:0 = Some Exit_closed);
-  let crowd = List.init 7 (fun id -> player id Human 3 3) in
-  let crowded = step (Game.make_unsafe rules level crowd) [] in
-  check "two at most" (tile crowded 1 ~x:4 ~y:3 = Some (Generator { lamps = 1 }));
-  (* Two together are twice as fast. *)
+  check "quiet after a while" ((status (wait 3 game) 4).noise = None);
+  (* Someone in front of each panel of the last two. *)
   let all_repair ~players =
     let game = Game.make_unsafe rules level players in
     let game = wait 3 game in
     check "not yet" (game.still_needed = 2);
-    let game = wait 1 game in
+    let solve id =
+      match Option.map (fun view -> (View.status view).task) (Game.view game canvas id) with
+      | Some (Panel wiring) -> Some (Repairer.solved wiring)
+      | _ -> None
+    in
+    let wires = List.map (fun (p : Game.player) -> (p.id, solve p.id)) players in
+    let game =
+      Game.step game ~moves:(fun _ -> None) ~panels:(fun id -> List.assoc id wires) ~elapsed:0.
+    in
     check "both work" (game.still_needed = 0);
     game
   in
@@ -819,9 +1205,9 @@ let test_escape () =
   let game = all_repair ~players:[ a; b; c; d; zombie; near_exit; upstairs' ] in
   check "exits are open" ((status game 6).needed = 0);
   check "seen open" (tile game 6 ~x:0 ~y:0 = Some Exit_open);
-  check "humans know where" ((status game 1).hint = Some (Straight, -1, 0));
-  check "zombies only hear the generators" ((status game 4).hint = Some (Straight, 1, 0));
-  check "not for long" ((status (wait 3 game) 4).hint = None);
+  check "humans look for them" ((status game 1).noise = None);
+  check "zombies hear the generators" ((status game 4).noise = Some (Straight, 1, 0));
+  check "not for long" ((status (wait 3 game) 4).noise = None);
   check "daylight" (tile game 6 ~x:1 ~y:1 = Some Daylight);
   check "not far" (tile game 6 ~x:2 ~y:1 = Some Floor && tile game 6 ~x:0 ~y:3 = Some Floor);
   check "no fear in it" ((status game 6).danger = 0);
@@ -829,7 +1215,7 @@ let test_escape () =
   check "how long it takes" (countdown game = 5 && countdown (wait 1 game) = 4);
   check "only humans get out" ((status game 4).countdown = 0);
   check "not for zombies" ((step game [ (4, `Left) ]).players = game.players);
-  check "upstairs, by no staircase" ((status game 7).hint = None);
+  check "upstairs, by no staircase" ((status game 7).noise = None);
   let game = step game [ (6, `Up) ] in
   check "still in" (find game 6 <> None && game.escaped = []);
   let game = step game [ (6, `Up) ] in
@@ -875,7 +1261,7 @@ let test_escape () =
      && Game.result end_ 1 = result Left_behind
      && Game.result end_ 4 = result First_zombie);
   (* What is on another floor is by the staircase. *)
-  let far = { upstairs with pos = { x = 9; y = 0; z = 0 } } in
+  let far = { upstairs with role = Zombie; pos = { x = 9; y = 0; z = 0 } } in
   let level =
     Level.init ~width:12 ~height:8 ~floors:2 (fun { x; y; z } ->
       match (x, y, z) with
@@ -883,68 +1269,82 @@ let test_escape () =
       | 9, 7, 0 -> Stairs_up
       | _ -> Empty)
   in
-  let game = Game.make_unsafe rules level [ far; zombie ] in
-  check "by the stairs" ((status game 3).hint = Some (By_stairs_up, 0, 1))
+  let game, _ = make_noise default level [ far; zombie ] in
+  check "by the stairs" ((status game 3).noise = Some (By_stairs_up, 0, 1))
 ;;
 
-(* As generated: up from 3,2 to the same place, next to the way down from 3,3. *)
+(* As generated: up from 3,2 to the same place, on the way down. *)
 let test_stairs () =
   let level =
     Level.init ~width:8 ~height:8 ~floors:2 (fun { x; y; z } ->
       match (x, y, z) with
       | 3, 2, 0 -> Stairs_up
-      | 3, 3, 1 -> Stairs_down
+      | 3, 2, 1 -> Stairs_down
       | _ -> Empty)
   in
-  let play ?(tick_delta = 0.5) ?(level = level) (x, y, z) moves =
-    let rules = rules { default with width = 8; height = 8; tick_delta } in
-    let start = { Game.id = 1; role = Human; pos = { x; y; z } } in
-    let game = ref (Game.make_unsafe rules level [ start ]) in
+  let start ?(role = Game.Human) id (x, y, z) = { Game.id; role; pos = { x; y; z } } in
+  let place game id =
+    let { Level.x; y; z } = (Option.get (find game id)).pos in
+    (x, y, z)
+  in
+  let make ?(level = level) players =
+    Game.make_unsafe (rules { default with width = 8; height = 8 }) level players
+  in
+  let step ?(acts = []) game moves =
+    Game.step
+      game
+      ~moves:(fun id -> List.assoc_opt id moves)
+      ~acts:(fun id -> List.mem id acts)
+      ~elapsed:0.
+  in
+  let play ?level from moves =
+    let game = ref (make ?level [ start 1 from ]) in
     List.map
       (fun move ->
-        game := Game.step !game ~moves:(fun _ -> move) ~elapsed:0.;
-        let { Level.x; y; z } = (Option.get (find !game 1)).pos in
-        (x, y, z))
+        game := step !game (Option.to_list (Option.map (fun move -> (1, move)) move));
+        place !game 1)
       moves
   in
   let held move n = List.init n (fun _ -> Some move) in
   let from start move = List.hd (play start [ Some move ]) in
-  check
-    "up from every side"
-    (from (3, 1, 0) `Down = (3, 2, 1) && from (3, 3, 0) `Up = (3, 2, 1)
-     && from (2, 2, 0) `Right = (3, 2, 1) && from (4, 2, 0) `Left = (3, 2, 1));
-  check
-    "down from every side"
-    (from (3, 2, 1) `Down = (3, 3, 0) && from (3, 4, 1) `Up = (3, 3, 0)
-     && from (2, 3, 1) `Right = (3, 3, 0) && from (4, 3, 1) `Left = (3, 3, 0));
   let up = (3, 2, 1)
-  and down = (3, 3, 0) in
-  check "not carried straight back" (play (3, 1, 0) (held `Down 4) = [ up; up; up; down ]);
-  check "nor up again" (play (3, 4, 1) (held `Up 4) = [ down; down; down; up ]);
-  check "a second" (play ~tick_delta:0.25 (3, 1, 0) (held `Down 6) = [ up; up; up; up; up; down ]);
+  and down = (3, 2, 0) in
+  let sides = [ (3, 1, `Down); (3, 3, `Up); (2, 2, `Right); (4, 2, `Left) ] in
+  check "up from every side" (List.for_all (fun (x, y, move) -> from (x, y, 0) move = up) sides);
+  check "down from every side" (List.for_all (fun (x, y, move) -> from (x, y, 1) move = down) sides);
+  check "straight on" (play (3, 1, 0) (held `Down 3) = [ up; (3, 3, 1); (3, 4, 1) ]);
+  check "not by standing there" (play (3, 1, 0) (Some `Down :: List.init 9 (fun _ -> None)) = List.init 10 (fun _ -> up));
+  check "back at once"
+    (play (3, 1, 0) [ Some `Down; Some `Up; Some `Down; Some `Up ] = [ up; (3, 1, 1); down; (3, 1, 0) ]);
+  let walled =
+    Level.init ~width:8 ~height:8 ~floors:2 (fun pos ->
+      if (pos.x, pos.y, pos.z) = (3, 3, 1) then Wall else Level.tile level pos)
+  in
+  check "against a wall" (play ~level:walled (3, 1, 0) (held `Down 4) = [ up; up; up; up ]);
   let tower =
     Level.init ~width:8 ~height:8 ~floors:3 (fun { x; y; z } ->
       match (x, y, z) with
-      | 3, 2, 0 | 3, 1, 1 -> Stairs_up
-      | 3, 3, 1 | 3, 2, 2 -> Stairs_down
+      | 3, 2, 0 | 3, 0, 1 -> Stairs_up
+      | 3, 2, 1 | 3, 0, 2 -> Stairs_down
       | _ -> Empty)
   in
-  check "but on to the next floor" (play ~level:tower (3, 3, 0) (held `Up 2) = [ up; (3, 1, 2) ]);
-  let two =
-    let start id x = { Game.id; role = Human; pos = { x; y = 1; z = 0 } } in
-    let rules = rules { default with width = 8; height = 8 } in
-    let step game moves =
-      Game.step game ~moves:(fun id -> List.assoc_opt id moves) ~elapsed:0.
-    in
-    let upstairs = { (start 2 3) with pos = { x = 3; y = 4; z = 1 } } in
-    let game = Game.make_unsafe rules level [ start 1 3; upstairs ] in
-    step (step game [ (1, `Down) ]) [ (1, `Down); (2, `Up) ]
-  in
-  check
-    "everyone for themselves"
-    ((Option.get (find two 1)).pos.z = 1 && (Option.get (find two 2)).pos.z = 0);
-  check "one can walk away" (play (3, 1, 0) [ Some `Down; Some `Up ] = [ up; (3, 1, 1) ]);
-  check "or wait" (play (3, 1, 0) [ Some `Down; None; None; Some `Down ] = [ up; up; up; down ])
+  check "on to the next floor"
+    (play ~level:tower (3, 3, 0) (held `Up 3) = [ up; (3, 1, 1); (3, 0, 2) ]);
+  let role game id = (Option.get (find game id)).role in
+  let zombie = start ~role:Zombie 2 in
+  (* A staircase is no shelter for who stands on it. *)
+  let caught = step (make [ start 1 down; zombie (3, 1, 0) ]) [ (2, `Down) ] in
+  check "caught on it" (role caught 1 = Zombie && place caught 1 = down && place caught 2 = up);
+  check "that counts" ((Game.result caught 2).catches = 1);
+  let lunged = step ~acts:[ 2 ] (make [ start 1 down; zombie (3, 0, 0) ]) [ (2, `Down) ] in
+  check "by a lunge" (role lunged 1 = Zombie && place lunged 2 = up);
+  let guarded = make [ start 1 (3, 1, 0); zombie down ] in
+  check "nor a way past who guards it" (role (step guarded [ (1, `Down) ]) 1 = Zombie);
+  check "unless they left" (role (step guarded [ (1, `Down); (2, `Right) ]) 1 = Human);
+  let crossing = make [ start 1 (3, 1, 0); zombie (3, 1, 1) ] in
+  check "nobody slips past" (role (step crossing [ (1, `Down); (2, `Down) ]) 1 = Zombie);
+  check "who is on the other end waits there"
+    (role (step (make [ start 1 (2, 2, 1); zombie (3, 1, 0) ]) [ (2, `Down) ]) 1 = Human)
 ;;
 
 (* Light goes around walls, and zombies always have another way than through it. *)
@@ -1146,7 +1546,7 @@ let test_daylight () =
 ;;
 
 (* Nobody gets there faster than who does nothing but follow the arrow. When the best is to
-   take a staircase back, which is rare, they have to wait for it. *)
+   take a staircase back, they walk off it first. *)
 (* A staircase is only worth it if it is shorter: it could be the one they have just taken. *)
 (* Lost zombies smell the nearest human, for a while and not exactly. *)
 let test_scent () =
@@ -1287,37 +1687,38 @@ let test_places () =
   check "all shifts" (List.length (List.sort_uniq compare shifts) > 100)
 ;;
 
+let is_next (a : Level.pos) (b : Level.pos) =
+  a.z = b.z && abs (a.x - b.x) + abs (a.y - b.y) = 1
+;;
+
 let test_ties () =
   let canvas = Game.canvas () in
   let ties = ref 0 in
   for _ = 1 to 40 do
-    let rules = rules default in
-    let level = Building.generate ~rng rules in
-    let places = List.filter (fun pos -> Level.tile level pos = Empty) (positions level) in
-    let game =
-      Game.make_unsafe rules level (List.mapi (fun id pos -> { Game.id; role = Human; pos }) places)
+    let level = Building.generate ~rng (rules default) in
+    let noisy = Iarray.get (Level.find_all level Generator) 0 in
+    let places =
+      List.filter
+        (fun pos -> Level.tile level pos = Empty && not (is_next pos noisy))
+        (positions level)
     in
+    let game, _ =
+      make_noise default level (List.mapi (fun id pos -> { Game.id; role = Zombie; pos }) places)
+    in
+    let ways = (Iarray.get game.generators 0).ways in
     let look id (pos : Level.pos) =
-      let steps (g : Game.generator) ({ x; y; z } : Level.pos) =
-        Level.steps level g.ways ~x ~y ~z
-      in
-      let nearest =
-        Iarray.fold_left
-          (fun best g -> if steps g pos < steps best pos then g else best)
-          (Iarray.get game.generators 0)
-          game.generators
-      in
+      let steps ({ x; y; z } : Level.pos) = Level.steps level ways ~x ~y ~z in
       let by_stairs, on_foot =
         List.map (Level.next_to pos) [ `Up; `Down; `Left; `Right ]
         |> List.filter (fun c ->
-          Level.walkable (Level.tile level c) && steps nearest c = steps nearest pos - 1)
+          Level.walkable (Level.tile level c) && steps c = steps pos - 1)
         |> List.partition (fun c -> List.mem (Level.tile level c) [ Stairs_up; Stairs_down ])
       in
       if by_stairs <> [] && on_foot <> []
       then (
         incr ties;
         let view = Option.get (Game.view game canvas id) in
-        let _, dx, dy = Option.get (View.status view).hint in
+        let _, dx, dy = Option.get (View.status view).noise in
         let ahead = { pos with x = pos.x + dx; y = pos.y + dy } in
         check "on foot if it is as short" (not (List.mem ahead by_stairs)))
     in
@@ -1330,33 +1731,29 @@ let test_arrows () =
   let canvas = Game.canvas () in
   let shortest = ref 0
   and walked = ref 0
-  and waited = ref 0
   and climbed = ref 0 in
   for _ = 1 to 150 do
     let config = { default with map = [| `Rooms; `Maze; `Cave; `Warehouse; `Mixed |].(int 5) } in
-    let rules = rules config in
-    let level = Building.generate ~rng rules in
+    let level = Building.generate ~rng (rules config) in
+    let noisy = Iarray.get (Level.find_all level Generator) 0 in
     let places =
-      List.filter (fun pos -> Level.tile level pos = Empty) (positions level) |> Array.of_list
+      List.filter
+        (fun pos -> Level.tile level pos = Empty && not (is_next pos noisy))
+        (positions level)
+      |> Array.of_list
     in
-    let start = { Game.id = 1; role = Human; pos = places.(int (Array.length places)) } in
-    let game = Game.make_unsafe rules level [ start ] in
-    let generators = Iarray.to_list (Level.find_all level Generator) in
-    let least = Hashtbl.find (steps_to level generators) (start.pos, None) in
-    let is_there (pos : Level.pos) =
-      List.exists
-        (fun (g : Level.pos) -> g.z = pos.z && abs (g.x - pos.x) + abs (g.y - pos.y) = 1)
-        generators
-    in
+    let start = { Game.id = 1; role = Zombie; pos = places.(int (Array.length places)) } in
+    let game, _ = make_noise config level [ start ] in
+    let least = Hashtbl.find (steps_to level [ noisy ]) start.pos in
     let rec walk game count =
       let pos = (Option.get (find game 1)).pos in
-      if is_there pos
+      if is_next pos noisy
       then count
       else (
         check "it takes for ever" (count < 200);
-        let hint = (View.status (Option.get (Game.view game canvas 1))).hint in
-        check "an arrow" (check_hint level pos generators hint);
-        let _, dx, dy = Option.get hint in
+        let noise = (View.status (Option.get (Game.view game canvas 1))).noise in
+        check "an arrow" (check_noise level pos [ noisy ] noise);
+        let _, dx, dy = Option.get noise in
         let across = if dx > 0 then `Right else `Left
         and down = if dy > 0 then `Down else `Up in
         let moves =
@@ -1373,9 +1770,6 @@ let test_arrows () =
         let game' =
           match List.find_opt (fun after -> (Option.get (find after 1)).pos <> pos) after with
           | Some after -> after
-          | None when game.stairs_taken <> [] ->
-            incr waited;
-            List.hd after
           | None -> failwith "the arrow points to a wall"
         in
         if (Option.get (find game' 1)).pos.z <> pos.z then incr climbed;
@@ -1385,8 +1779,8 @@ let test_arrows () =
     shortest := !shortest + least - 1
   done;
   check
-    (Printf.sprintf "%d instead of %d, %d waits, %d stairs" !walked !shortest !waited !climbed)
-    (!walked >= !shortest && !walked - !waited <= !shortest && !waited < 20 && !climbed > 20)
+    (Printf.sprintf "%d instead of %d, %d stairs" !walked !shortest !climbed)
+    (!walked = !shortest && !climbed > 20)
 ;;
 
 (* Whole games of players who go anywhere, on real levels, against the rules written the
@@ -1394,7 +1788,7 @@ let test_arrows () =
 let test_objectives () =
   let opened = ref 0
   and escaped = ref 0
-  and hints = ref 0
+  and heard = ref 0
   and refused = ref 0
   and lit = ref 0
   and beats = ref 0
@@ -1403,9 +1797,12 @@ let test_objectives () =
   and broken = ref 0
   and tracked = ref 0
   and rested = ref 0
+  and right = ref 0
+  and wrong = ref 0
+  and solved = ref 0
   and lunged = ref 0 in
   let canvas = Game.canvas () in
-  for _ = 1 to 150 do
+  for _ = 1 to 260 do
     let config =
       { (random_config ()) with
         width = 8;
@@ -1414,23 +1811,59 @@ let test_objectives () =
         max_player_count = 9;
         number_of_floor = 1 + int 2;
         staircases_per_floor = 1;
-        map = `Open
+        map = `Open;
+        repair = [| `Breakers; `Wires |].(int 2)
       }
     in
     let game = ref (Game.start ~rng (rules config) (List.init 9 Fun.id)) in
     let level = !game.level in
     let generators = Iarray.to_list (Level.find_all level Generator) in
-    let work = Hashtbl.create 4 in
-    let work_on place = Option.value (Hashtbl.find_opt work place) ~default:0 in
-    let ended = Hashtbl.create 4 in
+    let find_generator (game : Game.t) place =
+      List.find (fun (g : Game.generator) -> g.place = place) (Iarray.to_list game.generators)
+    in
+    (* The breakers that someone started to pull. *)
+    let pulled = Hashtbl.create 4 in
+    (* Which lamps are lit, by where they are. *)
+    let lamps_at = Hashtbl.create 4 in
+    List.iter
+      (fun place ->
+        List.iter
+          (fun side ->
+            let cell = { place with Level.x = place.Level.x + Sides.dx side; y = place.y + Sides.dy side } in
+            match Sides.get (Repair.lamps (find_generator !game place).repair) side with
+            | No_lamp -> ()
+            | Dark | Lit as lamp ->
+              check "someone can go there" (List.mem (Level.tile level cell) [ Empty; Shelf ]);
+              Hashtbl.add lamps_at place (cell, lamp = Lit))
+          Sides.all)
+      generators;
+    let lamps_of place = Hashtbl.find_all lamps_at place in
+    let works place = List.for_all snd (lamps_of place) in
+    (* What the breaker at a cell does. *)
+    let flip lamps (cell : Level.pos) =
+      let is_changed (other : Level.pos) =
+        let is_opposite = abs (cell.x - other.x) = 2 || abs (cell.y - other.y) = 2 in
+        other = cell || (List.length lamps > 2 && not is_opposite)
+      in
+      List.map (fun (other, is_lit) -> (other, is_lit <> is_changed other)) lamps
+    in
+    (* The fewest breakers to flip, by trying more and more. *)
+    let rec fewest n states =
+      if List.exists (List.for_all snd) states
+      then n
+      else
+        fewest
+          (n + 1)
+          (List.concat_map (fun lamps -> List.map (fun (cell, _) -> flip lamps cell) lamps) states)
+    in
+    (* The first tick at which each is no longer heard everywhere. *)
+    let loud_until = Hashtbl.create 4 in
     let shelves = Iarray.to_list (Level.find_all level Shelf) in
     (* The work to break those that fell. *)
     let fallen = Hashtbl.create 4 in
     let is_blocked place = Option.fold (Hashtbl.find_opt fallen place) ~none:false ~some:(( < ) 0) in
     let catches = Array.make 9 0 in
     let in_light = Array.make 9 0 in
-    (* When each last took a staircase. *)
-    let arrived = Array.make 9 (-1) in
     (* When each can lunge. *)
     let ready = Array.make 9 0 in
     (* When a human last left each cell. *)
@@ -1451,7 +1884,31 @@ let test_objectives () =
         let all = List.init 9 moves in
         List.nth all
       in
-      let wants = List.init 9 (fun _ -> int 8 = 0) in
+      let task_of id =
+        Option.fold
+          (Game.view before canvas id)
+          ~none:(View.No_task, None)
+          ~some:(fun view -> ((View.status view).task, Repairer.next view))
+      in
+      let tasks = List.init 9 task_of in
+      let wants =
+        List.map
+          (function
+            | View.Breaker _, Some Repairer.Pull -> int 4 > 0
+            | _ -> int 8 = 0)
+          tasks
+      in
+      let wires =
+        List.map
+          (function
+            | View.Panel wiring, _ ->
+              (match int 4 with
+               | 0 | 1 -> Some (Repairer.solved wiring)
+               | 2 -> Some (Panel.press wiring (int 9))
+               | _ -> None)
+            | _ -> if int 9 = 0 then Some (Panel.make rng `Wires) else None)
+          tasks
+      in
       let is_near place (p : Game.player) =
         p.pos.z = place.Level.z && abs (p.pos.x - place.x) + abs (p.pos.y - place.y) <= 1
       in
@@ -1459,6 +1916,7 @@ let test_objectives () =
         (fun place ->
           let is_dropper (p : Game.player) =
             p.role = Human && is_near place p && List.nth wants p.id
+            && (match fst (List.nth tasks p.id) with Breaker _ -> false | _ -> true)
           and is_on (p : Game.player) = p.role = Zombie && p.pos = place in
           if List.exists is_dropper before.players
              && (not (List.exists is_on before.players))
@@ -1467,7 +1925,13 @@ let test_objectives () =
             incr drops;
             Hashtbl.add fallen place 4))
         shelves;
-      game := Game.step before ~moves ~acts:(List.nth wants) ~elapsed:(float !ticks);
+      game
+      := Game.step
+           before
+           ~moves
+           ~acts:(List.nth wants)
+           ~panels:(List.nth wires)
+           ~elapsed:(float !ticks);
       let new_zombies =
         List.filter
           (fun (p : Game.player) ->
@@ -1478,6 +1942,10 @@ let test_objectives () =
         let before = Option.get (find before z.id) in
         before.role = Zombie
         && (z.pos = h.pos
+            (* On the staircase that the human has just taken. *)
+            || (before.pos = z.pos && Level.follow_stairs level z.pos = h.pos)
+            (* Or where a zombie walked onto one. *)
+            || (before.pos.z <> z.pos.z && h.pos = { z.pos with z = before.pos.z })
             || (before.pos <> z.pos
                 && abs (h.pos.x - before.pos.x) + abs (h.pos.y - before.pos.y) <= 1))
       in
@@ -1562,16 +2030,14 @@ let test_objectives () =
             (* They got out: maybe by standing in the light, against a wall. *)
             | None, Some move ->
               let tile = Level.tile level (Level.next_to p.pos move) in
-              tile = Exit
-              || (Level.walkable tile
-                  && not (List.mem tile [ Stairs_up; Stairs_down ] && arrived.(p.id) = !ticks - 1))
+              tile = Exit || Level.walkable tile
           in
           if p.role = Human && has_moved then Hashtbl.replace left p.pos !ticks;
           (match find !game p.id with
            | Some after when after.pos.z <> p.pos.z ->
-             (* With only two floors, any staircase leads back. *)
-             check "not straight back" (!ticks - arrived.(p.id) > 1);
-             arrived.(p.id) <- !ticks
+             (* By walking onto a staircase, not by standing on one. *)
+             check "they walked" ((after.pos.x, after.pos.y) <> (p.pos.x, p.pos.y));
+             check "to the other end" (Level.follow_stairs level after.pos = { after.pos with z = p.pos.z })
            | Some _ | None -> ());
           match find !game p.id with
           | Some { role = Human; pos; _ } when were_open && depth pos <= 2 ->
@@ -1602,23 +2068,92 @@ let test_objectives () =
             if left = 0 then incr broken;
             Hashtbl.replace fallen place left))
         shelves;
-      let next_to place (p : Game.player) =
-        let near a b = abs (a - b) in
-        p.pos.z = place.Level.z && near p.pos.x place.x + near p.pos.y place.y = 1
-      in
       let humans = List.filter (fun (p : Game.player) -> p.role = Human) !game.players in
       let busy = Hashtbl.create 4 in
+      (* Those with a breaker that is pulled, heard on their floor. *)
+      let creaking = Hashtbl.create 4 in
       List.iter
         (fun place ->
-          let repairers = List.length (List.filter (next_to place) humans) in
-          if work_on place < 8 && repairers > 0
+          let is_at (cell, _) (p : Game.player) = p.role = Human && p.pos = cell in
+          let was_working = works place in
+          let lamps = lamps_of place in
+          (* Between two generators, it is for the first. *)
+          let sees (p : Game.player) =
+            let near (g : Game.generator) =
+              p.pos.z = g.place.z
+              && abs (p.pos.x - g.place.x) + abs (p.pos.y - g.place.y) = 1
+              && not (Repair.works g.repair)
+            in
+            match List.find_opt near (Iarray.to_list before.generators) with
+            | Some first -> first.place = place
+            | None -> false
+          in
+          if (not was_working) && not were_open
           then (
-            Hashtbl.replace work place (work_on place + min 2 repairers);
-            if work_on place >= 8
-            then Hashtbl.replace ended place !ticks
-            else Hashtbl.replace busy place ()))
+            (match config.repair with
+             | `Breakers ->
+               let there lamp = List.filter (fun p -> is_at lamp p && sees p) before.players in
+               (* A breaker flips in the second tick, each being a second here, if any of those
+                  who pull it are still there. *)
+               let is_flipped ((cell, _) as lamp) =
+                 let ids = List.map (fun (p : Game.player) -> p.id) (there lamp) in
+                 let wanted = List.filter (List.nth wants) ids in
+                 match Hashtbl.find_opt pulled (place, cell) with
+                 | Some by ->
+                   Hashtbl.remove pulled (place, cell);
+                   List.exists (fun id -> List.mem id ids) (by @ wanted)
+                 | None ->
+                   if wanted <> [] then Hashtbl.replace pulled (place, cell) wanted;
+                   false
+               in
+               (* In the order they come around it: what is wrong depends on it. *)
+               let order = [ (0, -1); (1, 0); (0, 1); (-1, 0) ] in
+               List.iter
+                 (fun (dx, dy) ->
+                   let cell = { place with Level.x = place.Level.x + dx; y = place.y + dy } in
+                   match List.find_opt (fun (other, _) -> other = cell) lamps with
+                   (* Nothing can stop it once it works. *)
+                   | Some lamp when (not (works place)) && is_flipped lamp ->
+                     Hashtbl.replace creaking place ();
+                     let now = lamps_of place in
+                     let after = flip now cell in
+                     if fewest 0 [ after ] < fewest 0 [ now ]
+                     then incr right
+                     else (
+                       incr wrong;
+                       let until = Option.value (Hashtbl.find_opt loud_until place) ~default:0 in
+                       Hashtbl.replace loud_until place (max until (!ticks + 2)));
+                     while Hashtbl.mem lamps_at place do Hashtbl.remove lamps_at place done;
+                     List.iter (Hashtbl.add lamps_at place) (List.rev after)
+                   | Some _ | None -> ();
+                   if Hashtbl.mem pulled (place, cell) then Hashtbl.replace creaking place ())
+                 order
+             | `Wires ->
+               let now =
+                 List.map
+                   (fun ((cell, is_lit) as lamp) ->
+                     let turned (p : Game.player) =
+                       match (fst (List.nth tasks p.id), List.nth wires p.id) with
+                       | View.Panel wiring, Some panel when is_at lamp p && sees p ->
+                         Some (Panel.is_same wiring panel && Panel.is_solved panel)
+                       | _ -> None
+                     in
+                     let is_solved = List.exists Fun.id (List.filter_map turned before.players) in
+                     if is_solved && not is_lit then incr solved;
+                     (cell, is_lit || is_solved))
+                   lamps
+               in
+               while Hashtbl.mem lamps_at place do Hashtbl.remove lamps_at place done;
+               List.iter (Hashtbl.add lamps_at place) (List.rev now));
+            if works place
+            then Hashtbl.replace loud_until place (!ticks + 3)
+            else if List.exists
+                      (fun ((_, is_lit) as lamp) ->
+                        (config.repair = `Breakers || not is_lit) && List.exists (is_at lamp) humans)
+                      (lamps_of place)
+            then Hashtbl.replace busy place ()))
         generators;
-      let repaired = List.length (List.filter (fun place -> work_on place >= 8) generators) in
+      let repaired = List.length (List.filter works generators) in
       check "needed" (!game.still_needed = max 0 (min 4 (List.length generators) - repaired));
       if !game.still_needed = 0 && not were_open then incr opened;
       if List.length !game.escaped > List.length before.escaped
@@ -1681,22 +2216,18 @@ let test_objectives () =
           if danger > 0 then incr beats;
           check "time" (status.seconds_left = config.time_limit - !ticks);
           let steps (q : Level.pos) = max (abs (q.x - p.pos.x)) (abs (q.y - p.pos.y)) in
-          let goals =
-            if is_open && p.role = Human
-            then Iarray.to_list !game.exits
-            else
-              List.filter
-                (fun (place : Level.pos) ->
-                  match p.role with
-                  | Human -> work_on place < 8
-                  | Zombie ->
-                    (match Hashtbl.find_opt ended place with
-                     | Some tick -> !ticks - tick < 3
-                     | None ->
-                       Hashtbl.mem busy place && place.z = p.pos.z && steps place <= 7))
-                generators
+          let is_loud (place : Level.pos) =
+            match Hashtbl.find_opt loud_until place with
+            | Some tick when !ticks < tick -> true
+            | Some _ | None ->
+              place.z = p.pos.z
+              && (Hashtbl.mem creaking place || (Hashtbl.mem busy place && steps place <= 7))
           in
-          if check_hint level p.pos goals status.hint then incr hints)
+          match p.role with
+          | Human -> check "nobody tells humans" (status.noise = None)
+          | Zombie ->
+            if check_noise level p.pos (List.filter is_loud generators) status.noise
+            then incr heard)
         !game.players;
       check "someone to watch" (Game.is_over !game || Game.to_watch !game <> None)
     done;
@@ -1719,7 +2250,7 @@ let test_objectives () =
        "all was explored: %d %d %d %d %d %d %d %d %d %d %d"
        !opened
        !escaped
-       !hints
+       !heard
        !beats
        !refused
        !lit
@@ -1731,8 +2262,11 @@ let test_objectives () =
     (List.for_all (fun count -> !count > 50) [ opened; escaped; refused; drops; climbed; lunged ]
      && !broken > 0
      && !rested > 5
+     && !right > 50
+     && !wrong > 50
+     && !solved > 50
      && !tracked > 1000
-     && List.for_all (fun count -> !count > 1000) [ hints; beats; lit ])
+     && List.for_all (fun count -> !count > 1000) [ heard; beats; lit ])
 ;;
 
 (* Random walks through the lifecycle, checked against what each state promises. *)
@@ -1740,6 +2274,7 @@ let test_lifecycle () =
   let abandoned = ref 0
   and rounds = ref 0
   and left_out = ref 0
+  and hurried = ref 0
   and turns = ref 0 in
   for _ = 1 to 3000 do
     let config = { (random_config ()) with max_player_count = 2 + int 3; time_limit = 6 } in
@@ -1751,13 +2286,17 @@ let test_lifecycle () =
       check "no duplicates" (List.length (List.sort_uniq compare here) = count);
       check "seats" (count <= seats);
       match t.phase with
-      | Lobby { ready; resting; needed } ->
+      | Lobby { ready; resting } ->
         check "who is there" (List.sort compare here = List.sort compare (ready @ resting));
-        check "needed" (needed = if t.round = 0 then seats else 2);
-        check "waits for something" (resting <> [] || List.length ready < needed);
+        let is_enough =
+          if t.round = 0 then ready <> [] && count >= 2 else List.length ready >= 2
+        in
+        check "waits for something" (resting <> [] || not is_enough);
+        check "nobody hurries whoever comes second" (t.round > 0 || count > 1 || ready = []);
+        check "a free seat, at first" (t.round > 0 || count < seats);
         check "abandoned when empty" (count > 0 || t.round = 0);
         check "full" (Lifecycle.is_full t = (count = seats));
-        check "can start" (Lifecycle.can_start t = (List.length ready >= needed))
+        check "can start" (Lifecycle.can_start t = is_enough)
       | Running { game; here } ->
         check "someone is there" (count > 0);
         check
@@ -1818,38 +2357,51 @@ let test_lifecycle () =
           check "expires" ((next = Abandon) = (players t = [] || t.round > 0));
           continue next
         | 3, Lobby { ready; _ } when int 3 = 0 ->
-          let next = Lifecycle.start_without_resting ~rng t in
+          let next = Lifecycle.stop_waiting ~rng t in
           (match next with
            | Start next ->
-             incr left_out;
-             check "only those" (List.sort compare (players next) = List.sort compare ready)
+             let chosen =
+               if t.round = 0
+               then players t
+               else (
+                 incr left_out;
+                 ready)
+             in
+             if t.round = 0 then incr hurried;
+             check "only those" (List.sort compare (players next) = List.sort compare chosen)
            | Stay _ -> check "too few" (not (Lifecycle.can_start t))
            | Abandon -> failwith "abandoned by starting");
           continue next
         | _, Lobby { ready; resting; _ } ->
-          let next = Lifecycle.play_again ~rng t id in
+          let next = Lifecycle.get_ready ~rng t id in
           (match next with
            | Stay { phase = Lobby lobby; _ } ->
              let is_ready = List.mem id lobby.ready in
-             check "ready" (is_ready = (List.mem id ready || List.mem id resting))
+             let is_alone = t.round = 0 && List.length (players t) < 2 in
+             check "ready"
+               (is_ready = ((not is_alone) && (List.mem id ready || List.mem id resting)))
            | Start _ -> check "the last to be ready" (resting = [ id ])
            | Abandon -> failwith "abandoned by playing");
           continue next
         | _, Running _ ->
           let moves _ = Some (List.nth [ `Up; `Down; `Left; `Right ] (int 4)) in
           let elapsed = float (int 8) in
-          continue (Lifecycle.tick t ~moves ~acts:(fun _ -> int 2 = 0) ~elapsed))
+          continue (Lifecycle.tick t ~moves ~acts:(fun _ -> int 2 = 0) ~panels:(fun _ -> None) ~elapsed))
     in
     go (Lifecycle.create (rules config)) ~last:[] 100
   done;
   check
-    (Printf.sprintf "explored: %d %d %d %d" !abandoned !rounds !left_out !turns)
-    (List.for_all (fun count -> !count > 100) [ abandoned; rounds; left_out; turns ])
+    (Printf.sprintf "explored: %d %d %d %d %d" !abandoned !rounds !left_out !hurried !turns)
+    (List.for_all (fun count -> !count > 100) [ abandoned; rounds; left_out; hurried; turns ])
 ;;
 
 let test_protocol () =
-  let rules = rules open_field in
-  let view = Game.waiting_view (Game.canvas ()) rules in
+  let view =
+    let practice = Practice.start ~rng (rules open_field) in
+    match Practice.now practice with
+    | Update view -> view
+    | Waiting _ | Game_over _ -> failwith "it starts at once"
+  in
   let open Protocol in
   let same phase event =
     check "decoded as encoded" (decode phase (encode event) = Ok event)
@@ -1857,9 +2409,12 @@ let test_protocol () =
   let result =
     { Game.fate = Escaped; escaped = 0; infected = 999; left_behind = 256; catches = 3 }
   in
+  let waiting =
+    { Waiting.here = 1000; seats = 1001; ready = 999; is_ready = true; starts_in = Some 0 }
+  in
+  let unhurried = { waiting with is_ready = false; starts_in = None } in
   let standing =
-    { Standing.result; round = 2; points = 5; best = 700; here = 1000; ready = 999;
-      is_ready = true; starts_in = Some 0 }
+    { Standing.result; round = 2; points = 5; best = 700; next = waiting }
   in
   same Joining (Joined 7);
   same Joining (Rejected "Game not found!");
@@ -1869,9 +2424,14 @@ let test_protocol () =
     (fun fate ->
       let result = { result with fate } in
       same Playing (Game_over { standing with result });
-      same Playing (Game_over { standing with result; is_ready = false; starts_in = None }))
+      same Playing (Game_over { standing with result; next = unhurried }))
     [ Escaped; Infected; Left_behind; First_zombie ];
   let refused phase message = check message (Result.is_error (decode phase message)) in
+  same Playing (Waiting waiting);
+  same Playing (Waiting unhurried);
+  refused Joining (encode (Waiting waiting));
+  refused Playing (encode (Waiting waiting) ^ "\000");
+  refused Playing "Wx\000\000\000\000\000\000\000\000";
   refused Joining (encode (Update view));
   let over = encode (Game_over standing) in
   refused Joining over;
@@ -1884,17 +2444,17 @@ let test_protocol () =
   List.iter
     (fun command ->
       check "command" (decode_command (encode_command command) = Some command))
-    [ Move `Up; Move `Down; Move `Left; Move `Right; Act; Play_again; Quit ];
+    [ Move `Up; Move `Down; Move `Left; Move `Right; Act; Ready; Quit ];
   List.iter (fun text -> check "not a command" (decode_command text = None)) [ ""; "x"; "uu" ];
   (* Random bytes never raise. *)
   for _ = 1 to 20_000 do
     let message =
-      String.init (int 24) (fun i -> if i = 0 then "JRUG".[int 4] else Char.chr (int 17))
+      String.init (int 24) (fun i -> if i = 0 then "JRUGW".[int 5] else Char.chr (int 17))
     in
     ignore (decode Joining message);
     match decode Playing message with
     | Ok (Update view) -> View.iter view ~f:(fun ~x:_ ~y:_ _ -> ())
-    | Ok (Game_over _) | Error _ -> ()
+    | Ok (Waiting _ | Game_over _) | Error _ -> ()
   done
 ;;
 
@@ -2098,6 +2658,12 @@ let () =
   test_largest_view ();
   test_game ();
   test_escape ();
+  test_sides ();
+  test_panels ();
+  test_board ();
+  test_repeats ();
+  test_breakers ();
+  test_lesson ();
   test_stairs ();
   test_barricades ();
   test_lunges ();

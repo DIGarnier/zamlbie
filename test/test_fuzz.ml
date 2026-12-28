@@ -9,7 +9,10 @@ let accepted = ref 0
 
 let before =
   let rules = Result.get_ok (Rules.validate Config.default_game_config) in
-  ref (Scene.of_view (Game.waiting_view (Game.canvas ()) rules))
+  let practice = Practice.start ~rng rules in
+  match Practice.now practice with
+  | Update view -> ref (Scene.of_view view)
+  | Waiting _ | Game_over _ -> failwith "it starts at once"
 ;;
 
 let fail what message = failwith (Printf.sprintf "%s: %S" what message)
@@ -21,20 +24,23 @@ let decode phase message =
 ;;
 
 (* The format of updates, written a second time on purpose: 'U', the floor, the motion, or
-   the place and the seed, the stage, what is needed, the danger, the hint, the time, what is under the player, their
-   catches and when they will be out, then the cells. *)
+   the place and the seed, the stage, what is needed, the danger, the noise, the time, what is under the
+   player, their catches, when they will be out, what they smell and their task in 4 bytes, then the
+   cells. *)
 let is_update message =
   let length = String.length message in
   let rec tiles_are_known at =
-    at >= length || (Char.code message.[at] <= 23 && tiles_are_known (at + 3))
+    at >= length || (Char.code message.[at] <= 97 && tiles_are_known (at + 3))
   in
-  length >= 16
+  length >= 20
   && message.[0] = 'U'
-  && length mod 3 = 1
-  && tiles_are_known 18
-  && message.[12] <= '\023'
+  && length mod 3 = 2
+  && tiles_are_known 22
+  && message.[12] <= '\097'
   && message.[15] <= '\018'
-  && message.[6] <= '\002'
+  && Option.is_some
+       (Repair.decode_task (Int32.to_int (String.get_int32_be message 16) land 0xffffffff))
+  && message.[6] <= '\001'
   && message.[8] <= '\003'
   && Char.code message.[9] <= 27
   && not (List.mem (Char.code message.[9]) [ 5; 14; 23 ])
@@ -56,13 +62,13 @@ let attack (type p) (phase : p Protocol.phase) message =
        View.iter view ~f:(fun ~x ~y _ ->
          if abs x > 128 || abs y > 128 then fail "impossible position" message;
          incr cells);
-       if String.length message <> 16 + (3 * !cells) then fail "cells were lost" message;
+       if String.length message <> 20 + (3 * !cells) then fail "cells were lost" message;
        if int 100 = 0
        then (
          let scene = Scene.of_view ~before:!before view in
          before := scene;
          Picture.draw picture scene ~progress:0.4 ~columns:80 ~height:46)
-     | Joined _ | Rejected _ | Game_over _ -> ())
+     | Joined _ | Rejected _ | Waiting _ | Game_over _ -> ())
 ;;
 
 let attack_all message =
@@ -70,7 +76,7 @@ let attack_all message =
   attack Playing message;
   (match decode Playing message with
    | Ok (Update _) -> if not (is_update message) then fail "accepted a bad update" message
-   | Ok (Game_over _) | Error _ ->
+   | Ok (Waiting _ | Game_over _) | Error _ ->
      if is_update message then fail "refused a good update" message);
   match Protocol.decode_command message with
   | None -> ()
@@ -95,7 +101,7 @@ let random_view () =
   let builder = View.Builder.create ~max_cells:(count + 1) in
   let tiles =
     [| View.Floor; Wall; Glass; Stairs_up; Stairs_down; Human; Zombie; Exit_closed; Exit_open;
-       Daylight; Generator { lamps = int 7 }; Shelf; Barricade { planks = 1 + int 3 };
+       Daylight; Generator { lamps = Option.get (Sides.of_int (int 81)) }; Shelf; Barricade { planks = 1 + int 3 };
        Tracks { freshness = 1 + int 3 }
     |]
   in
@@ -117,7 +123,7 @@ let random_view () =
       View.Builder.set_moved builder ~dx ~dy;
       Moved { dx; dy })
   in
-  let stage = [| View.Waiting; Playing; Watching |].(int 3)
+  let stage = [| View.Playing; Watching |].(int 2)
   and needed = int 256
   and danger = int 4
   and seconds_left = int 65_536
@@ -127,12 +133,12 @@ let random_view () =
   View.Builder.set_status builder stage ~needed ~danger ~seconds_left ~catches ~countdown;
   View.Builder.add builder ~x:0 ~y:0 under;
   View.Builder.take_as_under builder;
-  let hint =
+  let noise =
     let way = [| View.Straight; By_stairs_up; By_stairs_down |].(int 3) in
     match (int 3 - 1, int 3 - 1) with
     | 0, 0 -> None
     | dx, dy ->
-      View.Builder.set_hint builder way ~dx ~dy;
+      View.Builder.set_noise builder way ~dx ~dy;
       Some (way, dx, dy)
   in
   let scent =
@@ -149,23 +155,38 @@ let random_view () =
       View.Builder.set_scent builder way ~dx ~dy;
       Some (way, arc))
   in
+  let task : View.task =
+    match int 3 with
+    | 0 -> No_task
+    | 1 -> Breaker [| Repair.Idle; Mine (1 + int 100); Theirs (1 + int 100) |].(int 3)
+    | _ -> Panel (Panel.make rng `Wires)
+  in
+  View.Builder.set_task builder (Repair.encode_task task);
   List.iter (fun (x, y, tile) -> View.Builder.add builder ~x ~y tile) cells;
   let view = View.Builder.finish builder in
   let read = ref [] in
   View.iter view ~f:(fun ~x ~y tile -> read := (x, y, tile) :: !read);
   if List.rev !read <> cells || View.floor view <> floor || View.motion view <> motion
-     || View.status view <> { stage; needed; danger; hint; scent; seconds_left; under; catches; countdown }
+     || View.status view <> { stage; needed; danger; noise; scent; seconds_left; under; catches; countdown; task }
   then failwith "view changed";
   view
 ;;
 
 let random_message () =
-  match int 6 with
+  let count () = int 65_536 in
+  let waiting () : Waiting.t =
+    { here = count ();
+      seats = count ();
+      ready = count ();
+      is_ready = int 2 = 0;
+      starts_in = (if int 2 = 0 then None else Some (int 65_535))
+    }
+  in
+  match int 7 with
   | 0 -> Protocol.encode (Joined (int 1_000_000))
   | 1 -> Protocol.encode (Rejected (random_string (int 20)))
   | 2 ->
     let fate = [| Game.Escaped; Infected; Left_behind; First_zombie |].(int 4) in
-    let count () = int 65_536 in
     Protocol.encode
       (Game_over
          { result =
@@ -178,11 +199,9 @@ let random_message () =
            round = count ();
            points = count ();
            best = count ();
-           here = count ();
-           ready = count ();
-           is_ready = int 2 = 0;
-           starts_in = (if int 2 = 0 then None else Some (int 65_535))
+           next = waiting ()
          })
+  | 3 -> Protocol.encode (Waiting (waiting ()))
   | _ -> Protocol.encode (Update (random_view ()))
 ;;
 

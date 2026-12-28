@@ -47,7 +47,7 @@ open struct
     | Some (Stairs_up | Stairs_down | Generator _ | Daylight | Barricade _) -> 6
   ;;
 
-  (* And in itself, in 5 bits. Tracks are drawn apart. *)
+  (* And in itself, in 7 bits: it all fits in the 31 of a browser. Tracks are drawn apart. *)
   let details : Scene.ground -> int = function
     | Floor | Tracks _ -> 0
     | Wall -> 1
@@ -59,7 +59,7 @@ open struct
     | Daylight -> 7
     | Shelf -> 8
     | Barricade { planks } -> 9 + planks
-    | Generator { lamps } -> 13 + lamps
+    | Generator { lamps } -> 13 + Sides.to_int lamps
   ;;
 
   (* Stains spread step by step. *)

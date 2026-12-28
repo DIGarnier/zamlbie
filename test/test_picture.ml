@@ -6,11 +6,21 @@ open Zamlbie
 let check what ok = if not ok then failwith what
 let rng = Random.State.make [| 25 |]
 let int bound = Random.State.int rng bound
-let generator lamps = View.Generator { lamps }
+(* With so many lamps lit, out of four. *)
+let sides_lit count =
+  List.fold_left
+    (fun (i, lamps) side -> (i + 1, Sides.set lamps side (if i < count then Lit else Dark)))
+    (0, Sides.none)
+    Sides.all
+  |> snd
+;;
+
+let generator count = View.Generator { lamps = sides_lit count }
+let working = generator 4
 
 let tiles =
   [ View.Floor; Wall; Glass; Stairs_up; Stairs_down; Human; Zombie; Exit_closed; Exit_open;
-    Daylight; generator 0; generator View.lamps; Shelf;
+    Daylight; generator 0; working; Shelf;
     Barricade { planks = 1 }; Barricade { planks = View.planks };
     Tracks { freshness = 1 }; Tracks { freshness = View.freshest }
   ]
@@ -33,6 +43,8 @@ let view
   ?(countdown = 0)
   ?(under = View.Floor)
   ?scent
+  ?noise
+  ?task
   cells
   =
   let builder = View.Builder.create ~max_cells:(1 + (2 * List.length cells)) in
@@ -43,6 +55,10 @@ let view
   View.Builder.set_elsewhere builder ~seed ~place;
   Option.iter (fun (dx, dy) -> View.Builder.set_moved builder ~dx ~dy) moved;
   Option.iter (fun (way, dx, dy) -> View.Builder.set_scent builder way ~dx ~dy) scent;
+  Option.iter (fun (way, dx, dy) -> View.Builder.set_noise builder way ~dx ~dy) noise;
+  (match (task : View.task option) with
+   | None -> ()
+   | Some task -> View.Builder.set_task builder (Repair.encode_task task));
   (* As the server does: what people stand on, then people. *)
   let is_someone (_, tile) = tile = View.Human || tile = Zombie in
   let people, grounds = List.partition is_someone cells in
@@ -231,7 +247,7 @@ let test_nothing_is_hidden () =
 let test_see_through () =
   (* How many of its pixels make a difference, at least. *)
   let things =
-    [ (generator 0, 32); (generator View.lamps, 32); (Stairs_up, 20); (Stairs_down, 20);
+    [ (generator 0, 32); (working, 32); (Stairs_up, 20); (Stairs_down, 20);
       (Shelf, 32); (Barricade { planks = View.planks }, 20)
     ]
   in
@@ -247,14 +263,29 @@ let test_see_through () =
             draw_small (scene (((0, 0), Human) :: ((2, 0), someone) :: (place, tile) :: floors))
           in
           let changed place = differences (picture place Floor) (picture place thing) in
-          let compare what place =
+          let compare what place least =
             let n = changed place in
             check (Printf.sprintf "seen %s someone: %d of %d" what n least) (n >= least)
           in
-          compare "under" (2, 0);
-          compare "behind" (2, -1))
+          compare "under" (2, 0) least;
+          (* Those in front of stairs hide more of them: they must not seem to be on them. *)
+          let is_stairs = thing = View.Stairs_up || thing = Stairs_down in
+          compare "behind" (2, -1) (if is_stairs then 14 else least))
         things)
     [ View.Human; Zombie ]
+;;
+
+(* Those in front of stairs are not see-through, or they would seem to be on them. *)
+let test_in_front_of_stairs () =
+  let shown behind =
+    let picture = draw_small (scene [ ((0, 0), Human); ((0, -1), behind) ]) in
+    List.concat_map
+      (fun x -> List.map (fun y -> Shot.quarter picture ~x ~y) [ 21; 22; 23 ])
+      [ 68; 69; 70; 71 ]
+  in
+  let changes tile = shown tile <> shown Floor in
+  check "a generator shows" (changes (generator 0));
+  check "stairs don't" (not (changes Stairs_up || changes Stairs_down))
 ;;
 
 (* Each lamp counts: it tells how the repair goes. *)
@@ -267,7 +298,7 @@ let test_lamps () =
       |> scene
       |> draw_small
     in
-    for lamps = 1 to View.lamps do
+    for lamps = 1 to 4 do
       check "a lamp can be seen" (differences (picture (lamps - 1)) (picture lamps) >= 1)
     done
   done
@@ -493,8 +524,8 @@ let test_lab () =
   check
     "the alarm turns"
     (List.fold_left Float.max 0. reds > 1.05 *. List.fold_left Float.min 10. reds);
-  check "not while waiting"
-    (not (Scene.is_alarm_on (Scene.of_view (view ~stage:Waiting ~needed:0 cells))));
+  check "not before"
+    (not (Scene.is_alarm_on (Scene.of_view (view ~needed:1 cells))));
   (* Only lights that fail change when nobody moves. *)
   let draw_at time = Shot.draw ~time late ~width ~height in
   let first = draw_at 0. in
@@ -875,7 +906,10 @@ let test_memory () =
     let game = ref (Game.start ~rng rules (List.init 6 Fun.id)) in
     let known = Hashtbl.create 1000 in
     let scene = ref None
-    and from = ref None in
+    and from = ref None
+    (* What all of them know. *)
+    and scenes = Hashtbl.create 6
+    and places = Hashtbl.create 6 in
     let look (me : Game.player) =
       let { Level.x = px; y = py; z } = me.pos in
       let view = Option.get (Game.view ?last_seen_from:!from !game canvas 0) in
@@ -927,20 +961,39 @@ let test_memory () =
       | Some _ when count = 0 -> ()
       | Some me ->
         look me;
-        let hint id = (View.status (Option.get (Game.view !game canvas id))).hint in
-        let moves id : Game.move option =
-          match hint id with
-          | _ when int 4 = 0 -> Some (List.nth [ `Up; `Down; `Left; `Right ] (int 4))
-          | None -> None
-          | Some (_, dx, dy) ->
-            if dy = 0 || (dx <> 0 && int 2 = 0)
-            then Some (if dx > 0 then `Right else `Left)
-            else Some (if dy > 0 then `Down else `Up)
+        let views =
+          List.map
+            (fun ({ id; pos; _ } : Game.player) ->
+              let last_seen_from = Hashtbl.find_opt places id in
+              let view = Option.get (Game.view ?last_seen_from !game canvas id) in
+              Hashtbl.replace places id pos;
+              Hashtbl.replace scenes id
+                (Scene.of_view ?before:(Hashtbl.find_opt scenes id) view);
+              (id, view))
+            !game.players
         in
-        game := Game.step !game ~moves ~acts:(fun _ -> int 5 = 0) ~elapsed:0.;
+        let repairs = List.map (fun (id, view) -> (id, Repairer.next view)) views in
+        let moves id : Game.move option =
+          match List.assoc id repairs with
+          | Some (Go move) -> Some move
+          | Some Stay -> None
+          | _ when int 4 = 0 -> Some (List.nth [ `Up; `Down; `Left; `Right ] (int 4))
+          | _ ->
+            let scene = Hashtbl.find scenes id in
+            let is_staircase (_, x, y) =
+              match Scene.ground scene ~x ~y with
+              | Some (Stairs_up | Stairs_down) -> true
+              | _ -> false
+            in
+            (* One of them is curious about other floors. *)
+            (match List.find_opt is_staircase Explorer.steps with
+             | Some (move, _, _) when id = 0 && int 3 = 0 -> Some move
+             | Some _ | None -> Explorer.next ~rng scene)
+        in
+        game := Game.step !game ~moves ~acts:(fun id -> int 5 = 0 || List.assoc id repairs = Some Pull) ~elapsed:0.;
         walk (count - 1)
     in
-    walk 100
+    walk 160
   done;
   check
     (Printf.sprintf "walks were varied: %d %d %d %d" !compared !behind !climbed !opened)
@@ -974,10 +1027,8 @@ let test_news () =
   in
   check "human" (has "HUMAN" (first (view human)));
   check "zombie" (has "ZOMBIE" (first (view zombie)));
-  check "not in the lobby" (first (view ~stage:Waiting human) = None);
-  check "when it starts" (has "HUMAN" (between (view ~stage:Waiting human) (view human)));
   check "nothing new" (between (view human) (view ~moved:still human) = None);
-  check "caught" (has "caught!" (between (view human) (view ~moved:still zombie)));
+  check "caught" (has "Caught!" (between (view human) (view ~moved:still zombie)));
   check
     "a catch"
     (has "You caught" (between (view zombie) (view ~moved:still ~catches:1 zombie)));
@@ -991,17 +1042,70 @@ let test_news () =
     "open"
     (has "open" (between (view human) (view ~moved:still ~needed:0 human))
      && has "Stop" (between (view zombie) (view ~moved:still ~needed:0 zombie)));
+  let labels ?stage ?needed cells = News.labels (Scene.of_view (view ?stage ?needed cells)) in
+  let said labels = List.map snd labels in
+  check "what a human reads" (List.mem "Fix 2" (said (labels ~needed:2 human)));
+  check "when to run" (List.mem (News.Way_out, "Get out") (labels ~needed:0 human));
+  check "what a zombie reads"
+    (List.mem (News.Danger, "Zombie") (labels zombie)
+     && List.mem "2 to fix" (said (labels ~needed:2 zombie))
+     && List.mem "Exits open" (said (labels ~needed:0 zombie)));
+  List.iter
+    (fun cells ->
+      check "short enough for a phone"
+        (List.fold_left (fun sum word -> sum + String.length word) 0 (said (labels cells)) <= 27))
+    [ human; zombie ];
   let out = view ~stage:Watching human in
   check "out" (has "escaped" (between (view human) out));
   check "someone else to watch" (between out out = None);
   let advice ?under (role : View.tile) around = News.advice (Scene.of_view (view ?under (cells ~around role))) in
   let at_side (tile : View.tile) = [ ((0, 1), tile) ] in
-  check "repairing" (advice Human (at_side (generator 2)) = Some "Repairing");
-  check "repaired" (advice Human (at_side (generator View.lamps)) = None);
+  check "nothing on this side"
+    (advice Human (at_side (generator 2)) = Some "Dark: below, left");
+  check "repaired" (advice Human (at_side working) = None);
   check
     "no need to any more"
     (News.advice (Scene.of_view (view ~needed:0 (cells ~around:(at_side (generator 2)) Human)))
      = None);
+  let doing ?(around = []) task =
+    Scene.of_view (view ~task (cells ~around:(around @ at_side (generator 2)) Human))
+  in
+  let breaker = doing (Breaker Idle) ~around:[ ((1, 0), Shelf) ] in
+  check "the breaker first" (News.action breaker = Some Pull_breaker);
+  check "how to pull it" (has "SPACE pulls" (News.advice breaker));
+  check "not to leave" (has "Stay" (News.advice (doing (Breaker (Mine 50)))));
+  check "unless it is another" (has "Someone else" (News.advice (doing (Breaker (Theirs 50)))));
+  let plan ?(board = Board.none) scene = News.plan scene ~board ~now:0. in
+  check "its plan" (plan breaker = Some (Breakers { lamps = sides_lit 2; side = Up; pull = Idle }));
+  (* It shows what it is made of, where one is in it, and each press. *)
+  let shown plan =
+    let display = Display.create () in
+    Display.clear display ~columns:80 ~rows:24;
+    Plan.draw display plan;
+    List.init (80 * 24) (fun i -> Display.get display ~x:(i mod 80) ~y:(i / 80))
+  in
+  List.iter
+    (fun kind ->
+      let panel = Panel.make rng kind in
+      let scene = doing (Panel panel) ~around:[ ((1, 0), Shelf) ] in
+      check "the panel first" (News.action scene = Some Open_panel);
+      check "how to open it" (has "SPACE opens" (News.advice scene));
+      let board = Board.next Board.none (Some panel) ~now:0. in
+      check "only once it is open" (plan ~board scene = None);
+      let board, _ = Board.obey board Act ~now:0. in
+      check "the panel" (plan ~board scene = Some (Panel { panel; cursor = Some 4 }));
+      let picture ?cursor panel = shown (Panel { panel; cursor }) in
+      for i = 0 to 8 do
+        check "a press is seen" (picture panel <> picture (Panel.press panel i));
+        check "so is the cursor" (picture panel <> picture ~cursor:i panel)
+      done)
+    [ `Wires ];
+  check "nothing else" (plan (doing No_task) = None);
+  let breakers ?(pull = Repair.Idle) side = shown (Breakers { lamps = sides_lit 2; side; pull }) in
+  let pulls = Repair.[ Idle; Mine 50; Mine 75; Mine 100; Theirs 50 ] in
+  let pictures = List.map (fun pull -> breakers ~pull Up) pulls in
+  check "how far it is, and whose" (List.length (List.sort_uniq compare pictures) = 5);
+  check "where one is" (breakers Up <> breakers Left);
   check "not on the corner" (advice Human [ ((1, 1), generator 2) ] = None);
   check "zombies don't repair" (has "lunges" (advice Zombie (at_side (generator 2))));
   check "shelf" (has "SPACE" (advice Human (at_side Shelf)));
@@ -1017,15 +1121,22 @@ let test_news () =
   check "smell downstairs" (smell By_stairs_down = Some "You smell a human downstairs");
   check "breaking" (has "Breaking" (advice Zombie barricade) && advice Human barricade = None);
   check "light" (has "Safe" (advice ~under:Daylight Human []));
+  let zombie = cells ~around:[] View.Zombie in
+  let noise way = News.noise (Scene.of_view (view ~noise:way zombie)) in
+  check "what they heard" (noise (Straight, -1, 0) = Some ("Noise ←", (-1, 0)));
+  check "on another floor"
+    (noise (By_stairs_up, 1, 0) = Some ("Noise\nFloor 2 →", (1, 0))
+     && noise (By_stairs_down, 0, 1) = Some ("Noise\nFloor 0 ↓", (0, 1)));
+  check "nothing to hear" (News.noise (Scene.of_view (view zombie)) = None);
+  check "a shut exit" (advice Human [ ((0, 1), Exit_closed) ] = Some "Exit shut: fix 1");
   (* The line and what matters in it fit in 80 columns. *)
-  let line ?under ?(needed = 4) ?(countdown = 0) ~hint role around =
+  let line ?under ?(needed = 4) ?(countdown = 0) ?noise role around =
     let builder = View.Builder.create ~max_cells:10 in
     View.Builder.start builder ~floor:0;
     View.Builder.add builder ~x:0 ~y:0 (Option.value under ~default:View.Floor);
     View.Builder.take_as_under builder;
     View.Builder.set_status builder Playing ~needed ~danger:0 ~seconds_left:754 ~catches:0 ~countdown;
-    (let way, dx, dy = hint in
-     View.Builder.set_hint builder way ~dx ~dy);
+    Option.iter (fun (way, dx, dy) -> View.Builder.set_noise builder way ~dx ~dy) noise;
     List.iter (fun ((x, y), tile) -> View.Builder.add builder ~x ~y tile) (cells ~around role);
     News.status_line (Scene.of_view (View.Builder.finish builder))
   in
@@ -1035,20 +1146,20 @@ let test_news () =
   in
   is
     "human"
-    "12:34 HUMAN, floor 1 | Repair 4 generators: ↗ stairs down | SPACE drops shelf"
-    (line ~hint:(By_stairs_down, 1, -1) Human (at_side Shelf));
+    "12:34 HUMAN, floor 1 | Repair 4 generators | SPACE drops shelf"
+    (line Human (at_side Shelf));
   is
     "zombie"
-    "12:34 ZOMBIE, floor 1 | 1 generator left | Noise: ← stairs up | Breaking it"
-    (line ~needed:1 ~hint:(By_stairs_up, -1, 0) Zombie barricade);
+    "12:34 ZOMBIE, floor 1 | 1 generator to fix | Noise: ← stairs up | Breaking it"
+    (line ~needed:1 ~noise:(By_stairs_up, -1, 0) Zombie barricade);
   is
     "longest"
     "12:34 ZOMBIE, floor 1 | Exits open | Noise: ↘ stairs down | Lunge in 5 s"
-    (line ~needed:0 ~countdown:5 ~hint:(By_stairs_down, 1, 1) Zombie []);
+    (line ~needed:0 ~countdown:5 ~noise:(By_stairs_down, 1, 1) Zombie []);
   is
     "way out"
-    "12:34 HUMAN, floor 1 | Get out: ↓ | Safe here, out in 4 s"
-    (line ~needed:0 ~countdown:4 ~under:Daylight ~hint:(Straight, 0, 1) Human [])
+    "12:34 HUMAN, floor 1 | Get out | Safe here, out in 4 s"
+    (line ~needed:0 ~countdown:4 ~under:Daylight Human [])
 ;;
 
 (* At the same time, as some take long. *)
@@ -1073,7 +1184,8 @@ let () =
         test_moves ();
         test_gliding ();
         test_fading ();
-        test_see_through ());
+        test_see_through ();
+        test_in_front_of_stairs ());
       (fun () ->
         test_lamps ();
         test_heartbeat ();

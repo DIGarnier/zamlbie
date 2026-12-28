@@ -16,8 +16,8 @@ let walk ~seed ~views f =
     if left > 0
     then (
       match Practice.now practice with
-      | Game_over _ ->
-        Practice.obey practice Play_again;
+      | Waiting _ | Game_over _ ->
+        Practice.obey practice Ready;
         go left ~before:None ~last
       | Update view ->
         let scene = Scene.of_view ?before view in

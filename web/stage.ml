@@ -257,7 +257,8 @@ include (struct
         sight.is_seen <- Option.is_some (Scene.ground scene ~x ~y);
         sight.is_known <- Option.is_some known;
         sight.is_solid <- Tile.is_solid known;
-        t.sight_bytes.{(4 * slot) + 3} <- 16 * Tile.height_of_thing known;
+        t.sight_bytes.{(4 * slot) + 3}
+        <- (16 * Tile.height_of_thing known) + Bool.to_int (Tile.is_only_seen_under known);
         write_sight t slot;
         if not (is_settled sight) then t.fading <- slot :: t.fading
       done
@@ -276,7 +277,8 @@ include (struct
     in
     if not is_next then Array.iter (fun sight -> sight.place <- -1) t.sights;
     t.shown <- Some { scene; motion = Motion.next ?before scene ~now ~duration; since = now };
-    let margin = 2 in
+    (* The shape of a wall depends on what is up to two cells away. *)
+    let margin = 4 in
     Cells.fill
       t.known
       ~left:(-around_columns - margin)
@@ -365,9 +367,9 @@ include (struct
         every_cell y (fun ground ~x ~column ~row ->
           match ground with
           | Wall | Glass -> add Shaders.solid_things ~x ~y ~column ~row
-          | Generator _ | Shelf | Barricade _ | Exit_closed | Exit_open ->
+          | Generator _ | Shelf | Barricade _ | Exit_closed | Exit_open | Stairs_up ->
             add Shaders.things ~x ~y ~column ~row
-          | Floor | Stairs_up | Stairs_down | Daylight | Tracks _ -> ());
+          | Floor | Stairs_down | Daylight | Tracks _ -> ());
       row_ends.(y + around_rows) <- !count
     done;
     t.arrangement.wide <- wide;

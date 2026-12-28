@@ -67,15 +67,15 @@ let load t =
   int_of_float (Float.ceil (float max_player_count /. tick_delta))
 ;;
 
-(* These were chosen by letting simulated players play thousands of games, with zombies who
-   chase, or follow tracks, and others who wait at the exits: when humans hesitate a quarter
-   of the time they see a zombie, about a third of them escape. It is a quarter with 8 to 12
-   players, and two fifths with 2 or 3. *)
+(* These were chosen when humans were still told where to go, by letting simulated players
+   play thousands of games, with zombies who chase, or follow tracks, and others who wait at
+   the exits: when humans hesitate a quarter of the time they see a zombie, about a third of
+   them escape. It is a quarter with 8 to 12 players, and two fifths with 2 or 3. *)
 
 (** How many generators must work for the exits to open. *)
 let generators_needed t =
   let count = (config t).max_player_count in
-  if count < 4 then 2 else if count < 8 then 3 else 4
+  if count < 3 then 2 else if count < 8 then 3 else 4
 ;;
 
 (** There are more, or else zombies would only have to guard the last ones. *)
@@ -107,14 +107,11 @@ let max_ticks_in_light t = ticks t ~seconds:5.
 (** For how long zombies can follow the tracks of a human. *)
 let max_age_of_tracks t = ticks t ~seconds:3.
 
-(** For how long those who took a staircase can't take one back. It is next to where they
-    arrive: going on in the same direction would often do so. *)
-let rest_after_stairs t = ticks t ~seconds:1.
-
 (** For how long zombies can't lunge again, nor those who have just been infected. *)
 let rest_after_lunge t = ticks t ~seconds:5.
 
-(** How far zombies hear someone repair a generator on their floor, in cells. *)
+(** How far zombies hear someone next to a generator on their floor, in cells. They hear a
+    breaker being pulled from anywhere on it. *)
 let hearing = 7
 
 (** After how long with nobody as close as they can see, and no noise, a zombie is lost and
@@ -124,8 +121,11 @@ let scent_after t = ticks t ~seconds:15.
 (** For how long they smell it. *)
 let scent_lasts t = ticks t ~seconds:2.
 
-(** The work to repair a generator, in ticks for one human. *)
-let repair_work t = ticks t ~seconds:8.
+(** For how long zombies hear everywhere that a human pulled the wrong breaker. *)
+let racket t = ticks t ~seconds:2.
+
+(** For how long breakers must be pulled. Zombies need time to come. *)
+let heavy t = ticks t ~seconds:2.
 
 (** The work to break a barricade, in ticks for one zombie. *)
 let barricade_work t = ticks t ~seconds:4.
@@ -137,12 +137,13 @@ let default_config : Game_t.config =
     width = 20;
     height = 20;
     max_player_count = 2;
-    time_limit = 180;
+    time_limit = 300;
     tick_delta = 0.5;
     theme_name = `Default;
     map = `Mixed;
     staircases_per_floor = 2;
     number_of_floor = 3;
-    window_probability = 0.3
+    window_probability = 0.3;
+    repair = `Breakers
   }
 ;;

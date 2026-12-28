@@ -124,7 +124,7 @@ include (struct
     for y = -Scene.reach to Scene.reach do
       for x = -Scene.reach to Scene.reach do
         match Scene.ground scene ~x ~y with
-        | Some (Generator { lamps }) when lamps = View.lamps ->
+        | Some (Generator { lamps }) when Sides.works lamps ->
           glow ~channel:1 ~strength:0.3 ~x ~y
         | Some Exit_open -> glow ~channel:2 ~strength:0.15 ~x ~y
         | Some _ | None -> ()

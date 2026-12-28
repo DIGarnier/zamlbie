@@ -277,19 +277,20 @@ let test_practice () =
   let rec play ticks =
     match Practice.now practice with
     | Update _ ->
-      Practice.obey practice Play_again;
+      Practice.obey practice Ready;
       Practice.tick practice;
       play (ticks + 1)
+    | Waiting _ -> failwith "nobody to wait for"
     | Game_over standing -> (ticks, standing)
   in
   let ticks, standing = play 0 in
   check "it lasts as long as it should" (ticks = 10);
-  check "the first game" (standing.round = 1 && standing.here = 0);
+  check "the first game" (standing.round = 1 && standing.next.here = 0);
   check "left behind" (standing.result.fate = Left_behind);
   Practice.tick practice;
   Practice.obey practice (Move `Up);
   check "it waits" (Practice.now practice = Game_over standing);
-  Practice.obey practice Play_again;
+  Practice.obey practice Ready;
   (match Practice.now practice with
    | Update view ->
      check "starts again" ((View.status view).seconds_left = 5);
@@ -298,7 +299,7 @@ let test_practice () =
        (match View.motion view with
         | Elsewhere _ -> true
         | Moved _ -> false)
-   | Game_over _ -> failwith "does not start again");
+   | Waiting _ | Game_over _ -> failwith "does not start again");
   let _, standing = play 0 in
   check "the second game" (standing.round = 2)
 ;;

@@ -131,11 +131,15 @@ open struct
       refuse `Bad_request "Invalid game id"
     | (`GET | `HEAD), target ->
       (match List.assoc_opt target Web_files.files with
-       | Some file ->
+       | Some { content; is_compressed } ->
          let content_type =
-           if String.ends_with ~suffix:".js" target then "text/javascript" else "text/html"
+           match Filename.extension target with
+           | ".png" -> "image/png"
+           | ".webp" -> "image/webp"
+           | ".js" -> "text/javascript; charset=utf-8"
+           | _ -> "text/html; charset=utf-8"
          in
-         Http1.reply_file reqd ~content_type:(content_type ^ "; charset=utf-8") file
+         Http1.reply_file reqd ~content_type ~is_compressed content
        | None -> refuse `Not_found "Not found")
     | _ -> refuse `Not_found "Not found"
   ;;

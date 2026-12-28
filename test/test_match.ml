@@ -9,6 +9,7 @@ let is_first view =
   | Moved _ -> false
 ;;
 
+let rng = Random.State.make [| 3 |]
 let check what ok = if not ok then failwith ("check failed: " ^ what)
 
 let config : Game_t.config =
@@ -18,44 +19,6 @@ let config : Game_t.config =
     window_probability = 0.;
     number_of_floor = 2
   }
-;;
-
-let steps : (Game.move * (int * int)) list =
-  [ (`Up, (0, -1)); (`Down, (0, 1)); (`Left, (-1, 0)); (`Right, (1, 0)) ]
-;;
-
-(* Goes where the hint says, around what is in the way. *)
-let choose_move view : Game.move option =
-  let around = Hashtbl.create 200 in
-  View.iter view ~f:(fun ~x ~y tile -> Hashtbl.replace around (x, y) tile);
-  let next_to wanted =
-    List.find_opt
-      (fun (_, place) -> Option.fold (Hashtbl.find_opt around place) ~none:false ~some:wanted)
-      steps
-  in
-  let is_broken = function
-    | View.Generator { lamps } -> lamps < View.lamps
-    | _ -> false
-  in
-  let is_way_out tile = tile = View.Exit_open in
-  match (next_to is_way_out, next_to is_broken, (View.status view).hint) with
-  | Some (move, _), _, _ -> Some move
-  | None, Some _, _ -> None
-  | None, None, None -> None
-  | None, None, Some (way, dx, dy) ->
-    let is_free (_, place) =
-      match Hashtbl.find_opt around place with
-      | Some (Floor | Daylight | Human | Shelf | Barricade _) -> true
-      | Some Stairs_up -> way = By_stairs_up
-      | Some Stairs_down -> way = By_stairs_down
-      | _ -> false
-    in
-    let free = List.filter is_free steps in
-    let good = List.filter (fun (_, (x, y)) -> (x * dx) + (y * dy) > 0) free in
-    let choices = if good = [] || Random.int 6 = 0 then free else good in
-    if choices = []
-    then None
-    else Some (fst (List.nth choices (Random.int (List.length choices))))
 ;;
 
 type report =
@@ -87,34 +50,47 @@ type rest =
 (* Plays until they are sent away or leave, and reports on every game. Some won't leave the
    building, for the others to have someone to watch. *)
 let take_part ~stays ~rest game_match seat =
-  let was_lit = ref false in
+  let was_lit = ref false
+  and scene = ref None in
   let rec watch reports (last : View.t option) ~watched =
     match Match.Seat.next_screen seat with
     | Aborted -> (`Sent_away, List.rev reports)
+    | Waiting { here; seats; ready; is_ready; starts_in } ->
+      check "before the game" (reports = [] && last = None);
+      check "nobody hurries" (is_ready || starts_in = None);
+      (* All seats can be taken between two games. *)
+      check "seats" (0 < here && here <= seats && ready <= here);
+      watch reports last ~watched
     | Game_over standing ->
-      check "not ready yet" (not standing.is_ready);
+      check "not ready yet" (not standing.next.is_ready);
       let last_view = Option.get last in
       let reports = { standing; last_view; watched; was_lit = !was_lit } :: reports in
       (match rest standing with
        | Leave -> (`Left, List.rev reports)
        | Again ->
-         Match.play_again game_match seat;
+         Match.get_ready game_match seat;
          wait reports ~is_ready:true
        | Sleep -> wait reports ~is_ready:false)
     | View view ->
+      let now = Scene.of_view ?before:!scene view in
+      scene := Some now;
       let stage view = (View.status view).stage in
       if stage view = Playing && (View.status view).under = Daylight then was_lit := true;
       (match (Option.map stage last, stage view) with
-       (* The last to join may not have had to wait. *)
-       | None, (Waiting | Playing) | Some Waiting, Waiting | Some Playing, Playing -> ()
-       | Some Watching, Watching -> ()
-       | Some Waiting, Playing | Some Playing, Watching ->
+       | None, Playing | Some Playing, Playing | Some Watching, Watching -> ()
+       | Some Playing, Watching ->
          check "it starts anew" (is_first view)
        | _ -> failwith "stages out of order");
       if stage view = Playing && role view = Human && not stays
       then (
-        if Random.int 10 = 0 then Match.Seat.act seat;
-        Option.iter (Match.Seat.move seat) (choose_move view))
+        (match Repairer.next view with
+         | Some (Go move) when role view = Game.Human -> Match.Seat.move seat move
+         | Some Pull -> Match.Seat.act seat
+         | Some Stay -> ()
+         | Some (Put panel) -> Match.Seat.put seat panel
+         | Some (Go _) | None ->
+           if Random.int 10 = 0 then Match.Seat.act seat;
+           Option.iter (Match.Seat.move seat) (Explorer.next ~rng now)))
       else if stage view = Playing && role view = Human
       then (
         let is_still =
@@ -127,20 +103,22 @@ let take_part ~stays ~rest game_match seat =
       then
         (* Zombies are lazy, and wait for humans to come. *)
         List.iter
-          (fun (move, (dx, dy)) ->
+          (fun (move, dx, dy) ->
             if List.mem (dx, dy, View.Human) (cells view) then Match.Seat.move seat move)
-          steps;
+          Explorer.steps;
       watch reports (Some view) ~watched:(if stage view = Watching then watched + 1 else watched)
   and wait reports ~is_ready =
     match Match.Seat.next_screen seat with
     | Aborted -> (`Sent_away, List.rev reports)
     | Game_over standing ->
-      check "counted" (standing.is_ready = is_ready && standing.ready <= standing.here);
-      check "waits for them" (is_ready || standing.ready < standing.here);
+      let next = standing.next in
+      check "counted" (next.is_ready = is_ready && next.ready <= next.here);
+      check "waits for them" (is_ready || next.ready < next.here);
       check "the same game" (standing.round = (List.hd reports).standing.round);
       (* They are impatient. *)
       Match.Seat.move seat `Up;
       wait reports ~is_ready
+    | Waiting _ -> failwith "they have already played"
     | View view ->
       check "a new game" (is_ready && is_first view);
       was_lit := false;
@@ -238,6 +216,53 @@ let check_boredom clock =
   check "both" (List.map fst !ends = [ `Sent_away; `Sent_away ])
 ;;
 
+(* Three come where there is room for five, and one or all of them don't want to wait. *)
+let check_hurry clock ~all =
+  let rules = Result.get_ok (Rules.validate config) in
+  let game_match = Match.create ~clock ~canvas:(Game.canvas ()) ~notify:ignore rules in
+  let start = Eio.Time.Mono.now clock in
+  let seconds () =
+    Mtime.Span.to_float_ns (Mtime.span start (Eio.Time.Mono.now clock)) /. 1e9
+  in
+  let started = ref [] in
+  let wait i seat =
+    let rec go told =
+      match Match.Seat.next_screen seat with
+      | View _ -> started := (i, seconds (), told) :: !started
+      | Waiting waiting -> go (waiting :: told)
+      | Game_over _ | Aborted -> failwith "never started"
+    in
+    let hurry () =
+      (* Alone, it changes nothing. *)
+      if i = 0 then Match.get_ready game_match seat;
+      Eio.Time.Mono.sleep clock 5.;
+      if i = 0 || all then Match.get_ready game_match seat;
+      Eio.Fiber.await_cancel ()
+    in
+    Eio.Fiber.first (fun () -> go []) hurry
+  in
+  let join i () =
+    Eio.Time.Mono.sleep clock (float i);
+    check "joined" (Match.with_seat game_match (wait i) = Ok ())
+  in
+  Eio.Fiber.all
+    ((fun () -> Match.run ~clock ~on_tick:(fun ~late:_ -> ()) game_match)
+     :: List.init 3 join);
+  check "all three" (List.length !started = 3);
+  List.iter
+    (fun (i, at, told) ->
+      (* The last one to press does it 7 seconds after the start. *)
+      let expected = if all then 7. else 15. in
+      check (Printf.sprintf "started after %g" at) (Float.abs (at -. expected) < 0.1);
+      match told with
+      | (last : Waiting.t) :: _ ->
+        check "they know who is there" (last.here = 3 && last.seats = 5);
+        check "who asked" (last.is_ready = (i = 0 || (all && i < 2)));
+        check "and when it starts" (Option.is_some last.starts_in)
+      | [] -> failwith "nobody told them")
+    !started
+;;
+
 (* The clock writes a line there each time it goes on. *)
 let without_stderr f =
   flush stderr;
@@ -259,6 +284,8 @@ let () =
   without_stderr (fun () ->
     Eio_mock.Backend.run_full (fun env ->
       check_boredom env#mono_clock;
+      check_hurry env#mono_clock ~all:false;
+      check_hurry env#mono_clock ~all:true;
       for _ = 1 to 12 do
         let players = play_match env#mono_clock in
         let firsts = ref [] in
@@ -276,7 +303,7 @@ let () =
           let sum f = List.fold_left (fun n r -> n + f r) 0 there in
           let best = List.fold_left (fun n r -> Int.max n r.standing.points) 0 there in
           List.iter
-            (fun { standing = { result; best = best'; here; _ }; _ } ->
+            (fun { standing = { result; best = best'; next = { here; _ }; _ }; _ } ->
               check
                 "counts"
                 (count First_zombie = 1

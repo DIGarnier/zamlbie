@@ -30,25 +30,24 @@ type result =
     catches : int  (** How many humans this player infected. *)
   }
 
+(** From how far zombies hear a generator, until it is loud enough for all of them. *)
+type noise =
+  | Silence
+  | Nearby  (** Someone is next to it. *)
+  | On_its_floor  (** Someone pulls a breaker. *)
+
 type generator =
   { place : Level.pos;
     ways : Level.ways;  (** To go there. *)
-    work : int;  (** Done so far. It is repaired at [Rules.repair_work]. *)
-    is_busy : bool;  (** Someone is repairing it. *)
-    loud_for : int  (** The ticks during which it is still heard, after it was repaired. *)
+    repair : Repair.t;  (** How far that is. *)
+    noise : noise;  (** What those who repair it make. *)
+    loud_for : int  (** The ticks during which it is still heard everywhere. *)
   }
 
 (** Where a human was, and at which tick. *)
 type track =
   { from : Level.pos;
     left_at : int
-  }
-
-(** Who took a staircase, from which floor, and at which tick. *)
-type climb =
-  { climber : int;
-    from_floor : int;
-    climbed_at : int
   }
 
 (** A zombie who can't lunge before a tick. *)
@@ -81,19 +80,15 @@ open struct
       let compare = compare
     end)
 
-  (* Exits, once open, are for humans only. No staircase leads back for a while. *)
-  let move level ~exits_are_open ~climbs player (move : move) =
+  (* Exits, once open, are for humans only. *)
+  let move level ~exits_are_open player (move : move) =
     let pos = player.pos in
     let moved = Level.next_to pos move in
-    let leads_back () =
-      let ({ z; _ } : Level.pos) = Level.follow_stairs level moved in
-      List.exists (fun climb -> climb.climber = player.id && climb.from_floor = z) climbs
-    in
     let can_enter =
       match Level.tile level moved with
       | Exit -> exits_are_open && player.role = Human
-      | Stairs_up | Stairs_down -> not (leads_back ())
-      | (Empty | Shelf | Wall | Glass | Generator | Outside) as tile -> Level.walkable tile
+      | (Empty | Shelf | Stairs_up | Stairs_down | Wall | Glass | Generator | Outside) as tile ->
+        Level.walkable tile
     in
     if can_enter then moved else pos
   ;;
@@ -102,11 +97,15 @@ open struct
     a.z = b.z && abs (a.x - b.x) + abs (a.y - b.y) = 1
   ;;
 
-  let[@zero_alloc] is_heard { place; is_busy; loud_for; _ } (by : Level.pos) =
+  let[@zero_alloc] is_heard { place; noise; loud_for; _ } (by : Level.pos) =
     loud_for > 0
-    || (is_busy
-        && place.z = by.z
-        && Int.max (abs (place.x - by.x)) (abs (place.y - by.y)) <= Rules.hearing)
+    ||
+    match noise with
+    | Silence -> false
+    | Nearby ->
+      place.z = by.z
+      && Int.max (abs (place.x - by.x)) (abs (place.y - by.y)) <= Rules.hearing
+    | On_its_floor -> place.z = by.z
   ;;
 
   let[@zero_alloc] squared_distance (a : Level.pos) (b : Level.pos) =
@@ -116,7 +115,6 @@ open struct
   ;;
 
   (* More get in each other's way. *)
-  let max_repairers = 2
   let max_breakers = 3
 
   (* Looking for more would take long, in games with hundreds of players. *)
@@ -137,10 +135,8 @@ include (struct
       shelves : shelf iarray;
       exits : Level.pos iarray;
       from_exits : Level.distances;
-      to_exits : Level.ways;
       tracks : track list;
       in_light : (int * int) list;
-      stairs_taken : climb list;
       lunges : rest list;
       facing : (int * move) list;
       clues : (int * int) list;
@@ -151,18 +147,39 @@ include (struct
       scent_after : int;
       scent_lasts : int;
       max_ticks_in_light : int;
-      repair_work : int;
       barricade_work : int;
+      heavy : int;
       still_needed : int;
       elapsed : float
     }
 
-  let make_unsafe ?(seed = 0) ?(shift = 0) rules level players =
+  let next_to_generator (place : Level.pos) side : Level.pos =
+    { place with x = place.x + Sides.dx side; y = place.y + Sides.dy side }
+  ;;
+
+  (* Its puzzle, on the sides that humans can go to. *)
+  let make_generator ~rng rules level place =
+    let sides =
+      List.filter
+        (fun side ->
+          match Level.tile level (next_to_generator place side) with
+          | Empty | Shelf -> true
+          | Wall | Glass | Generator | Exit | Stairs_up | Stairs_down | Outside -> false)
+        Sides.all
+    in
+    { place;
+      ways = Level.ways level [ place ];
+      repair = Repair.make (Rules.config rules).repair rng sides;
+      noise = Silence;
+      loud_for = 0
+    }
+  ;;
+
+  let make_unsafe ?(seed = 0) ?(shift = 0) ?rng rules level players =
+    let rng = Option.value rng ~default:(Random.State.make [| seed |]) in
     let generators =
       Iarray.map
-        (fun place ->
-          let ways = Level.ways level [ place ] in
-          { place; ways; work = 0; is_busy = false; loud_for = 0 })
+        (make_generator ~rng rules level)
         (Level.find_all level Generator)
     in
     let is_zombie player = player.role = Zombie in
@@ -182,10 +199,8 @@ include (struct
           (Level.find_all level Shelf);
       exits;
       from_exits = Level.distances level (Iarray.to_list exits) ~up_to:Rules.daylight;
-      to_exits = Level.ways level (Iarray.to_list exits);
       tracks = [];
       in_light = [];
-      stairs_taken = [];
       lunges = [];
       facing = [];
       clues = [];
@@ -196,8 +211,8 @@ include (struct
       scent_lasts = Rules.scent_lasts rules;
       max_age_of_tracks = Rules.max_age_of_tracks rules;
       max_ticks_in_light = Rules.max_ticks_in_light rules;
-      repair_work = Rules.repair_work rules;
       barricade_work = Rules.barricade_work rules;
+      heavy = Rules.heavy rules;
       still_needed = Int.min (Rules.generators_needed rules) (Iarray.length generators);
       elapsed = 0.
     }
@@ -238,6 +253,7 @@ include (struct
     make_unsafe
       ~seed:(Random.State.int rng 65536)
       ~shift:(Random.State.int rng (View.pattern_width * View.pattern_depth))
+      ~rng
       rules
       level
       (List.map2 (fun id pos -> { id; role = Human; pos }) humans taken
@@ -248,26 +264,90 @@ include (struct
     { t with players = List.filter (fun player -> player.id <> id) t.players }
   ;;
 
-  let is_repaired t generator = generator.work >= t.repair_work
+  (* Whether they are at a side with something to do, and which one. *)
+  let is_at generator side player =
+    player.role = Human
+    && player.pos = next_to_generator generator.place side
+    && Repair.encoded_task generator.repair side ~id:player.id ~heavy:1
+       <> Repair.encode_task No_task
+  ;;
+
+  (* Between two generators, they see the first one, and only do things to it. *)
+  let sees t generator player =
+    let is_there { place; repair; _ } =
+      is_next_to player.pos place && not (Repair.works repair)
+    in
+    match List.find_opt is_there (Iarray.to_list t.generators) with
+    | Some first -> first.place = generator.place
+    | None -> false
+  ;;
+
+  (* What humans at each of its sides do to it, one after the other. *)
+  let work t ~acts ~panels generator =
+    let work_on generator side =
+      let there =
+        List.filter
+          (fun player -> is_at generator side player && sees t generator player)
+          t.players
+      in
+      (* Two of them pull it together, and it takes as long. *)
+      let repair =
+        List.filter (fun player -> acts player.id) there
+        |> List.fold_left (fun repair { id; _ } -> Repair.start repair side ~id) generator.repair
+      in
+      let is_there id = List.exists (fun player -> player.id = id) there in
+      let repair, noise = Repair.pull repair side ~is_there ~heavy:t.heavy in
+      let repair =
+        List.fold_left (fun repair panel -> Repair.put repair side panel) repair
+        @@ List.filter_map (fun player -> panels player.id) there
+      in
+      let loud_for =
+        match noise with
+        | `Noise -> Int.max generator.loud_for (Rules.racket t.rules)
+        | `Quiet -> generator.loud_for
+      in
+      { generator with repair; loud_for }
+    in
+    List.fold_left work_on generator Sides.all
+  ;;
+
+  (* Humans do what they do from where they were [before], and are heard where they are. *)
+  let repair ~before t ~acts ~panels generator =
+    let quieter = { generator with noise = Silence; loud_for = Int.max 0 (generator.loud_for - 1) } in
+    if Repair.works generator.repair || before.still_needed = 0
+    then quieter
+    else (
+      let was = Repair.lamps generator.repair in
+      let generator = work before ~acts ~panels quieter in
+      if Repair.works generator.repair
+      then { generator with loud_for = Rules.ticks t.rules ~seconds:3. }
+      else if Repair.is_pulled generator.repair
+              || (Repair.has_breakers generator.repair && Repair.lamps generator.repair <> was)
+      then { generator with noise = On_its_floor }
+      else (
+        let is_busy =
+          List.exists
+            (fun player -> List.exists (fun side -> is_at generator side player) Sides.all)
+            t.players
+        in
+        { generator with noise = (if is_busy then Nearby else Silence) }))
+  ;;
 
   let workers t place role ~max =
     let is_there player = player.role = role && is_next_to player.pos place in
-    Int.min max (List.length (List.filter is_there t.players))
+    List.length (List.filteri (fun i _ -> i < max) (List.filter is_there t.players))
   ;;
 
-  let repair t generator =
-    let quieter =
-      { generator with is_busy = false; loud_for = Int.max 0 (generator.loud_for - 1) }
-    in
-    if is_repaired t generator
-    then quieter
-    else (
-      let repairers = workers t generator.place Human ~max:max_repairers in
-      let work = generator.work + repairers in
-      let generator = { quieter with work; is_busy = repairers > 0 } in
-      if is_repaired t generator
-      then { generator with is_busy = false; loud_for = Rules.ticks t.rules ~seconds:3. }
-      else generator)
+  (* Whether what they do is for a breaker. *)
+  let has_breaker t player =
+    t.still_needed > 0
+    && Iarray.exists
+         (fun generator ->
+           List.exists
+             (fun side ->
+               is_at generator side player && Repair.has_breaker generator.repair side)
+             Sides.all)
+         t.generators
   ;;
 
   (* A shelf falls if a human on it or next to it wants it, unless a zombie is there. *)
@@ -278,7 +358,8 @@ include (struct
         (fun player ->
           player.role = Human
           && (player.pos = place || is_next_to player.pos place)
-          && acts player.id)
+          && acts player.id
+          && not (has_breaker t player))
         t.players
       && not (List.exists (fun p -> p.role = Zombie && p.pos = place) t.players)
     in
@@ -357,17 +438,25 @@ include (struct
       t.players
   ;;
 
-  let step ?(acts = fun _ -> false) t ~moves ~elapsed =
+  let step ?(acts = fun _ -> false) ?(panels = fun _ -> None) t ~moves ~elapsed =
+    let before = t in
+    (* Asking a second time could give another answer. *)
+    let ids = List.map (fun player -> player.id) t.players in
+    let acting = List.filter acts ids
+    and changed = List.map (fun id -> (id, panels id)) ids in
+    let acts id = List.mem id acting
+    and panels id = List.assoc id changed in
     let t = drop_shelves t ~acts in
     let exits_are_open = t.still_needed = 0 in
     let go_to player target =
-      let arrival = Level.follow_stairs t.level target in
+      (* Staircases don't take those who just stand there. *)
+      let arrival = if target = player.pos then target else Level.follow_stairs t.level target in
       if can_stand t player arrival
       then { who = player; target; arrival; through = None }
       else { who = player; target = player.pos; arrival = player.pos; through = None }
     in
     let walk player direction =
-      go_to player (move t.level ~exits_are_open ~climbs:t.stairs_taken player direction)
+      go_to player (move t.level ~exits_are_open player direction)
     in
     let directions = List.map (fun player -> (player, moves player.id)) t.players in
     let plan (player, direction) =
@@ -397,10 +486,11 @@ include (struct
     let first { target; through; _ } = Option.value through ~default:target in
     let infected, crossed =
       List.fold_left
-        (fun (infected, crossed) ({ who; arrival; through; _ } as step) ->
+        (fun (infected, crossed) ({ who; target; arrival; through } as step) ->
           match who.role with
           | Zombie ->
-            let infected = Pos_set.add arrival infected in
+            (* The first cell is on the way, if a staircase takes them from it. *)
+            let infected = Pos_set.add target (Pos_set.add arrival infected) in
             ( Option.fold through ~none:infected ~some:(fun through ->
                 Pos_set.add through infected),
               Way_set.add (first step, who.pos) crossed )
@@ -412,7 +502,8 @@ include (struct
       match player.role with
       | Human
         when (not (in_daylight t pos))
-             && (Pos_set.mem pos infected || Way_set.mem (player.pos, target) crossed) ->
+             && (Pos_set.mem pos infected || Pos_set.mem target infected
+                 || Way_set.mem (player.pos, target) crossed) ->
         { player with role = Zombie; pos }
       | Human | Zombie -> { player with pos }
     in
@@ -421,9 +512,11 @@ include (struct
       List.map2
         (fun step after ->
           let touches zombie =
+            let is_met pos =
+              zombie.arrival = pos || zombie.target = pos || zombie.through = Some pos
+            in
             zombie.who.role = Zombie
-            && (zombie.arrival = step.arrival
-                || zombie.through = Some step.arrival
+            && (is_met step.arrival || is_met step.target
                 || (first zombie = step.who.pos && zombie.who.pos = step.target))
           in
           if step.who.role = after.role
@@ -463,16 +556,6 @@ include (struct
           else None)
         steps
     in
-    let stairs_taken =
-      let rest = Rules.rest_after_stairs t.rules in
-      let climb { who; target; arrival; _ } =
-        if arrival = target
-        then None
-        else Some { climber = who.id; from_floor = target.z; climbed_at = t.ticks }
-      in
-      List.filter_map climb steps
-      @ List.filter (fun { climbed_at; _ } -> climbed_at + rest > t.ticks) t.stairs_taken
-    in
     let lunges =
       let ready_at = t.ticks + Rules.rest_after_lunge t.rules in
       let rests step after =
@@ -502,7 +585,6 @@ include (struct
         escaped = List.map (fun player -> player.id) escaped @ t.escaped;
         catchers = List.concat (t.catchers :: catchers);
         in_light;
-        stairs_taken;
         lunges;
         facing;
         tracks = List.filteri is_recent (left_behind @ t.tracks);
@@ -510,9 +592,9 @@ include (struct
         elapsed
       }
     in
-    let generators = Iarray.map (repair t) t.generators in
+    let generators = Iarray.map (repair ~before t ~acts ~panels) t.generators in
     let count generators =
-      Iarray.fold_left (fun n g -> if is_repaired t g then n + 1 else n) 0 generators
+      Iarray.fold_left (fun n g -> if Repair.works g.repair then n + 1 else n) 0 generators
     in
     let repaired = count generators - count t.generators in
     { t with
@@ -541,12 +623,9 @@ sig
       shelves : shelf iarray;
       exits : Level.pos iarray;
       from_exits : Level.distances;  (** As far as the light of the day comes. *)
-      to_exits : Level.ways;
       tracks : track list;  (** The last ones first. *)
       in_light : (int * int) list;
           (** For how many ticks some humans have been in the light. *)
-      stairs_taken : climb list;
-          (** Only the last ones, which can't be taken back yet. *)
       lunges : rest list;  (** Only of those who can't lunge yet. *)
       facing : (int * move) list;  (** Where zombies last went, or tried to. *)
       clues : (int * int) list;
@@ -558,8 +637,8 @@ sig
       scent_after : int;
       scent_lasts : int;
       max_ticks_in_light : int;
-      repair_work : int;  (** What it takes to repair a generator. *)
       barricade_work : int;  (** What it takes to break a shelf that fell. *)
+      heavy : int;  (** For how many ticks a breaker must be pulled. *)
       still_needed : int;  (** The generators to repair before the exits open. *)
       elapsed : float  (** Seconds since the start. *)
     }
@@ -571,7 +650,8 @@ sig
   val remove_player : t -> int -> t
 
   (** One tick, [elapsed] seconds after the start: every player makes their move, if they
-      have one, then takes the staircase they stand on, and can't take one back for a while.
+      have one. A staircase takes those who walk onto it to the other end, where they stand
+      on the one that goes back until they walk onto it again.
       The zombies infect the humans they share a cell with, or have just swapped cells with.
       The other humans get out if they are on an exit, or repair the generators next to them.
       Once the exits are open, there is daylight near them: humans in it are safe, and zombies
@@ -581,9 +661,15 @@ sig
       zombie who does lunges: they go two cells in the direction they move or last moved, and
       infect who is on the way as well. They need some rest before they can again. In the end,
       zombies weaken the barricades next to them. Humans who stay in the light count as out
-      after a while. *)
+      after a while.
+
+      Humans next to a generator who [act] start to pull the breaker on their side, instead
+      of a shelf. It flips after a while, unless they leave. If it isn't one that had to be,
+      every zombie hears it. If there are panels, the
+      one in front of them is as they say. *)
   val step
     :  ?acts:(int -> bool)
+    -> ?panels:(int -> Panel.t option)
     -> t
     -> moves:(int -> move option)
     -> elapsed:float
@@ -592,8 +678,13 @@ sig
   val in_daylight : t -> Level.pos @ local -> bool
   [@@zero_alloc]
 
-  (** Trusts that the level fits the rules and the players the level. For tests. *)
-  val make_unsafe : ?seed:int -> ?shift:int -> Rules.t -> Level.t -> player list -> t
+  (** Trusts that the level fits the rules and the players the level. Generators are drawn
+      with [rng], or else from the seed. *)
+  val make_unsafe
+    :  ?seed:int
+    -> ?shift:int
+    -> ?rng:Random.State.t
+    -> Rules.t -> Level.t -> player list -> t
 end)
 
 open struct
@@ -695,15 +786,14 @@ open struct
 
   let[@zero_alloc] is_at (pos : Level.pos) ~x ~y ~z = pos.x = x && pos.y = y && pos.z = z
 
-  (* The lamps of the generator there. The last is only lit when it works. *)
-  let[@zero_alloc] rec lamps generators ~work ~x ~y ~z i =
+  let[@zero_alloc] rec lamps generators ~x ~y ~z i =
     if i = Iarray.length generators
-    then 0
+    then Sides.none
     else (
       let generator = Iarray.get generators i in
       if is_at generator.place ~x ~y ~z
-      then Int.min generator.work work * View.lamps / work
-      else lamps generators ~work ~x ~y ~z (i + 1))
+      then Repair.lamps generator.repair
+      else lamps generators ~x ~y ~z (i + 1))
   ;;
 
   (* What is left of the shelf there. *)
@@ -728,7 +818,7 @@ open struct
     and dy = y - from.y in
     match Level.get t.level ~x ~y ~z with
     | Generator ->
-      let lamps = lamps t.generators ~work:t.repair_work ~x ~y ~z 0 in
+      let lamps = lamps t.generators ~x ~y ~z 0 in
       View.Builder.add_generator builder ~x:dx ~y:dy ~lamps
     | Shelf -> draw_shelf t builder ~dx ~dy ~x ~y ~z 0
     | Exit ->
@@ -866,22 +956,17 @@ open struct
       else show By_stairs_down (closest ~from Null t.stairs_down)
   ;;
 
-  (* Which generator a player would go to, or -1. [least] is how far it is. *)
-  let[@zero_alloc] rec nearest_generator t viewer i ~best ~least =
+  (* The nearest generator that a zombie hears, or -1. [least] is how far it is. *)
+  let[@zero_alloc] rec nearest_noise t viewer i ~best ~least =
     if i = Iarray.length t.generators
     then best
     else (
       let generator = Iarray.get t.generators i in
       let ({ x; y; z } : Level.pos) = viewer.pos in
       let steps = Level.steps t.level generator.ways ~x ~y ~z in
-      let matters =
-        match viewer.role with
-        | Human -> generator.work < t.repair_work
-        | Zombie -> is_heard generator viewer.pos
-      in
-      if matters && steps < least
-      then nearest_generator t viewer (i + 1) ~best:i ~least:steps
-      else nearest_generator t viewer (i + 1) ~best ~least)
+      if is_heard generator viewer.pos && steps < least
+      then nearest_noise t viewer (i + 1) ~best:i ~least:steps
+      else nearest_noise t viewer (i + 1) ~best ~least)
   ;;
 
   (* Whether one can walk from a cell to the other in a straight line, more or less. *)
@@ -923,8 +1008,9 @@ open struct
       let x = x + dx
       and y = y + dy in
       match Level.get level ~x ~y ~z with
-      | Empty | Shelf | Stairs_up | Stairs_down | Generator | Exit ->
-        Level.steps level ways ~x ~y ~z
+      | Empty | Shelf | Generator | Exit -> Level.steps level ways ~x ~y ~z
+      | Stairs_up -> Level.steps level ways ~x ~y ~z:(z + 1)
+      | Stairs_down -> Level.steps level ways ~x ~y ~z:(z - 1)
       | Wall | Glass | Outside -> Level.no_way
     in
     let x = ref from_x
@@ -947,8 +1033,7 @@ open struct
           | Stairs_up | Stairs_down -> by_stairs
           | Empty | Shelf | Wall | Glass | Generator | Exit | Outside -> not by_stairs
         in
-        (* If other ways are as short, one stays on the floor: the staircase may be one that
-           they have just taken, and can't take back yet. *)
+        (* A staircase is only worth it if it is shorter. *)
         let by_stairs =
           not
             (is_next ~by_stairs:false ~dx:0 ~dy:(-1)
@@ -1002,8 +1087,8 @@ open struct
       if step_x <> 0
          && step_y <> 0
          && (is_detour ~dx:step_x ~dy:0 || is_detour ~dx:0 ~dy:step_y)
-      then View.Builder.set_hint builder !way ~dx:!first_dx ~dy:!first_dy
-      else View.Builder.set_hint builder !way ~dx:step_x ~dy:step_y)
+      then View.Builder.set_noise builder !way ~dx:!first_dx ~dy:!first_dy
+      else View.Builder.set_noise builder !way ~dx:step_x ~dy:step_y)
   ;;
 
   let[@zero_alloc] rec count_catches id count = function
@@ -1037,6 +1122,22 @@ open struct
     Float.to_int (Float.ceil (float ticks *. (Rules.config t.rules).tick_delta))
   ;;
 
+  (* Between two generators, it is about the first that doesn't work. *)
+  let[@zero_alloc] rec draw_task builder t ({ id; pos = viewer; _ } as player) i =
+    if i < Iarray.length t.generators
+    then (
+      let { place; repair; _ } = Iarray.get t.generators i in
+      let dx = viewer.x - place.x
+      and dy = viewer.y - place.y in
+      if viewer.z = place.z && abs dx + abs dy = 1 && not (Repair.works repair)
+      then (
+        let side : Sides.side =
+          if dx < 0 then Left else if dx > 0 then Right else if dy < 0 then Up else Down
+        in
+        View.Builder.set_task builder (Repair.encoded_task repair side ~id ~heavy:t.heavy))
+      else draw_task builder t player (i + 1))
+  ;;
+
   let[@zero_alloc] draw_status builder t viewer (stage : View.stage) =
     let needed = t.still_needed in
     let danger =
@@ -1050,12 +1151,16 @@ open struct
     let countdown = countdown t viewer in
     View.Builder.set_status builder stage ~needed ~danger ~seconds_left ~catches ~countdown;
     if smells t viewer then draw_scent builder t viewer;
-    if needed = 0 && viewer.role = Human
-    then point_to builder t viewer t.to_exits
-    else (
-      let generator = nearest_generator t viewer 0 ~best:(-1) ~least:Level.no_way in
+    (match (stage, viewer.role) with
+     | Playing, Human when needed > 0 -> draw_task builder t viewer 0
+     | (Playing | Watching), _ -> ());
+    match viewer.role with
+    (* Finding the way is their game. *)
+    | Human -> ()
+    | Zombie ->
+      let generator = nearest_noise t viewer 0 ~best:(-1) ~least:Level.no_way in
       if generator >= 0
-      then point_to builder t viewer (Iarray.get t.generators generator).ways)
+      then point_to builder t viewer (Iarray.get t.generators generator).ways
   ;;
 end
 
@@ -1095,21 +1200,4 @@ let view ?last_seen_from t canvas id =
     in
     draw t canvas ~stage:Playing ~last_seen_from viewer;
     Some (View.Builder.finish canvas.builder)
-;;
-
-(** What a player sees while waiting for the game to start: the corner of an empty
-    map. *)
-let waiting_view canvas rules =
-  let config = Rules.config rules in
-  let visible_part size = Int.min size (View.max_offset + 1) in
-  let level =
-    Level.init
-      ~width:(visible_part config.width)
-      ~height:(visible_part config.height)
-      ~floors:1
-      (fun _ -> Empty)
-  in
-  let viewer = { id = 0; role = Human; pos = { x = 0; y = 0; z = 0 } } in
-  draw_level canvas (make_unsafe rules level []) viewer;
-  View.Builder.finish canvas.builder
 ;;

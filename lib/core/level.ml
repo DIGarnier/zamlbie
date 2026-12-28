@@ -104,10 +104,7 @@ include (struct
   let no_way = 0xffff
 
   (* From the goals, backwards: who could have come to a cell in one step. Large levels have
-     many cells, so all of this works on their numbers.
-
-     Nobody stands on a staircase: its cell is for those who have just taken it. They are
-     where it leads, and unlike others there can't go straight back. *)
+     many cells, so all of this works on their numbers. *)
   let ways t goals =
     let count = String.length t.tiles in
     let floor_size = t.width * t.height in
@@ -123,28 +120,29 @@ include (struct
         incr last)
     in
     let is cell tile = cell >= 0 && cell < count && of_char t.tiles.[cell] = tile in
-    let come_from steps cell ~into =
-      match of_char t.tiles.[cell] with
-      | Empty | Shelf ->
-        reach steps cell;
-        let below = cell - floor_size
-        and above = cell + floor_size in
-        if is below Stairs_up && into <> Stairs_down then reach steps below;
-        if is above Stairs_down && into <> Stairs_up then reach steps above
-      | Stairs_up | Stairs_down | Wall | Glass | Generator | Exit | Outside -> ()
+    (* From next to it, on its floor. *)
+    let step_onto cell steps =
+      let come_from cell =
+        match of_char t.tiles.[cell] with
+        | Empty | Shelf | Stairs_up | Stairs_down -> reach steps cell
+        | Wall | Glass | Generator | Exit | Outside -> ()
+      in
+      let x = cell mod t.width
+      and place = cell mod floor_size in
+      if x > 0 then come_from (cell - 1);
+      if x < t.width - 1 then come_from (cell + 1);
+      if place >= t.width then come_from (cell - t.width);
+      if place < floor_size - t.width then come_from (cell + t.width)
     in
     List.iter (fun { x; y; z } -> reach 0 ((((z * t.height) + y) * t.width) + x)) goals;
     while !first < !last do
       let cell = queue.(!first) in
       incr first;
       let steps = Bytes.get_uint16_ne all (2 * cell) + 1 in
-      let into = of_char t.tiles.[cell] in
-      let x = cell mod t.width
-      and place = cell mod floor_size in
-      if x > 0 then come_from steps (cell - 1) ~into;
-      if x < t.width - 1 then come_from steps (cell + 1) ~into;
-      if place >= t.width then come_from steps (cell - t.width) ~into;
-      if place < floor_size - t.width then come_from steps (cell + t.width) ~into
+      (* Who walks onto a staircase doesn't stay there. *)
+      if not (is cell Stairs_up || is cell Stairs_down) then step_onto cell steps;
+      if is (cell - floor_size) Stairs_up then step_onto (cell - floor_size) steps;
+      if is (cell + floor_size) Stairs_down then step_onto (cell + floor_size) steps
     done;
     Bytes.unsafe_to_string all
   ;;
@@ -196,8 +194,8 @@ sig
   (** The goals can be things that nobody walks on. *)
   val ways : t -> pos list -> ways
 
-  (** How many steps it takes, or [no_way]. On a staircase, it is for someone who has just
-      taken it. *)
+  (** How many steps it takes, or [no_way]. On a staircase, it is for someone who stands
+      there: walking onto it leads to another floor. *)
   val steps : t -> ways -> x:int -> y:int -> z:int -> int
   [@@zero_alloc]
 
@@ -240,9 +238,9 @@ let find_all t wanted =
   Iarray.of_list !all
 ;;
 
-(** Where a player who ends a tick on this cell is taken. In a generated level,
-    staircases lead to a plain empty cell, so nobody lands in a wall or is carried
-    on again. *)
+(** Where a player who walks onto this cell ends up. In a generated level, staircases lead to
+    the one that goes back. They then stand on it, and have to walk onto it again to take
+    it: whoever goes on in the same direction walks off. *)
 let follow_stairs t pos =
   match tile t pos with
   | Stairs_up -> { pos with z = pos.z + 1 }

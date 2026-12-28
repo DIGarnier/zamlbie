@@ -166,20 +166,23 @@ vec3 shine(vec3 color, vec2 where) {
 
 vec3 remember(vec3 color) {
   float grey = dot(color, vec3(0.3, 0.5, 0.2));
-  return mix(0.23 * mix(color, vec3(grey), 0.35), vec3(6., 12., 18.) / 255., 0.2);
+  return mix(0.34 * mix(color, vec3(grey), 0.35), vec3(6., 12., 18.) / 255., 0.2);
 }
 
-// How high is what stands in the cell, in pixels of the sheet.
-float height_at(ivec2 cell) {
+// Whether what stands in the cell is that high, in pixels of the sheet, and shows through
+// people. Some things only do when they are on them.
+bool shows(ivec2 cell, float high) {
   ivec2 size = ivec2(SHEET);
-  return texelFetch(sights, ((cell % size) + size) % size, 0).a * 255. / 16.;
+  int thing = int(texelFetch(sights, ((cell % size) + size) % size, 0).a * 255. + 0.5);
+  bool is_under = cell == ivec2(floor(place + origin + 0.5));
+  return float(thing / 16) >= high && (is_under || thing % 16 == 0);
 }
 
 bool is_on_something(vec2 where) {
   vec2 cell = floor(where);
   float from_front = (cell.y + 1. - where.y) * CELL.y;
   ivec2 i = ivec2(cell);
-  return height_at(i) >= from_front || height_at(i + ivec2(0, 1)) >= from_front + CELL.y;
+  return shows(i, from_front) || shows(i + ivec2(0, 1), from_front + CELL.y);
 }
 
 float noise(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
@@ -210,7 +213,7 @@ void main() {
     seen_part = rise(kind == 2 ? around.r : around.g);
     known_part = rise(around.b);
   }
-  vec3 known = least == 0. ? remember(pure) : 0.3 * pure;
+  vec3 known = least == 0. ? remember(pure) : 0.36 * pure;
   known_part *= 1. - seen_part;
   result = vec4(seen * seen_part + known * known_part, seen_part + known_part) * color.a;
   // So little that nobody sees it, but without it there are steps in the dark.

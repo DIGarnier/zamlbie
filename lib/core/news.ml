@@ -17,6 +17,10 @@ open struct
   ;;
 end
 
+(** For how many milliseconds it is shown: it is only announced, and what it leads to stays on
+    the screen. *)
+let duration = 2500
+
 (** [before] is the last scene, if there was one. *)
 let between (before : Scene.t option) now =
   let role = (Scene.player now).role
@@ -27,29 +31,28 @@ let between (before : Scene.t option) now =
     | Some _ | None -> None
   in
   match (status.stage, since, role) with
-  | Waiting, _, _ -> None
   | Watching, _, _ ->
     (match before with
      (* They may only be watching someone else. *)
      | Some before when (Scene.status before).stage = Watching -> None
-     | Some _ | None -> Some "You escaped! Now watching those who are still inside.")
+     | Some _ | None -> Some "You escaped! Watch the others")
   | Playing, None, Human ->
-    Some "You are HUMAN. Repair generators to open the exits, then get out!"
-  | Playing, None, Zombie -> Some "You are the ZOMBIE. Catch the humans!"
+    Some "HUMAN: repair, then get out"
+  | Playing, None, Zombie -> Some "ZOMBIE: catch them all"
   | Playing, Some before, _ ->
     let was = Scene.status before in
     if role <> (Scene.player before).role
-    then Some "You were caught! You are a ZOMBIE now: catch the others."
+    then Some "Caught! You are a ZOMBIE now"
     else if status.catches > was.catches
-    then Some "You caught someone!"
+    then Some "You caught one!"
     else if status.needed < was.needed
     then
       Some
         (match (status.needed, role) with
          | 0, Human -> "The exits are open. Run!"
          | 0, Zombie -> "The exits are open. Stop them!"
-         | needed, Human -> "A generator works! " ^ count needed ^ " to go."
-         | needed, Zombie -> Printf.sprintf "They repaired a generator. %d to go." needed)
+         | needed, Human -> "One works! " ^ count needed ^ " to go"
+         | needed, Zombie -> Printf.sprintf "They repaired one. %d to go" needed)
     else None
 ;;
 
@@ -64,33 +67,68 @@ open struct
 end
 
 type action =
+  | Pull_breaker
+  | Open_panel
   | Drop_shelf
   | Lunge
 
-(** What [Protocol.Act] would do, if anything. *)
+(** What the space bar would do, if anything. *)
 let action scene =
-  let { View.stage; under; countdown; _ } = Scene.status scene in
+  let { View.stage; under; countdown; task; _ } = Scene.status scene in
   match (stage, (Scene.player scene).role) with
-  | (Waiting | Watching), _ -> None
+  | Watching, _ -> None
   | Playing, Zombie -> if countdown > 0 then None else Some Lunge
   | Playing, Human ->
-    if under <> Daylight && is_near scene ((0, 0) :: sides) ~what:(( = ) Scene.Shelf)
-    then Some Drop_shelf
-    else None
+    (match task with
+     | Breaker _ -> Some Pull_breaker
+     | Panel _ -> Some Open_panel
+     | No_task ->
+       if under <> Daylight && is_near scene ((0, 0) :: sides) ~what:(( = ) Scene.Shelf)
+       then Some Drop_shelf
+       else None)
 ;;
+
+(** The generator that the player can repair, with the side of it that they are on. *)
+let generator scene =
+  List.find_map
+    (fun side ->
+      match Scene.ground scene ~x:(-Sides.dx side) ~y:(-Sides.dy side) with
+      | Some (Generator { lamps }) when not (Sides.works lamps) -> Some (lamps, side)
+      | Some _ | None -> None)
+    Sides.all
+;;
+
+(** What to show of it up close. *)
+let plan scene ~board ~now : Plan.t option =
+  match (Board.look board ~now, (Scene.status scene).task, generator scene) with
+  | Some look, _, _ -> Some (Panel look)
+  | None, Breaker pull, Some (lamps, side) -> Some (Breakers { lamps; side; pull })
+  | None, _, _ -> None
+;;
+
+open struct
+  let dark lamps =
+    List.filter_map
+      (fun (side : Sides.side) ->
+        match (Sides.get lamps side, side) with
+        | (No_lamp | Lit), _ -> None
+        | Dark, Up -> Some "above"
+        | Dark, Down -> Some "below"
+        | Dark, Left -> Some "left"
+        | Dark, Right -> Some "right")
+      Sides.all
+  ;;
+end
 
 (** What the player is doing, or could do, where they are now. *)
 let advice scene =
-  let is_broken : Scene.ground -> bool = function
-    | Generator { lamps } -> lamps < View.lamps
-    | _ -> false
-  and is_barricade : Scene.ground -> bool = function
+  let is_barricade : Scene.ground -> bool = function
     | Barricade _ -> true
     | _ -> false
   in
-  let { View.stage; needed; under; countdown; scent; _ } = Scene.status scene in
+  let { View.stage; needed; under; countdown; scent; task; _ } = Scene.status scene in
   match (stage, (Scene.player scene).role, action scene) with
-  | (Waiting | Watching), _, _ -> None
+  | Watching, _, _ -> None
   | Playing, Zombie, action ->
     (match scent with
      | _ when is_near scene sides ~what:is_barricade -> Some "Breaking it"
@@ -99,41 +137,106 @@ let advice scene =
      | Some (By_stairs_down, _) -> Some "You smell a human downstairs"
      | None when Option.is_none action -> Some (Printf.sprintf "Lunge in %d s" countdown)
      | None -> Some "SPACE lunges")
+  | Playing, Human, Some Pull_breaker ->
+    Some
+      (match task with
+       | Breaker (Mine _) -> "Stay there!"
+       | Breaker (Theirs _) -> "Someone else is pulling it"
+       | Breaker Idle | Panel _ | No_task -> "SPACE pulls the breaker")
+  | Playing, Human, Some Open_panel -> Some "SPACE opens the panel"
   | Playing, Human, Some _ -> Some "SPACE drops shelf"
   | Playing, Human, None ->
     if under = Daylight
     then Some (Printf.sprintf "Safe here, out in %d s" countdown)
-    else if needed > 0 && is_near scene sides ~what:is_broken
-    then Some "Repairing"
-    else None
+    else (
+      match generator scene with
+      | Some (lamps, _) when needed > 0 -> Some ("Dark: " ^ String.concat ", " (dark lamps))
+      | None when is_near scene sides ~what:(( = ) Scene.Exit_closed) ->
+        Some (Printf.sprintf "Exit shut: fix %d" needed)
+      | Some _ | None -> None)
 ;;
 
-(** How things are for the player, in a few parts. *)
-let status scene =
-  let ({ stage; needed; hint; seconds_left; _ } : View.status) = Scene.status scene in
-  let where =
-    Option.map
-      (fun (way, dx, dy) ->
-        arrow ~dx ~dy
-        ^
-        match (way : View.way) with
-        | Straight -> ""
-        | By_stairs_up -> " stairs up"
-        | By_stairs_down -> " stairs down")
-      hint
-  in
-  let towards goal = Option.fold where ~none:goal ~some:(fun where -> goal ^ ": " ^ where) in
-  let time = Printf.sprintf "%d:%02d" (seconds_left / 60) (seconds_left mod 60) in
-  let who role = Printf.sprintf "%s %s, floor %d" time role (Scene.floor scene + 1) in
+(** What a few words are about, for them to stand out. *)
+type tone =
+  | Plain
+  | Danger
+  | Way_out
+  | Notice
+
+open struct
+  let time ({ seconds_left; _ } : View.status) =
+    Printf.sprintf "%d:%02d" (seconds_left / 60) (seconds_left mod 60)
+  ;;
+end
+
+(** How things are for the player, in as few words as can be. *)
+let labels scene =
+  let ({ stage; needed; _ } as status : View.status) = Scene.status scene in
+  let time = (Danger, time status)
+  and floor = (Plain, Printf.sprintf "Floor %d" (Scene.floor scene + 1)) in
   match (stage, (Scene.player scene).role) with
-  | Waiting, _ -> [ "Waiting for other players" ]
-  | Watching, _ -> [ time; "You escaped! Someone is still inside" ]
+  | Watching, _ -> [ time; (Way_out, "You escaped") ]
   | Playing, Human ->
-    [ who "HUMAN"; towards (if needed = 0 then "Get out" else "Repair " ^ count needed) ]
+    [ time; (Plain, "Human"); floor;
+      (if needed = 0 then (Way_out, "Get out") else (Plain, Printf.sprintf "Fix %d" needed))
+    ]
   | Playing, Zombie ->
-    [ who "ZOMBIE"; (if needed = 0 then "Exits open" else count needed ^ " left") ]
-    @ Option.fold where ~none:[] ~some:(fun where -> [ "Noise: " ^ where ])
+    [ time; (Danger, "Zombie"); floor;
+      (if needed = 0 then (Danger, "Exits open") else (Plain, Printf.sprintf "%d to fix" needed))
+    ]
 ;;
 
-(** All of it, in a line that fits in a usual terminal. *)
-let status_line scene = String.concat " | " (status scene @ Option.to_list (advice scene))
+(** Which way a zombie hears noise, with the words to put on that side of them. Humans find
+    their way themselves. *)
+let noise scene =
+  let { View.stage; noise; _ } = Scene.status scene in
+  match (stage, noise) with
+  | Playing, Some (way, dx, dy) ->
+    (* The arrow is towards the stairs, so "up" next to it could be about the arrow. *)
+    let floor by = Printf.sprintf "\nFloor %d" (Scene.floor scene + 1 + by) in
+    let floor =
+      match (way : View.way) with
+      | Straight -> ""
+      | By_stairs_up -> floor 1
+      | By_stairs_down -> floor (-1)
+    in
+    Some ("Noise" ^ floor ^ " " ^ arrow ~dx ~dy, (dx, dy))
+  | (Watching | Playing), _ -> None
+;;
+
+open struct
+  (* The same with more words, for a single line. *)
+  let status scene =
+    let ({ stage; needed; noise; _ } as status : View.status) = Scene.status scene in
+    let where =
+      Option.map
+        (fun (way, dx, dy) ->
+          arrow ~dx ~dy
+          ^
+          match (way : View.way) with
+          | Straight -> ""
+          | By_stairs_up -> " stairs up"
+          | By_stairs_down -> " stairs down")
+        noise
+    in
+    let time = time status in
+    let who role = Printf.sprintf "%s %s, floor %d" time role (Scene.floor scene + 1) in
+    match (stage, (Scene.player scene).role) with
+    | Watching, _ -> [ time; "You escaped! Someone is still inside" ]
+    | Playing, Human ->
+      [ who "HUMAN"; (if needed = 0 then "Get out" else "Repair " ^ count needed) ]
+    | Playing, Zombie ->
+      [ who "ZOMBIE"; (if needed = 0 then "Exits open" else count needed ^ " to fix") ]
+      @ Option.fold where ~none:[] ~some:(fun where -> [ "Noise: " ^ where ])
+  ;;
+end
+
+(** All of it, in a line that fits in a usual terminal. The [plan] that is shown says what to do
+    in a panel. *)
+let status_line ?(plan : Plan.t option) scene =
+  let advice =
+    match plan with
+    | Some (Panel _) -> None
+    | Some (Breakers _) | None -> advice scene
+  in
+  String.concat " | " (status scene @ Option.to_list advice)
