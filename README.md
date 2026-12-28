@@ -406,7 +406,9 @@ game must not let them.
 
 The last line of the screen tells humans which way the next generator or exit is, and
 zombies which way noise comes from. They have to find the exits themselves. The arrow is the
-start of the shortest way to walk there, and says so when it goes by a staircase. Staircases
+start of the shortest way to walk there, and says so when it goes by a staircase. For humans
+that way is also on the floor, as green arrows from one cell to the next. The server only sends
+those on cells that the player sees. Staircases
 can be entered from every side, and take those who walk onto them. They arrive on the one that
 goes back, which does nothing to who stands there: to take it, they walk off and onto it again.
 

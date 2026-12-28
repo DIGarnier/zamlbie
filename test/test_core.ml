@@ -409,7 +409,12 @@ let test_views () =
                 let is_here (g : Game.generator) = g.place = { x; y; z = pos.z } in
                 Generator { lamps = Repair.lamps (List.find is_here generators).repair }
             in
-            check "tile shown, even under someone" (tile = expected))
+            let is_route =
+              match tile with
+              | View.Route _ -> role = Human && expected = Floor
+              | _ -> false
+            in
+            check "tile shown, even under someone" (is_route || tile = expected))
           !cells;
         (* Whoever is on a visible cell, whoever else is in front. *)
         let expected =
@@ -698,6 +703,62 @@ let steps_to =
       let steps = find_steps_to level goals in
       Hashtbl.add known goals steps;
       steps
+;;
+
+(* The arrows on the floor must be the start of a shortest way, one step after the other. They
+   can only be missing on what isn't just the floor. Returns how many there are. *)
+let check_route level (from : Level.pos) goals view =
+  let steps = steps_to level goals in
+  let route = ref []
+  and lit = ref []
+  (* Some games have nobody see even the next cell. *)
+  and is_blind = ref true in
+  View.iter view ~f:(fun ~x ~y tile ->
+    if abs x + abs y = 1 && tile <> Wall then is_blind := false;
+    let pos = { from with x = from.x + x; y = from.y + y } in
+    match tile with
+    | Route { towards } -> route := (Hashtbl.find steps pos, pos, towards) :: !route
+    | Daylight -> lit := pos :: !lit
+    | _ -> ());
+  let after (pos : Level.pos) side =
+    let next = { pos with x = pos.x + Sides.dx side; y = pos.y + Sides.dy side } in
+    match Level.tile level next with
+    | Stairs_up -> { next with z = pos.z + 1 }
+    | Stairs_down -> { next with z = pos.z - 1 }
+    | _ -> next
+  in
+  let is_next (a : Level.pos) (b : Level.pos) = abs (a.x - b.x) + abs (a.y - b.y) = 1 in
+  let rec follow last = function
+    | [] -> ()
+    | (left, pos, towards) :: route ->
+      check "on the floor" (Level.tile level pos = Empty);
+      check "closer" (left > 0 && Hashtbl.find steps (after pos towards) = left - 1);
+      let is_over_a_shelf =
+        List.exists
+          (fun side ->
+            let { Level.x; y; z } = last in
+            Level.tile level { x = x + Sides.dx side; y = y + Sides.dy side; z } = Shelf)
+          Sides.all
+      in
+      check "one after the other" (is_next last pos || is_over_a_shelf || !lit <> []);
+      follow pos route
+  in
+  let route = List.sort (fun (a, _, _) (b, _, _) -> Int.compare b a) !route in
+  follow from route;
+  (match Hashtbl.find_opt steps from with
+   | Some left when left > 1 ->
+     (* The first step can be onto a shelf or a staircase. *)
+     let is_first (pos : Level.pos) =
+       Hashtbl.find_opt steps pos = Some (left - 1)
+       && (pos.z <> from.z || Level.tile level pos = Shelf)
+     in
+     check
+       "a start"
+       (route <> [] || !lit <> [] || !is_blind
+        || List.exists is_first (List.map (after from) Sides.all));
+     check "all are ahead" (List.for_all (fun (l, _, _) -> l < left) route)
+   | Some _ | None -> check "nowhere to go" (route = []));
+  List.length route
 ;;
 
 (* The hint must be towards some cell that is on one of the shortest ways, and that can be
@@ -1766,6 +1827,7 @@ let test_objectives () =
   let opened = ref 0
   and escaped = ref 0
   and hints = ref 0
+  and marks = ref 0
   and refused = ref 0
   and lit = ref 0
   and beats = ref 0
@@ -2159,6 +2221,7 @@ let test_objectives () =
               let age = !ticks - Hashtbl.find left q in
               check "for zombies" (p.role = Zombie && Level.tile level q = Empty && not is_lit);
               check "fresh" (age < 3 && freshness = 3 - age)
+            | Route _ -> check "for humans" (p.role = Human && not is_lit)
             | Floor ->
               check "dark" (not is_lit);
               check
@@ -2209,7 +2272,8 @@ let test_objectives () =
                        && (Hashtbl.mem creaking place || (Hashtbl.mem busy place && steps place <= 7))))
                 generators
           in
-          if check_hint level p.pos goals status.hint then incr hints)
+          if check_hint level p.pos goals status.hint then incr hints;
+          if p.role = Human then marks := !marks + check_route level p.pos goals view)
         !game.players;
       check "someone to watch" (Game.is_over !game || Game.to_watch !game <> None)
     done;
@@ -2248,7 +2312,7 @@ let test_objectives () =
      && !wrong > 50
      && !solved > 50
      && !tracked > 1000
-     && List.for_all (fun count -> !count > 1000) [ hints; beats; lit ])
+     && List.for_all (fun count -> !count > 1000) [ hints; beats; lit; marks ])
 ;;
 
 (* Random walks through the lifecycle, checked against what each state promises. *)

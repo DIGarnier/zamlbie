@@ -148,6 +148,8 @@ let advice scene =
     else (
       match generator scene with
       | Some (lamps, _) when needed > 0 -> Some ("Dark: " ^ String.concat ", " (dark lamps))
+      | None when is_near scene sides ~what:(( = ) Scene.Exit_closed) ->
+        Some (Printf.sprintf "Exit shut: fix %d" needed)
       | Some _ | None -> None)
 ;;
 
@@ -183,13 +185,15 @@ let labels scene =
 ;;
 
 (** Where the player should go, with the words to put on that side of them. Nowhere for a human
-    who is at a generator to repair. *)
+    who is at a generator to repair, or has a route to follow on the floor, unless there is a
+    staircase to look for. *)
 let way scene =
   let { View.stage; hint; needed; _ } = Scene.status scene in
   match (stage, hint) with
   | Playing, Some _
     when (Scene.player scene).role = Human && needed > 0 && Option.is_some (generator scene) ->
     None
+  | Playing, Some (Straight, _, _) when Scene.has_route scene -> None
   | Playing, Some (way, dx, dy) ->
     (* The arrow is towards the stairs, so "up" next to it could be about the arrow. *)
     let floor by = Some (Printf.sprintf "Floor %d" (Scene.floor scene + 1 + by)) in

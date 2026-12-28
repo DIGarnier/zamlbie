@@ -120,7 +120,7 @@ let explain step ~(repair : Game_t.repair) ~has_fingers =
       ~keys:"Hold the arrows or WASD to walk"
       ~fingers:"Drag a finger to walk"
   | Go_to_generator ->
-    "Go to the generator: it opens the exit"
+    "Follow the arrows to the generator: it opens the exit"
   | Repair ->
     Repair.explain repair ~has_fingers
   | Drop_shelf ->

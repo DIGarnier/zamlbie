@@ -22,7 +22,8 @@ let tiles =
   [ View.Floor; Wall; Glass; Stairs_up; Stairs_down; Human; Zombie; Exit_closed; Exit_open;
     Daylight; generator 0; working; Shelf;
     Barricade { planks = 1 }; Barricade { planks = View.planks };
-    Tracks { freshness = 1 }; Tracks { freshness = View.freshest }
+    Tracks { freshness = 1 }; Tracks { freshness = View.freshest }; Route { towards = Up };
+    Route { towards = Right }; Route { towards = Down }; Route { towards = Left }
   ]
 ;;
 
@@ -227,7 +228,7 @@ let test_nothing_is_hidden () =
           Hashtbl.replace least pair (min before n)))
       tiles
   done;
-  check "all pairs of tiles were compared" (Hashtbl.length least = 136);
+  check "all pairs of tiles were compared" (Hashtbl.length least = 210);
   (* Someone in front of a cell, or a shelf, already hides half of its 24 pixels, and a few
      others look alike by chance. Tracks are only two feet on the floor, and the planks of a
      barricade a row each. *)
@@ -235,7 +236,7 @@ let test_nothing_is_hidden () =
     (fun pair n ->
       let enough =
         match pair with
-        | View.Floor, View.Tracks _ | Tracks _, Tracks _ -> 2
+        | (View.Floor | Tracks _), View.(Tracks _ | Route _) | Route _, Route _ -> 2
         | Barricade _, Barricade _ -> 6
         | _ -> 8
       in
@@ -907,14 +908,14 @@ let test_memory () =
         | (Human | Zombie) when (x, y) = (0, 0) ->
           Hashtbl.replace known key (View.status view).under
         | Human | Zombie -> ()
-        | Tracks _ -> Hashtbl.replace known key Floor
+        | Tracks _ | Route _ -> Hashtbl.replace known key Floor
         | tile -> Hashtbl.replace known key tile);
       for y = -30 to 30 do
         for x = -30 to 30 do
           let expected : Scene.ground option =
             match Hashtbl.find_opt known (px + x, py + y, z) with
             | None -> None
-            | Some (Floor | Human | Zombie | Tracks _) -> Some Floor
+            | Some (Floor | Human | Zombie | Tracks _ | Route _) -> Some Floor
             | Some Wall -> Some Wall
             | Some Glass -> Some Glass
             | Some Stairs_up -> Some Stairs_up
@@ -1101,6 +1102,11 @@ let test_news () =
   check "by the stairs" (way Human (By_stairs_up, 0, -1) = Some (Way_out, "Floor 2 ↑", (0, -1)));
   check "what they heard" (way Zombie (Straight, -1, 0) = Some (Notice, "Noise ←", (-1, 0))
      && way Zombie (By_stairs_up, 1, 0) = Some (Notice, "Noise\nFloor 2 →", (1, 0)));
+  let on_route = [ ((1, 0), View.Route { towards = Right }) ] in
+  check "by the floor" (way Human (Straight, 1, 0) ~around:on_route = None);
+  check "to a floor all the same"
+    (way Human (By_stairs_down, 1, 0) ~around:on_route = Some (Way_out, "Floor 0 →", (1, 0)));
+  check "a shut exit" (advice Human [ ((0, 1), Exit_closed) ] = Some "Exit shut: fix 1");
   check "not away from a repair"
     (way Human (Straight, 1, 0) ~around:(at_side (generator 2)) = None
      && way Human (Straight, 1, 0) ~around:(at_side working) <> None);

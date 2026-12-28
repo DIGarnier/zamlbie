@@ -19,6 +19,9 @@ type tile =
   | Tracks of { freshness : int }
   (** The floor where a human walked, which only zombies can tell. From 1 to
       [View.freshest]. *)
+  | Route of { towards : Sides.side }
+  (** The floor on the shortest way to where a human should go, and the step to take from
+      there. *)
 
 (** How many planks a barricade has at first. *)
 let planks = 3
@@ -147,7 +150,8 @@ include (struct
   let cell_size = 3
   let shelf = 10
   let tracks = shelf + planks
-  let generator = tracks + freshest + 1
+  let route = tracks + freshest + 1
+  let generator = route + 4
 
   let[@zero_alloc] int_of_tile = function
     | Floor -> 0
@@ -164,6 +168,7 @@ include (struct
     | Shelf -> shelf
     | Barricade { planks } -> shelf + planks
     | Tracks { freshness } -> tracks + freshness
+    | Route { towards } -> route + Sides.index towards
   ;;
 
   let tile_of_int = function
@@ -181,6 +186,8 @@ include (struct
     | i when i > shelf && i <= shelf + planks -> Some (Barricade { planks = i - shelf })
     | i when i > tracks && i <= tracks + freshest ->
       Some (Tracks { freshness = i - tracks })
+    | i when i >= route && i < generator ->
+      Some (Route { towards = List.nth Sides.all (i - route) })
     | i -> Option.map (fun lamps -> Generator { lamps }) (Sides.of_int (i - generator))
   ;;
 
@@ -417,6 +424,10 @@ include (struct
       add_byte t ~x ~y (tracks + freshness)
     ;;
 
+    let[@zero_alloc] add_route t ~x ~y ~towards =
+      add_byte t ~x ~y (route + Sides.index towards)
+    ;;
+
     let[@zero_alloc] add_generator t ~x ~y ~lamps =
       add_byte t ~x ~y (generator + Sides.to_int lamps)
     ;;
@@ -488,6 +499,9 @@ sig
 
     (** The same for [Tracks]. *)
     val add_tracks : t -> x:int -> y:int -> freshness:int -> unit [@@zero_alloc]
+
+    (** The same for a [Route]. *)
+    val add_route : t -> x:int -> y:int -> towards:Sides.side -> unit [@@zero_alloc]
 
     (** Takes the cell that was just added away: its tile is what is under the player. *)
     val take_as_under : t -> unit [@@zero_alloc]

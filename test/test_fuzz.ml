@@ -27,13 +27,13 @@ let decode phase message =
 let is_update message =
   let length = String.length message in
   let rec tiles_are_known at =
-    at >= length || (Char.code message.[at] <= 97 && tiles_are_known (at + 3))
+    at >= length || (Char.code message.[at] <= 101 && tiles_are_known (at + 3))
   in
   length >= 20
   && message.[0] = 'U'
   && length mod 3 = 2
   && tiles_are_known 22
-  && message.[12] <= '\097'
+  && message.[12] <= '\101'
   && message.[15] <= '\018'
   && Option.is_some
        (Repair.decode_task (Int32.to_int (String.get_int32_be message 16) land 0xffffffff))
@@ -99,11 +99,11 @@ let random_view () =
   let tiles =
     [| View.Floor; Wall; Glass; Stairs_up; Stairs_down; Human; Zombie; Exit_closed; Exit_open;
        Daylight; Generator { lamps = Option.get (Sides.of_int (int 81)) }; Shelf; Barricade { planks = 1 + int 3 };
-       Tracks { freshness = 1 + int 3 }
+       Tracks { freshness = 1 + int 3 }; Route { towards = List.nth Sides.all (int 4) }
     |]
   in
   let cells =
-    List.init count (fun _ -> (int 21 - 10, int 21 - 10, tiles.(int 14)))
+    List.init count (fun _ -> (int 21 - 10, int 21 - 10, tiles.(int 15)))
   in
   let floor = int 50 in
   View.Builder.start builder ~floor;
@@ -126,7 +126,7 @@ let random_view () =
   and seconds_left = int 65_536
   and catches = int 256
   and countdown = int 256
-  and under = tiles.(int 14) in
+  and under = tiles.(int 15) in
   View.Builder.set_status builder stage ~needed ~danger ~seconds_left ~catches ~countdown;
   View.Builder.add builder ~x:0 ~y:0 under;
   View.Builder.take_as_under builder;

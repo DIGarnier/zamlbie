@@ -50,7 +50,7 @@ let next view =
        and seen = Hashtbl.create 50 in
        let is_free cell =
          match Hashtbl.find_opt around cell with
-         | Some (View.Floor | Daylight | Shelf | Barricade _ | Tracks _) -> true
+         | Some (View.Floor | Daylight | Shelf | Barricade _ | Tracks _ | Route _) -> true
          | _ -> false
        in
        List.iter (fun (move, cell) -> Queue.push (move, cell) queue) steps;

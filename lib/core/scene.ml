@@ -18,6 +18,7 @@ type ground =
   | Shelf
   | Barricade of { planks : int }
   | Tracks of { freshness : int }
+  | Route of { towards : Sides.side }
 
 (** Positions are relative to the player, where they are now. *)
 type character =
@@ -156,6 +157,7 @@ include (struct
     | Shelf -> Shelf
     | Barricade { planks } -> Barricade { planks }
     | Tracks { freshness } -> Tracks { freshness }
+    | Route { towards } -> Route { towards }
   ;;
 
   let every_ground grounds ~f =
@@ -171,7 +173,7 @@ include (struct
     every_ground grounds ~f:(fun ~x ~y ground ->
       let ground =
         match ground with
-        | Tracks _ -> Floor
+        | Tracks _ | Route _ -> Floor
         | ground -> ground
       in
       memory := Memory.add (Spot.make ~floor ~x:(at_x + x) ~y:(at_y + y)) ground !memory);
@@ -282,6 +284,14 @@ include (struct
     if is_inside ~x ~y then Iarray.get t.grounds (index ~x ~y) else None
   ;;
 
+  let has_route t =
+    Iarray.exists
+      (function
+        | Some (Route _) -> true
+        | Some _ | None -> false)
+      t.grounds
+  ;;
+
   let find t memory ~x ~y =
     let spot = Spot.make ~floor:t.floor ~x:(t.at_x + x) ~y:(t.at_y + y) in
     match Memory.find_opt spot memory with
@@ -356,6 +366,9 @@ sig
   (** Positions are relative to the player. [None] where the player sees nothing. It is also
       what is under the characters. *)
   val ground : t -> x:int -> y:int -> ground option
+
+  (** Whether the way to go is on the floor somewhere. *)
+  val has_route : t -> bool
 
   (** What was there when the player last saw it, now or before, however far it is. *)
   val remembered : t -> x:int -> y:int -> ground option
