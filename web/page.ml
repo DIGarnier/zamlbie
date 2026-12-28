@@ -235,7 +235,7 @@ let show_news text =
   add_class news "on";
   Option.iter Dom_html.clearTimeout !news_ends;
   let fade () = remove_class news "on" in
-  news_ends := Some (Dom_html.setTimeout fade 4000.)
+  news_ends := Some (Dom_html.setTimeout fade (float News.duration))
 ;;
 
 open struct

@@ -157,7 +157,7 @@ open struct
     (* When only the lights can change. *)
     let slow_frame_duration = 1. /. 15.
 
-    let news_duration = Mtime.Span.(4 * s)
+    let news_duration = Mtime.Span.(News.duration * ms)
 
     type news =
       { text : string;

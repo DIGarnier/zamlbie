@@ -17,6 +17,10 @@ open struct
   ;;
 end
 
+(** For how many milliseconds it is shown: it is only announced, and what it leads to stays on
+    the screen. *)
+let duration = 2500
+
 (** [before] is the last scene, if there was one. *)
 let between (before : Scene.t option) now =
   let role = (Scene.player now).role
