@@ -22,6 +22,10 @@ include (struct
 
   let player = Lesson.player
 
+  let nobody : Waiting.t =
+    { here = 0; seats = 0; ready = 0; is_ready = false; starts_in = None }
+  ;;
+
   (* The game must be new, or go on from the one that was shown. *)
   let show t =
     match Game.view ?last_seen_from:t.place t.game t.canvas player with
@@ -40,19 +44,15 @@ include (struct
              round = t.round;
              points = t.points;
              best = t.points;
-             here = 0;
-             ready = 0;
-             is_ready = false;
-             starts_in = None
+             next = nobody
            }
   ;;
 
   let play ~others rules new_game =
     let game = new_game ()
     and canvas = Game.canvas () in
-    let shown : _ Protocol.event = Update (Game.waiting_view canvas rules) in
     let t =
-      { rules; new_game; others; canvas; game; shown; place = None; ticks = 0; round = 1;
+      { rules; new_game; others; canvas; game; shown = Waiting nobody; place = None; ticks = 0; round = 1;
         points = 0; move = None; acts = false; panel = None }
     in
     show t;
@@ -77,7 +77,7 @@ include (struct
 
   let tick t =
     match t.shown with
-    | Game_over _ -> ()
+    | Waiting _ | Game_over _ -> ()
     | Update _ ->
       let ({ move; acts; panel; _ } : t) = t in
       forget_keys t;
@@ -99,14 +99,14 @@ include (struct
     | Move move, Update _ -> t.move <- Some move
     | Act, Update _ -> t.acts <- true
     | Panel panel, Update _ -> t.panel <- Some panel
-    | Play_again, Game_over _ ->
+    | Ready, Game_over _ ->
       t.game <- t.new_game ();
       t.place <- None;
       t.ticks <- 0;
       t.round <- t.round + 1;
       forget_keys t;
       show t
-    | (Move _ | Act | Panel _), Game_over _ | Play_again, Update _ | Quit, _ -> ()
+    | (Move _ | Act | Panel _), Game_over _ | Ready, Update _ | Quit, _ | _, Waiting _ -> ()
   ;;
 end :
 sig

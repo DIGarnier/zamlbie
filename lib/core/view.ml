@@ -28,7 +28,6 @@ let freshest = 3
 
 (** What the player is doing. *)
 type stage =
-  | Waiting  (** For the game to start. *)
   | Playing
   | Watching  (** They got out, and see what someone who is still inside sees. *)
 
@@ -184,15 +183,13 @@ include (struct
   ;;
 
   let[@zero_alloc] int_of_stage = function
-    | Waiting -> 0
-    | Playing -> 1
-    | Watching -> 2
+    | Playing -> 0
+    | Watching -> 1
   ;;
 
   let stage_of_int = function
-    | 0 -> Some Waiting
-    | 1 -> Some Playing
-    | 2 -> Some Watching
+    | 0 -> Some Playing
+    | 1 -> Some Watching
     | _ -> None
   ;;
 
@@ -451,8 +448,8 @@ sig
 
     val create : max_cells:int -> t
 
-    (** Unless set, the motion is [Elsewhere] with only zeros, the status is to be waiting on
-        the floor, and there is no noise, no scent and no task. *)
+    (** Unless set, the motion is [Elsewhere] with only zeros, the status is to play on the
+        floor with no time left, and there is no noise, no scent and no task. *)
     val start : t -> floor:int -> unit [@@zero_alloc]
 
     val set_elsewhere : t -> seed:int -> place:int -> unit [@@zero_alloc]

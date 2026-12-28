@@ -27,14 +27,23 @@ config='{"human_view_radius":10,"zombie_view_radius":8,"width":20,"height":20,
 ask --data "[\"CreateGame\",$config]" http://127.0.0.1:$port/create_game
 ask http://127.0.0.1:$port/lobbies | grep --quiet '"max_players":2'
 
-# Browsers get the page, and the page can join that game.
+# Someone can join it. The connection stays open: curl gives up after 2 seconds.
+key=$(head --bytes 16 /dev/urandom | base64)
+curl --silent --http1.1 --no-buffer --max-time 2 --output joined --header "Connection: Upgrade" \
+  --header "Upgrade: websocket" --header "Sec-WebSocket-Version: 13" \
+  --header "Sec-WebSocket-Key: $key" http://127.0.0.1:$port/join/0 || true
+grep --quiet --text J0 joined
+rm joined
+
+# Browsers get the page, and whoever opens it for the first time starts with the lesson.
 ask --compressed http://127.0.0.1:$port/ | grep --quiet '<title>zamlbie</title>'
 [ "$(ask --head http://127.0.0.1:$port/client.js | grep --count --ignore-case 'gzip')" = 1 ]
+[ "$(ask --head http://127.0.0.1:$port/art/title-wide.webp | grep --count 'image/webp')" = 1 ]
 browser=${BROWSER:-google-chrome}
 "$browser" --headless --no-sandbox --enable-unsafe-swiftshader --virtual-time-budget=10000 \
   --dump-dom "http://127.0.0.1:$port/#0" 2> /dev/null > page.html
-grep --quiet --fixed-strings "<div id=\"link\">http://127.0.0.1:$port/#0</div>" page.html || {
-  echo "the page did not join the game:"
+grep --quiet '<span id="lesson-now"[^>]*>Hold the arrows' page.html || {
+  echo "the page did not start:"
   cat page.html
   exit 1
 }

@@ -9,7 +9,10 @@ let accepted = ref 0
 
 let before =
   let rules = Result.get_ok (Rules.validate Config.default_game_config) in
-  ref (Scene.of_view (Game.waiting_view (Game.canvas ()) rules))
+  let practice = Practice.start ~rng rules in
+  match Practice.now practice with
+  | Update view -> ref (Scene.of_view view)
+  | Waiting _ | Game_over _ -> failwith "it starts at once"
 ;;
 
 let fail what message = failwith (Printf.sprintf "%s: %S" what message)
@@ -37,7 +40,7 @@ let is_update message =
   && message.[15] <= '\018'
   && Option.is_some
        (Repair.decode_task (Int32.to_int (String.get_int32_be message 16) land 0xffffffff))
-  && message.[6] <= '\002'
+  && message.[6] <= '\001'
   && message.[8] <= '\003'
   && Char.code message.[9] <= 27
   && not (List.mem (Char.code message.[9]) [ 5; 14; 23 ])
@@ -65,7 +68,7 @@ let attack (type p) (phase : p Protocol.phase) message =
          let scene = Scene.of_view ~before:!before view in
          before := scene;
          Picture.draw picture scene ~progress:0.4 ~columns:80 ~height:46)
-     | Joined _ | Rejected _ | Game_over _ -> ())
+     | Joined _ | Rejected _ | Waiting _ | Game_over _ -> ())
 ;;
 
 let attack_all message =
@@ -73,7 +76,7 @@ let attack_all message =
   attack Playing message;
   (match decode Playing message with
    | Ok (Update _) -> if not (is_update message) then fail "accepted a bad update" message
-   | Ok (Game_over _) | Error _ ->
+   | Ok (Waiting _ | Game_over _) | Error _ ->
      if is_update message then fail "refused a good update" message);
   match Protocol.decode_command message with
   | None -> ()
@@ -120,7 +123,7 @@ let random_view () =
       View.Builder.set_moved builder ~dx ~dy;
       Moved { dx; dy })
   in
-  let stage = [| View.Waiting; Playing; Watching |].(int 3)
+  let stage = [| View.Playing; Watching |].(int 2)
   and needed = int 256
   and danger = int 4
   and seconds_left = int 65_536
@@ -170,12 +173,20 @@ let random_view () =
 ;;
 
 let random_message () =
-  match int 6 with
+  let count () = int 65_536 in
+  let waiting () : Waiting.t =
+    { here = count ();
+      seats = count ();
+      ready = count ();
+      is_ready = int 2 = 0;
+      starts_in = (if int 2 = 0 then None else Some (int 65_535))
+    }
+  in
+  match int 7 with
   | 0 -> Protocol.encode (Joined (int 1_000_000))
   | 1 -> Protocol.encode (Rejected (random_string (int 20)))
   | 2 ->
     let fate = [| Game.Escaped; Infected; Left_behind; First_zombie |].(int 4) in
-    let count () = int 65_536 in
     Protocol.encode
       (Game_over
          { result =
@@ -188,11 +199,9 @@ let random_message () =
            round = count ();
            points = count ();
            best = count ();
-           here = count ();
-           ready = count ();
-           is_ready = int 2 = 0;
-           starts_in = (if int 2 = 0 then None else Some (int 65_535))
+           next = waiting ()
          })
+  | 3 -> Protocol.encode (Waiting (waiting ()))
   | _ -> Protocol.encode (Update (random_view ()))
 ;;
 

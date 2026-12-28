@@ -31,7 +31,6 @@ let between (before : Scene.t option) now =
     | Some _ | None -> None
   in
   match (status.stage, since, role) with
-  | Waiting, _, _ -> None
   | Watching, _, _ ->
     (match before with
      (* They may only be watching someone else. *)
@@ -77,7 +76,7 @@ type action =
 let action scene =
   let { View.stage; under; countdown; task; _ } = Scene.status scene in
   match (stage, (Scene.player scene).role) with
-  | (Waiting | Watching), _ -> None
+  | Watching, _ -> None
   | Playing, Zombie -> if countdown > 0 then None else Some Lunge
   | Playing, Human ->
     (match task with
@@ -129,7 +128,7 @@ let advice scene =
   in
   let { View.stage; needed; under; countdown; scent; task; _ } = Scene.status scene in
   match (stage, (Scene.player scene).role, action scene) with
-  | (Waiting | Watching), _, _ -> None
+  | Watching, _, _ -> None
   | Playing, Zombie, action ->
     (match scent with
      | _ when is_near scene sides ~what:is_barricade -> Some "Breaking it"
@@ -176,7 +175,6 @@ let labels scene =
   let time = (Danger, time status)
   and floor = (Plain, Printf.sprintf "Floor %d" (Scene.floor scene + 1)) in
   match (stage, (Scene.player scene).role) with
-  | Waiting, _ -> [ (Plain, "Waiting for others") ]
   | Watching, _ -> [ time; (Way_out, "You escaped") ]
   | Playing, Human ->
     [ time; (Plain, "Human"); floor;
@@ -203,7 +201,7 @@ let noise scene =
       | By_stairs_down -> floor (-1)
     in
     Some ("Noise" ^ floor ^ " " ^ arrow ~dx ~dy, (dx, dy))
-  | (Waiting | Watching | Playing), _ -> None
+  | (Watching | Playing), _ -> None
 ;;
 
 open struct
@@ -224,7 +222,6 @@ open struct
     let time = time status in
     let who role = Printf.sprintf "%s %s, floor %d" time role (Scene.floor scene + 1) in
     match (stage, (Scene.player scene).role) with
-    | Waiting, _ -> [ "Waiting for other players" ]
     | Watching, _ -> [ time; "You escaped! Someone is still inside" ]
     | Playing, Human ->
       [ who "HUMAN"; (if needed = 0 then "Get out" else "Repair " ^ count needed) ]

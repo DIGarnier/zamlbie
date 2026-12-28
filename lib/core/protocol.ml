@@ -21,78 +21,100 @@ type _ phase =
 type _ event =
   | Joined : int -> joining event
   | Rejected : string -> joining event
+  | Waiting : Waiting.t -> playing event
+  (** Until the first game that they play. Sent again when it changes. *)
   | Update : View.t -> playing event
   | Game_over : Standing.t -> playing event
   (** Sent again when the standing changes, until the next game or the end. *)
 
 open struct
-  (* What became of the player, whether they are ready, then all the numbers, as 16 bits
-     each. *)
-  let numbers = 10
+  (* A letter, then numbers of 16 bits. *)
+  let string_of_numbers letter numbers =
+    let bytes = Bytes.make (1 + (2 * List.length numbers)) letter in
+    List.iteri
+      (fun i number -> Bytes.set_uint16_be bytes (1 + (2 * i)) (Int.min number 0xffff))
+      numbers;
+    Bytes.to_string bytes
+  ;;
+
+  let number s i = String.get_uint16_be s (1 + (2 * i))
   let no_time = 0xffff
 
-  let string_of_standing (standing : Standing.t) =
-    let { Standing.result; round; points; best; here; ready; is_ready; starts_in } =
-      standing
+  (* Whether the player is ready, and 4 numbers. *)
+  let waiting_length = 9
+
+  let string_of_waiting { Waiting.here; seats; ready; is_ready; starts_in } =
+    string_of_numbers
+      (if is_ready then 'R' else '-')
+      [ here; seats; ready; Option.value starts_in ~default:no_time ]
+  ;;
+
+  let waiting_of_string s : Waiting.t option =
+    let waiting is_ready : Waiting.t option =
+      let starts_in = number s 3 in
+      Some
+        { here = number s 0;
+          seats = number s 1;
+          ready = number s 2;
+          is_ready;
+          starts_in = (if starts_in = no_time then None else Some starts_in)
+        }
     in
-    let bytes = Bytes.create (2 + (2 * numbers)) in
-    Bytes.set
-      bytes
-      0
-      (match result.fate with
-       | Escaped -> 'E'
-       | Infected -> 'I'
-       | Left_behind -> 'L'
-       | First_zombie -> 'Z');
-    Bytes.set bytes 1 (if is_ready then 'R' else '-');
-    List.iteri
-      (fun i number -> Bytes.set_uint16_be bytes (2 + (2 * i)) (Int.min number 0xffff))
+    match if String.length s = waiting_length then s.[0] else ' ' with
+    | 'R' -> waiting true
+    | '-' -> waiting false
+    | _ -> None
+  ;;
+
+  (* What became of the player and 7 numbers, then what the next game waits for. *)
+  let result_length = 15
+
+  let string_of_standing { Standing.result; round; points; best; next } =
+    let fate =
+      match result.fate with
+      | Escaped -> 'E'
+      | Infected -> 'I'
+      | Left_behind -> 'L'
+      | First_zombie -> 'Z'
+    in
+    string_of_numbers
+      fate
       [ result.escaped;
         result.infected;
         result.left_behind;
         result.catches;
         round;
         points;
-        best;
-        here;
-        ready;
-        Option.value starts_in ~default:no_time
-      ];
-    Bytes.to_string bytes
+        best
+      ]
+    ^ string_of_waiting next
   ;;
 
   let standing_of_string s : Standing.t option =
-    let number i = String.get_uint16_be s (2 + (2 * i)) in
-    let standing (fate : Game.fate) is_ready : Standing.t option =
-      Some
-        { result =
-            { fate;
-              escaped = number 0;
-              infected = number 1;
-              left_behind = number 2;
-              catches = number 3
-            };
-          round = number 4;
-          points = number 5;
-          best = number 6;
-          here = number 7;
-          ready = number 8;
-          is_ready;
-          starts_in = (if number 9 = no_time then None else Some (number 9))
-        }
+    let standing (fate : Game.fate) next : Standing.t =
+      { result =
+          { fate;
+            escaped = number s 0;
+            infected = number s 1;
+            left_behind = number s 2;
+            catches = number s 3
+          };
+        round = number s 4;
+        points = number s 5;
+        best = number s 6;
+        next
+      }
     in
-    let of_fate is_ready =
+    if String.length s <> result_length + waiting_length
+    then None
+    else (
+      let next = waiting_of_string (String.sub s result_length waiting_length) in
       match s.[0] with
-      | 'E' -> standing Escaped is_ready
-      | 'I' -> standing Infected is_ready
-      | 'L' -> standing Left_behind is_ready
-      | 'Z' -> standing First_zombie is_ready
-      | _ -> None
-    in
-    match if String.length s = 2 + (2 * numbers) then s.[1] else ' ' with
-    | 'R' -> of_fate true
-    | '-' -> of_fate false
-    | _ -> None
+      | 'E' -> Option.map (standing Escaped) next
+      | 'I' -> Option.map (standing Infected) next
+      | 'L' -> Option.map (standing Left_behind) next
+      | 'Z' -> Option.map (standing First_zombie) next
+      | _ -> None)
   ;;
 end
 
@@ -100,6 +122,7 @@ let encode (type p) (event : p event) =
   match event with
   | Joined id -> Printf.sprintf "J%d" id
   | Rejected reason -> "R" ^ reason
+  | Waiting waiting -> "W" ^ string_of_waiting waiting
   | Update view -> "U" ^ View.to_string view
   | Game_over standing -> "G" ^ string_of_standing standing
 ;;
@@ -122,6 +145,10 @@ let decode (type p) (phase : p phase) message : (p event, string) result =
      | Some id when content () = string_of_int id -> Ok (Joined id)
      | _ -> Error "malformed player id")
   | Joining, 'R' -> Ok (Rejected (content ()))
+  | Playing, 'W' ->
+    (match waiting_of_string (content ()) with
+     | Some waiting -> Ok (Waiting waiting)
+     | None -> Error "malformed news of who is there")
   | Playing, 'U' ->
     (match View.of_string (content ()) with
      | Some view -> Ok (Update view)
@@ -139,7 +166,7 @@ type command =
   | Move of Game.move
   | Act  (** Pulls a breaker, or makes a shelf fall. Zombies lunge. *)
   | Panel of Panel.t  (** How all of the panel in front of them is now. *)
-  | Play_again
+  | Ready  (** For the next game, which doesn't have to wait for more players. *)
   | Quit
 
 let encode_command = function
@@ -149,7 +176,7 @@ let encode_command = function
   | Move `Right -> "r"
   | Act -> "b"
   | Panel panel -> "w" ^ string_of_int (Panel.to_int panel)
-  | Play_again -> "p"
+  | Ready -> "p"
   | Quit -> "q"
 ;;
 
@@ -159,7 +186,7 @@ let decode_command = function
   | "l" -> Some (Move `Left)
   | "r" -> Some (Move `Right)
   | "b" -> Some Act
-  | "p" -> Some Play_again
+  | "p" -> Some Ready
   | "q" -> Some Quit
   | command when String.starts_with ~prefix:"w" command ->
     let number = String.sub command 1 (String.length command - 1) in

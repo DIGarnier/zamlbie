@@ -1,7 +1,7 @@
 (** The states a match goes through, and every transition between them:
 
     {v
-              /--(everyone is ready)--> running --(everyone left)--> Abandon
+              /--(enough are ready)---> running --(everyone left)--> Abandon
       --> lobby <-----(it is over)-------/
               \--(nobody came, or stayed)--------------------------> Abandon
     v}
@@ -16,11 +16,12 @@ type running = private Running_state
 type _ phase =
   | Lobby :
       { ready : int list;
-        resting : int list;
-            (** They have played, and have not said yet that they want to play again. *)
-        needed : int  (** How many must be ready to play. *)
+        resting : int list
+            (** They are there, but didn't ask for the game to start. Before the first one
+                they wait for more players, and then for as long as they look at how the
+                last one ended. *)
       }
-      -> lobby phase  (** Someone is resting, or fewer are ready than needed. *)
+      -> lobby phase
   | Running :
       { game : Game.t;
         here : int list  (** Never empty. They play, or escaped. *)
@@ -42,9 +43,8 @@ include (struct
     | Abandon : _ next
 
   let create rules =
-    let needed = (Rules.config rules).max_player_count in
     { rules;
-      phase = Lobby { ready = []; resting = []; needed };
+      phase = Lobby { ready = []; resting = [] };
       round = 0;
       were_first = []
     }
@@ -76,39 +76,57 @@ include (struct
     }
   ;;
 
-  let can_start ({ phase = Lobby { ready; needed; _ }; _ } : lobby t) =
-    List.length ready >= needed
+  (* All who are there want to play the first game, or else they would not have come. *)
+  let can_start ({ phase = Lobby { ready; resting }; _ } as t : lobby t) =
+    match ready with
+    | [] -> false
+    | [ _ ] -> t.round = 0 && resting <> []
+    | _ :: _ :: _ -> true
   ;;
 
-  let start_without_resting ~rng ({ phase = Lobby { ready; _ }; _ } as t : lobby t) =
-    if can_start t then Start (start ~rng t ready) else Stay t
+  let stop_waiting ~rng ({ phase = Lobby { ready; _ }; _ } as t : lobby t) =
+    if can_start t
+    then Start (start ~rng t (if t.round = 0 then players t else ready))
+    else Stay t
   ;;
 
-  let start_if_ready ~rng ({ phase = Lobby { resting; _ }; _ } as t : lobby t) =
-    if resting = [] then start_without_resting ~rng t else Stay t
+  let start_if_ready ~rng ({ phase = Lobby { resting; ready }; _ } as t : lobby t) =
+    match (resting, ready) with
+    | [], _ :: _ when can_start t -> stop_waiting ~rng t
+    | _ when t.round = 0 && is_full t -> Start (start ~rng t (players t))
+    (* Whoever comes next must have the time to look around. *)
+    | [], [ _ ] when t.round = 0 ->
+      Stay { t with phase = Lobby { ready = []; resting = ready } }
+    | _ -> Stay t
   ;;
 
-  let join ~rng ({ phase = Lobby lobby; _ } as t : lobby t) id =
+  let join ~rng ({ phase = Lobby { ready; resting }; _ } as t : lobby t) id =
     if List.mem id (players t) || is_full t
     then Stay t
-    else (
-      let ready = lobby.ready @ [ id ] in
-      start_if_ready ~rng { t with phase = Lobby { lobby with ready } })
+    else
+      start_if_ready
+        ~rng
+        { t with
+          phase =
+            (if t.round = 0
+             then Lobby { ready; resting = resting @ [ id ] }
+             else Lobby { ready = ready @ [ id ]; resting })
+        }
   ;;
 
-  let play_again ~rng ({ phase = Lobby lobby; _ } as t : lobby t) id =
-    if List.mem id lobby.resting
+  let get_ready ~rng ({ phase = Lobby { ready; resting }; _ } as t : lobby t) id =
+    if List.mem id resting
     then (
-      let resting = List.filter (( <> ) id) lobby.resting
-      and ready = lobby.ready @ [ id ] in
-      start_if_ready ~rng { t with phase = Lobby { lobby with ready; resting } })
+      let resting = List.filter (( <> ) id) resting
+      and ready = ready @ [ id ] in
+      start_if_ready ~rng { t with phase = Lobby { ready; resting } })
     else Stay t
   ;;
 
   (* Whoever joined first has the most reasons to be ready. *)
   let rest t game here =
     let players = List.sort Int.compare here in
-    End (game, { t with phase = Lobby { ready = []; resting = players; needed = 2 } })
+    End (game, { t with phase = Lobby { ready = []; resting = players } })
   ;;
 
   let leave (type state) ~rng (t : state t) id : state next =
@@ -119,7 +137,7 @@ include (struct
       and resting = without lobby.resting in
       if t.round > 0 && ready = [] && resting = []
       then Abandon
-      else start_if_ready ~rng { t with phase = Lobby { lobby with ready; resting } }
+      else start_if_ready ~rng { t with phase = Lobby { ready; resting } }
     | Running { game; here } ->
       let game = Game.remove_player game id
       and here = without here in
@@ -156,7 +174,6 @@ sig
     | End : Game.t * lobby t -> running next  (** A game, that is over. *)
     | Abandon : _ next
 
-  (** Its first game needs as many players as there are seats, the next ones only two. *)
   val create : Rules.t -> lobby t
 
   (** In a lobby, those who are ready come last. *)
@@ -165,17 +182,19 @@ sig
   (** No seat is left. *)
   val is_full : lobby t -> bool
 
-  (** If those who are ready are enough. *)
+  (** If it only waits for the others to be ready too. It takes someone who is, and another
+      player; after the first game, two who are. *)
   val can_start : lobby t -> bool
 
-  (** Seats a player if there is room, and starts the game if everyone is now ready. *)
+  (** Seats a player if there is room. The first game starts if that was the last seat. *)
   val join : rng:Random.State.t -> lobby t -> int -> lobby next
 
-  (** Someone who was resting is ready. *)
-  val play_again : rng:Random.State.t -> lobby t -> int -> lobby next
+  (** Someone who was resting is ready. The game starts if everyone is. *)
+  val get_ready : rng:Random.State.t -> lobby t -> int -> lobby next
 
-  (** Leaves those who are still resting out, if there are enough others. *)
-  val start_without_resting : rng:Random.State.t -> lobby t -> lobby next
+  (** Starts if it {!can_start}. The first game takes everyone, and the next ones leave out
+      those who are still resting. *)
+  val stop_waiting : rng:Random.State.t -> lobby t -> lobby next
 
   (** Does nothing for a player who isn't there. The others may have been waiting for
       them. *)

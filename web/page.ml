@@ -41,13 +41,6 @@ open struct
     if element##.className <> look then element##.className := look
   ;;
 
-  (* A strip for each line of it, however wide the page is. *)
-  let add_lines ?(look = "lines") ?(tone = News.Plain) parent text =
-    let line = add_child "p" parent "" in
-    line##.className := Js.string look;
-    set_tape (add_child "span" line text) tone
-  ;;
-
   let on_click (element : Dom_html.element Js.t) f =
     element##.onclick
     := Dom_html.handler (fun _ ->
@@ -62,14 +55,16 @@ open struct
     Js.to_bool (Dom_html.window##matchMedia (Js.string "(pointer: coarse)"))##.matches
   ;;
 
-  let value id =
-    match Dom_html.CoerceTo.select (find id) |> Js.Opt.to_option with
-    | Some select -> Js.to_string select##.value
-    | None -> ""
+  (* What is chosen of the buttons that go together. *)
+  let value name =
+    let query = Js.string (Printf.sprintf "input[name=%s]:checked" name) in
+    let chosen = Js.Opt.bind (Dom_html.document##querySelector query) Dom_html.CoerceTo.input in
+    Js.Opt.case chosen (fun () -> "") (fun input -> Js.to_string input##.value)
   ;;
 end
 
 type choice =
+  | Play  (** With whoever is there. *)
   | Join of int
   | Create of Game_t.config
   | Practise
@@ -117,23 +112,39 @@ end = struct
   ;;
 end
 
-(** What humans do to generators, as chosen in the menu. *)
-let repair () =
-  let chosen = value "repair" in
-  match List.find_opt (fun (kind, _) -> Repair.word kind = chosen) Repair.kinds with
-  | Some (kind, _) -> kind
-  | None -> Rules.default_config.repair
-;;
+open struct
+  type screen =
+    | Home
+    | New_game
+    | Waiting
+    | Game
+    | Learned
+    | Recap
+
+  let screens =
+    [ (Home, [ "home" ]);
+      (New_game, [ "new-game" ]);
+      (Waiting, [ "waiting" ]);
+      (Game, [ "screen"; "hud"; "act"; "leave" ]);
+      (Learned, [ "learned" ]);
+      (Recap, [ "recap" ])
+    ]
+  ;;
+
+  let go_to screen =
+    List.iter
+      (fun (other, ids) ->
+        List.iter (fun id -> (if other = screen then show else hide) (find id)) ids)
+      screens
+  ;;
+end
 
 (** Calls [choose] when the player wants to play. *)
 let on_choice choose =
-  List.iter
-    (fun (kind, name) ->
-      let name = "Repair: " ^ String.lowercase_ascii name in
-      let option = add_child "option" (find "repair") name in
-      option##setAttribute (Js.string "value") (Js.string (Repair.word kind)))
-    Repair.kinds;
-  on_click (find "practise") (fun () -> choose Practise);
+  let choices = [ ("play", Play); ("practise", Practise) ] in
+  List.iter (fun (id, choice) -> on_click (find id) (fun () -> choose choice)) choices;
+  on_click (find "new") (fun () -> go_to New_game);
+  on_click (find "back") (fun () -> go_to Home);
   on_click (find "create") (fun () ->
     let map =
       match value "map" with
@@ -143,46 +154,26 @@ let on_choice choose =
       | "Warehouse" -> `Warehouse
       | _ -> `Mixed
     and max_player_count = Option.value (int_of_string_opt (value "players")) ~default:4 in
-    choose (Create { Rules.default_config with map; max_player_count; repair = repair () }))
+    choose (Create { Rules.default_config with map; max_player_count }))
 ;;
 
-open struct
-  let shown_lobbies : Game_t.lobby_info list option ref = ref None
-end
-
-(** Why the open games can't be shown. *)
-let show_no_lobbies reason =
-  shown_lobbies := None;
-  let games = find "games" in
-  games##.innerHTML := Js.string "";
-  add_lines games reason ~tone:Notice
+(** What the player should know before they do anything. *)
+let show_notice text =
+  write (find "notice") text;
+  (if text = "" then hide else show) (find "notice-line")
 ;;
 
-let show_lobbies lobbies choose =
-  let games = find "games" in
-  (* Changing a button while someone presses it would lose that. *)
-  let is_new = !shown_lobbies <> Some lobbies in
-  shown_lobbies := Some lobbies;
-  if is_new then games##.innerHTML := Js.string "";
-  match lobbies with
-  | _ when not is_new -> ()
-  | [] -> ()
-  | lobbies ->
-    List.iter
-      (fun ({ game_id; current_players; max_players; _ } : Game_t.lobby_info) ->
-        let button = add_child "button" games (Printf.sprintf "Join game %d" game_id) in
-        button##.className := Js.string "yellow";
-        button##setAttribute
-          (Js.string "aria-label")
-          (Js.string
-             (Printf.sprintf "Game %d, %d of %d players" game_id current_players max_players));
-        ignore (add_child "span" button (Printf.sprintf "%d/%d" current_players max_players));
-        on_click button (fun () -> choose (Join game_id)))
-      lobbies
+(** How many players wait for someone else to come. *)
+let show_waiting_players count =
+  let players = find "waiting-players" in
+  write players (Printf.sprintf "%d waiting" count);
+  (if count = 0 then hide else show) players
 ;;
 
-let on_leave f = List.iter (fun id -> on_click (find id) f) [ "leave"; "stop" ]
-let on_play_again f = on_click (find "again") f
+let on_leave f = List.iter (fun id -> on_click (find id) f) [ "leave"; "stop"; "stop-waiting" ]
+
+(** For the next game to start. *)
+let on_ready f = List.iter (fun id -> on_click (find id) f) [ "again"; "start" ]
 
 let on_act f =
   (* A click comes late. *)
@@ -193,19 +184,18 @@ let on_act f =
 ;;
 
 let show_home ?(notice = "") () =
-  List.iter (fun id -> hide (find id)) [ "hud"; "act"; "leave"; "invite"; "recap" ];
-  List.iter (fun id -> show (find id)) [ "home"; "menu" ];
-  add_class Dom_html.document##.body "at-home";
-  write (find "notice") notice;
-  (if notice = "" then hide else show) (find "notice-line")
+  Backdrop.show Title;
+  go_to Home;
+  show (find "menu");
+  show_notice notice
 ;;
 
 (** Without a way to do anything: the game can't run. *)
 let show_failure reason =
-  show (find "home");
+  Backdrop.show Title;
+  go_to Home;
   hide (find "menu");
-  show (find "notice-line");
-  write (find "notice") reason
+  show_notice reason
 ;;
 
 open struct
@@ -214,15 +204,13 @@ open struct
 end
 
 let show_game () =
-  List.iter
-    (fun id -> hide (find id))
-    [ "home"; "invite"; "recap"; "lesson"; "learned"; "plan" ];
-  List.iter (fun id -> show (find id)) [ "hud"; "act"; "leave" ];
+  Backdrop.hide ();
+  go_to Game;
+  List.iter (fun id -> hide (find id)) [ "lesson"; "plan" ];
   shown_labels := [];
   (find "status")##.innerHTML := Js.string "";
   List.iter (fun id -> hide (find id)) [ "advice"; "noise" ];
-  remove_class (find "news") "on";
-  remove_class Dom_html.document##.body "at-home"
+  remove_class (find "news") "on"
 ;;
 
 open struct
@@ -295,20 +283,11 @@ end = struct
   ;;
 end
 
-(** What the player should know about a scene. [link] is for others to come. *)
-let show_status scene ~link =
+(** What the player should know about a scene. *)
+let show_status scene =
   let status = find "status"
   and advice = find "advice"
   and act = find "act" in
-  hide (find "recap");
-  let is_waiting = (Scene.status scene).stage = Waiting in
-  (match link with
-   | Some link when is_waiting ->
-     write (find "link") link;
-     show (find "invite")
-   | Some _ | None -> hide (find "invite"));
-  (* There is nothing to do yet, and it would be over the link. *)
-  (if is_waiting then hide else show) act;
   let labels = News.labels scene in
   if labels <> !shown_labels
   then (
@@ -469,15 +448,16 @@ let show_lesson step ~repair ~can_act =
 
 (** The end of the lesson. [goes_on] is whether a game comes next. *)
 let show_learned ~escaped ~goes_on =
-  hide (find "lesson");
-  hide (find "advice");
-  write (find "learned-title") (if escaped then "You got out!" else "Too late");
+  Backdrop.show (if escaped then Escaped else Caught);
+  let title = find "learned-title" in
+  write title (if escaped then "You got out!" else "Too late");
+  set_tape title (if escaped then Way_out else Danger);
   write
     (find "learned-text")
     "Zombies hear repairs, and the edges beat red when one is near. If it catches you, you \
      turn!";
   write (find "go-on") (if goes_on then "Play" else "Menu");
-  show (find "learned")
+  go_to Learned
 ;;
 
 let on_lesson ~learn ~go_on =
@@ -485,27 +465,92 @@ let on_lesson ~learn ~go_on =
   List.iter (fun id -> on_click (find id) go_on) [ "skip"; "go-on" ]
 ;;
 
+open struct
+  let label_of { Recap.count; word; _ } =
+    Printf.sprintf "%d %s" count (String.lowercase_ascii word)
+  ;;
+
+  (* The player comes first. *)
+  let picture_of ({ Recap.count; role; is_yours; _ } as group) =
+    Figure.row
+      (List.init count (fun i ->
+         if is_yours && i = 0 then Figure.Player role else Someone role))
+      ~label:(label_of group)
+  ;;
+
+  let tone_of ({ is_out; is_yours; _ } : Recap.group) : News.tone =
+    match (is_out, is_yours) with
+    | true, true -> Way_out
+    | true, false -> Plain
+    | false, _ -> Danger
+  ;;
+end
+
 (** Between two games. *)
-let show_recap (standing : Standing.t) ~waited =
-  hide (find "invite");
-  hide (find "advice");
-  show (find "recap");
-  let text = find "recap-text" in
-  text##.innerHTML := Js.string "";
-  (match Recap.result standing with
-   | [] -> ()
-   | title :: others ->
-     let tone : News.tone =
-       match standing.result.fate with
-       | Escaped -> Way_out
-       | Infected | Left_behind | First_zombie -> Danger
-     in
-     add_lines text title ~look:"title" ~tone;
-     List.iter (add_lines text) others);
-  add_lines text (Recap.score standing);
-  add_lines text (Recap.others standing ~waited) ~tone:Notice;
-  let again = find "again" in
-  write again (if standing.is_ready then "Ready…" else "Play again")
+let show_recap (standing : Standing.t) =
+  let is_won = Recap.is_won standing in
+  let title = find "recap-title" in
+  write title (Recap.title standing);
+  set_tape title (if is_won then Way_out else Danger);
+  (* What humans see: the first zombie won if they are caught. *)
+  Backdrop.show
+    (if standing.result.escaped > 0 && (is_won || standing.result.fate = First_zombie)
+     then Escaped
+     else Caught);
+  let groups = find "groups" in
+  groups##.innerHTML := Js.string "";
+  List.iter
+    (fun group ->
+      let place = add_child "div" groups "" in
+      place##.innerHTML := Js.string (picture_of group);
+      set_tape (add_child "span" place group.Recap.word) (tone_of group))
+    (Recap.groups standing);
+  let points = find "points" in
+  points##.innerHTML := Js.string "";
+  let write_points tone text = set_tape (add_child "span" points text) tone in
+  (* Practice has no points. *)
+  if standing.next.here > 0
+  then (
+    Option.iter (write_points News.Plain) (Recap.gain standing);
+    Option.iter (write_points News.Plain) (Recap.total standing));
+  (if standing.next.is_ready then hide else show) (find "again");
+  write (find "next-game") (Waiting.next_game standing.next ~waited:0);
+  go_to Recap
+;;
+
+(** Before the first game. Without anyone there yet, [text] says what takes time. [link] is for
+    others to come. *)
+let show_waiting ?(text = "Joining…") (waiting : Waiting.t option) ~link =
+  Backdrop.show Title;
+  let here, seats, can_ask =
+    match waiting with
+    | Some waiting -> (waiting.here, waiting.seats, Waiting.can_ask waiting)
+    | None -> (0, 1, false)
+  in
+  let figure i : Figure.look =
+    if i >= here then Nobody else if i = 0 then Player Human else Someone Human
+  in
+  (find "crowd")##.innerHTML
+  := Js.string
+       (Figure.row (List.init seats figure) ~label:(Printf.sprintf "%d of %d" here seats));
+  write
+    (find "who-is-here")
+    (Option.fold waiting ~none:text ~some:(Waiting.first_game ~waited:0));
+  (if can_ask then show else hide) (find "start");
+  (match link with
+   | Some link when here > 0 && here < seats ->
+     write (find "link") link;
+     show (find "copy")
+   | Some _ | None -> hide (find "copy"));
+  go_to Waiting
+;;
+
+(** For the seconds that go by. *)
+let count_down (what : [ `Before_first of Waiting.t | `After of Standing.t ]) ~waited =
+  match what with
+  | `Before_first waiting ->
+    write (find "who-is-here") (Waiting.first_game waiting ~waited)
+  | `After { next; _ } -> write (find "next-game") (Waiting.next_game next ~waited)
 ;;
 
 (** The link to a game, and the game of the link the page was opened with. *)
@@ -542,15 +587,24 @@ let forget_link () =
 ;;
 
 let on_copy () =
-  let copy = find "copy" in
+  let copy = find "copy"
+  and navigator = Js.Unsafe.coerce Dom_html.window##.navigator in
+  (* Phones know who to send it to. *)
+  let can_share = has_fingers () && Js.Optdef.test navigator##.share in
+  let label = if can_share then "Send the link" else "Copy the link" in
+  write copy label;
   on_click copy (fun () ->
-    if Clipboard.is_supported ()
+    let text = Js.Opt.get (find "link")##.textContent (fun () -> Js.string "") in
+    if can_share
     then (
-      let text = Js.Opt.get (find "link")##.textContent (fun () -> Js.string "") in
+      let shared = navigator##share (object%js val url = text end) in
+      (* They may change their mind. *)
+      ignore (Js.Unsafe.meth_call shared "catch" [| Js.Unsafe.inject (Js.wrap_callback ignore) |]))
+    else if Clipboard.is_supported ()
+    then (
       ignore ((Clipboard.clipboard ())##writeText text);
       write copy "Copied!";
       ignore
-        (Dom_html.setTimeout (fun () -> write copy "Copy the link") 2000.
-         : Dom_html.timeout_id_safe))
-    else write copy "Select it to copy it")
+        (Dom_html.setTimeout (fun () -> write copy label) 2000. : Dom_html.timeout_id_safe))
+    else show (find "link"))
 ;;

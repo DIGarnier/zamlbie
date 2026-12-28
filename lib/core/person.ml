@@ -6,6 +6,11 @@ open struct
      four pixels that are in the same one have more. Zombies raise their arms. *)
   let human = [| "..hhhh.."; "..ssss.."; ".tttttt."; "tttTTttt"; "..bbbb.."; "..b..b.." |]
   let zombie = [| "..gggg.."; "g.egge.g"; "g.gggg.g"; "ttqqqqtt"; ".tqqqqt."; "..d..d.." |]
+  let pattern : Game.role -> string array = function
+    | Human -> human
+    | Zombie -> zombie
+  ;;
+
   let gold () = Light.rgb 250 206 70
 
   (* How well lit they must be, out of 100. *)
@@ -57,11 +62,7 @@ let draw_marker ~is_player (paint @ local) =
 ;;
 
 let draw role ~is_player (paint @ local) =
-  let pattern =
-    match (role : Game.role) with
-    | Human -> human
-    | Zombie -> zombie
-  in
+  let pattern = pattern role in
   for row = 0 to Array.length pattern - 1 do
     let line = pattern.(row) in
     for column = 0 to String.length line - 1 do
@@ -77,3 +78,20 @@ let draw role ~is_player (paint @ local) =
     done
   done
 ;;
+
+(** What they look like anywhere else than in the lab: [f] gets the colour of each of their
+    pixels, which are twice as high as wide. *)
+let iter role ~is_player f =
+  Array.iteri
+    (fun y line ->
+      String.iteri
+        (fun x letter ->
+          if letter <> '.' then f ~x ~y (Light.to_color (ink role ~is_player letter)))
+        line)
+    (pattern role)
+;;
+
+(** For {!iter}, in pixels. *)
+let width = String.length human.(0)
+
+let height = Array.length human

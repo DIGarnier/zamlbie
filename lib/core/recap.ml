@@ -4,48 +4,58 @@ open struct
   let count n what = Printf.sprintf "%d %s%s" n what (if n = 1 then "" else "s")
 end
 
-(** How the game ended, for the player and for all. *)
-let result ({ result; _ } : Standing.t) =
-  let ({ fate; escaped; infected; left_behind; catches } : Game.result) = result in
-  let caught = infected + left_behind in
-  let you =
-    match fate with
-    | Escaped -> "You escaped!"
-    | Infected -> "You were infected"
-    | Left_behind -> "Too late! Still inside"
-    | First_zombie when escaped = 0 -> "Nobody got away!"
-    | First_zombie when caught = 0 -> "They all got away"
-    | First_zombie -> "Some got away"
+(** How the game ended for the player. *)
+let title ({ result = { fate; escaped; infected; left_behind; _ }; _ } : Standing.t) =
+  match fate with
+  | Escaped -> "You escaped!"
+  | Infected -> "Infected!"
+  | Left_behind -> "Trapped!"
+  | First_zombie when escaped = 0 -> "All caught!"
+  | First_zombie when infected + left_behind = 0 -> "They all got away"
+  | First_zombie -> "Some got away"
+;;
+
+(** Whether that is good news. *)
+let is_won ({ result; _ } : Standing.t) =
+  match result.fate with
+  | Escaped -> true
+  | Infected | Left_behind -> false
+  | First_zombie -> result.escaped = 0
+;;
+
+type group =
+  { word : string;
+    role : Game.role;  (** At the end. *)
+    is_out : bool;
+    count : int;
+    is_yours : bool  (** The player is one of them. *)
+  }
+
+(** What became of the humans. *)
+let groups ({ result = { fate; escaped; infected; left_behind; _ }; _ } : Standing.t) =
+  let group word role (theirs : Game.fate) count =
+    { word; role; is_out = theirs = Escaped; count; is_yours = fate = theirs }
   in
-  [ you;
-    Printf.sprintf "%d out, %d infected, %d trapped" escaped infected left_behind
-  ]
-  @ if catches > 0 then [ "You caught " ^ count catches "human" ] else []
+  List.filter
+    (fun { count; _ } -> count > 0)
+    [ group "Out" Human Escaped escaped;
+      group "Infected" Zombie Infected infected;
+      group "Trapped" Human Left_behind left_behind
+    ]
 ;;
 
-let score ({ result; round; points; best; _ } : Standing.t) =
-  Printf.sprintf
-    "Game %d: +%s. %s"
-    round
-    (count (Game.points result) "point")
-    (if points = 0 && best = 0
-     then "Nobody has any yet"
-     else if points = best
-     then Printf.sprintf "You have %d, the best!" points
-     else Printf.sprintf "You have %d, the best has %d" points best)
+let catches ({ result = { catches; _ }; _ } : Standing.t) =
+  if catches > 0 then Some ("You caught " ^ count catches "human") else None
 ;;
 
-(** What the others do. [waited] is for how many seconds the player has seen this. *)
-let others ({ here; ready; starts_in; _ } : Standing.t) ~waited =
-  if here = 0
-  then "This was only practice"
-  else if here = 1
-  then "You're alone. More can join"
-  else (
-    let start =
-      match starts_in with
-      | None -> ""
-      | Some seconds -> Printf.sprintf ", %d s left" (Int.max 0 (seconds - waited))
-    in
-    Printf.sprintf "%d of %d ready%s" ready here start)
+(** The points of this game. *)
+let gain ({ result; _ } : Standing.t) =
+  let points = Game.points result in
+  if points > 0 then Some ("+" ^ count points "point") else None
+
+(** The points of all games. After the first one, there is nothing to add. *)
+let total ({ round; points; best; _ } : Standing.t) =
+  if points = best
+  then if round = 1 then None else Some (Printf.sprintf "%d in all, the best!" points)
+  else Some (Printf.sprintf "%d in all, best is %d" points best)
 ;;

@@ -19,6 +19,7 @@ RUN dune build --profile release bin/main_server.exe
 FROM scratch AS page
 COPY --from=build /src/web/index.html /src/servers.json /
 COPY --from=build /src/_build/default/web/main.bc.js /client.js
+COPY --from=build /src/web/art/*.png /src/web/art/*.webp /art/
 
 # The same system as the one it is built on, for its libc. It needs nothing else.
 FROM ubuntu:24.04

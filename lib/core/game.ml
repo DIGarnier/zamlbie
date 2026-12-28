@@ -1153,7 +1153,7 @@ open struct
     if smells t viewer then draw_scent builder t viewer;
     (match (stage, viewer.role) with
      | Playing, Human when needed > 0 -> draw_task builder t viewer 0
-     | (Playing | Waiting | Watching), _ -> ());
+     | (Playing | Watching), _ -> ());
     match viewer.role with
     (* Finding the way is their game. *)
     | Human -> ()
@@ -1200,21 +1200,4 @@ let view ?last_seen_from t canvas id =
     in
     draw t canvas ~stage:Playing ~last_seen_from viewer;
     Some (View.Builder.finish canvas.builder)
-;;
-
-(** What a player sees while waiting for the game to start: the corner of an empty
-    map. *)
-let waiting_view canvas rules =
-  let config = Rules.config rules in
-  let visible_part size = Int.min size (View.max_offset + 1) in
-  let level =
-    Level.init
-      ~width:(visible_part config.width)
-      ~height:(visible_part config.height)
-      ~floors:1
-      (fun _ -> Empty)
-  in
-  let viewer = { id = 0; role = Human; pos = { x = 0; y = 0; z = 0 } } in
-  draw_level canvas (make_unsafe rules level []) viewer;
-  View.Builder.finish canvas.builder
 ;;

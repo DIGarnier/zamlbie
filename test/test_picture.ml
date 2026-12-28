@@ -524,8 +524,8 @@ let test_lab () =
   check
     "the alarm turns"
     (List.fold_left Float.max 0. reds > 1.05 *. List.fold_left Float.min 10. reds);
-  check "not while waiting"
-    (not (Scene.is_alarm_on (Scene.of_view (view ~stage:Waiting ~needed:0 cells))));
+  check "not before"
+    (not (Scene.is_alarm_on (Scene.of_view (view ~needed:1 cells))));
   (* Only lights that fail change when nobody moves. *)
   let draw_at time = Shot.draw ~time late ~width ~height in
   let first = draw_at 0. in
@@ -1027,8 +1027,6 @@ let test_news () =
   in
   check "human" (has "HUMAN" (first (view human)));
   check "zombie" (has "ZOMBIE" (first (view zombie)));
-  check "not in the lobby" (first (view ~stage:Waiting human) = None);
-  check "when it starts" (has "HUMAN" (between (view ~stage:Waiting human) (view human)));
   check "nothing new" (between (view human) (view ~moved:still human) = None);
   check "caught" (has "Caught!" (between (view human) (view ~moved:still zombie)));
   check
@@ -1052,7 +1050,6 @@ let test_news () =
     (List.mem (News.Danger, "Zombie") (labels zombie)
      && List.mem "2 to fix" (said (labels ~needed:2 zombie))
      && List.mem "Exits open" (said (labels ~needed:0 zombie)));
-  check "in the lobby" (List.length (labels ~stage:Waiting human) = 1);
   List.iter
     (fun cells ->
       check "short enough for a phone"

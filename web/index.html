@@ -29,7 +29,7 @@ html, body {
 
 /* All that is written is on strips of tape, cut by hand and stuck there. Everything is made of
    dots, which are --dot wide: a whole number of pixels, to stay sharp. */
-.tape, button, select {
+.tape, button {
   --dot: 2px; --tape: var(--black); --ink: var(--pale); --shine: #ffffff38;
   font: 700 calc(10 * var(--dot))/calc(12 * var(--dot)) Tape, ui-monospace, monospace;
   text-transform: uppercase; color: var(--ink); border: 0; border-radius: 0;
@@ -55,38 +55,70 @@ html, body {
 .lines .tape {
   font-weight: 400; line-height: 24px; padding: 4px 10px 2px;
 }
-button, select { cursor: pointer; touch-action: manipulation; text-align: left; }
-button:hover, select:hover { filter: brightness(1.25); }
+button { cursor: pointer; touch-action: manipulation; text-align: left; }
+button:hover { filter: brightness(1.25); }
 button:active { transform: translateY(var(--dot)); }
-button:focus-visible, select:focus-visible { outline: 0; --tape: var(--pale); --ink: #14181a; }
-select { appearance: none; -webkit-appearance: none; }
-option { background: var(--black); color: var(--pale); }
-.big { --dot: 4px; }
-.row { display: flex; gap: 10px; flex-wrap: wrap; align-items: flex-start; }
+button:focus-visible { outline: 0; --tape: var(--pale); --ink: #14181a; }
+.big { --dot: 4px; white-space: nowrap; }
+.row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
 .tilted { transform: rotate(-1deg); }
 
-/* The menus, over the lab. */
+/* The scenes behind the menus, in the shape of the page. --unit is one of their dots. The wide
+   ones have 320 by 200, of which the left matters most, and the tall ones 98 by 211. */
+:root { --vh: 1vh; --wide: min(100vw, 178 * var(--vh)); --unit: max(.5 * var(--vh), var(--wide) / 320); }
+@supports (height: 1dvh) { :root { --vh: 1dvh; } }
+#backdrop { position: fixed; inset: 0; overflow: hidden; }
+#backdrop img {
+  position: absolute; top: 0; left: calc(50% - var(--wide) / 2); width: var(--wide); height: 100%;
+  object-fit: cover; object-position: 0 25%; image-rendering: pixelated;
+}
+@media (min-aspect-ratio: 179/100) {
+  #backdrop img { -webkit-mask: linear-gradient(90deg, #0000, #000 6%, #000 94%, #0000); mask: linear-gradient(90deg, #0000, #000 6%, #000 94%, #0000); }
+}
+@media (max-aspect-ratio: 9/10) {
+  :root { --wide: min(100vw, 56 * var(--vh)); --unit: max(100 * var(--vh) / 211, var(--wide) / 98); }
+  #backdrop img { object-position: 50% 8%; }
+}
+@media (min-aspect-ratio: 57/100) and (max-aspect-ratio: 9/10) {
+  #backdrop img { -webkit-mask: linear-gradient(90deg, #0000, #000 10%, #000 90%, #0000); mask: linear-gradient(90deg, #0000, #000 10%, #000 90%, #0000); }
+}
+
+/* The menus, over them. */
 .over {
-  position: fixed; inset: 0; display: grid; place-content: center; gap: 26px; overflow: auto;
-  padding: max(20px, env(safe-area-inset-top)) 16px max(20px, env(safe-area-inset-bottom));
-  background: #04070ab3;
+  position: fixed; top: 0; bottom: 0; left: calc(50% - var(--wide) / 2); width: var(--wide);
+  display: flex; flex-direction: column; align-items: flex-start; gap: 22px; overflow: auto;
+  padding: 0 max(16px, env(safe-area-inset-right)) max(20px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
 }
-.over > * { min-width: 0; max-width: 34rem; }
-#home { background: linear-gradient(#04070a59, #04070acc); }
-@media (min-width: 900px) {
-  /* The menu is on the left, and shows the lab on the right. */
-  #home { justify-content: start; padding-left: 5vw; background: linear-gradient(90deg, #04070acc 25%, #04070a00 60%); }
-  .at-home #screen { transform: translateX(21vw); }
-}
-h1 { display: flex; font-size: inherit; }
-h1 .tape { --dot: 6px; }
-h1 .red { margin: -6px -6px 6px; z-index: 1; }
-#menu { display: grid; gap: 26px; }
-#new { display: grid; gap: 12px; }
-#games { display: grid; gap: 6px; justify-items: start; max-height: 32vh; overflow: auto; }
-#games:empty { display: none; }
-#games button { display: flex; gap: 30px; }
-#games button:nth-child(even) { margin-left: 4px; }
+.over > *, .stack > * { max-width: 100%; }
+.stack { display: grid; gap: 22px; justify-items: start; }
+.points { display: flex; flex-wrap: wrap; gap: 6px; }
+@media (min-aspect-ratio: 179/100) { .over { width: auto; right: 0; } }
+/* Under the sign with the name, or next to it. */
+.over { padding-top: calc(46 * var(--unit)); }
+@media (min-aspect-ratio: 5/4) { .over { padding-top: calc(16 * var(--unit)); padding-left: calc(182 * var(--unit)); } }
+h1 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.thin { font-weight: 400; }
+.play { display: flex; gap: 16px; align-items: center; }
+
+/* A choice is lit. */
+fieldset { border: 0; padding: 0; min-width: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+legend { font: 400 20px/24px Tape, ui-monospace, monospace; text-transform: uppercase; margin-bottom: 6px; padding: 0;
+  text-shadow: 2px 2px var(--dark); }
+label { position: relative; cursor: pointer; }
+label input { position: absolute; inset: 0; z-index: 1; opacity: 0; cursor: pointer; }
+label .tape { display: block; }
+label:hover .tape { filter: brightness(1.25); }
+label input:checked + .tape { --tape: var(--yellow); --ink: #14181a; }
+label input:focus-visible + .tape { outline: 2px solid var(--pale); outline-offset: 2px; }
+
+/* Those who are there, or what became of them. */
+.people { display: flex; flex-wrap: wrap; gap: 8px; }
+.people svg { width: 32px; height: 48px; display: block; }
+#groups { display: flex; flex-wrap: wrap; gap: 14px 24px; align-items: flex-end; }
+#groups > div { display: grid; gap: 8px; justify-items: start; }
+/* The end of a game is seen between the two parts, on phones. */
+#recap, #learned { justify-content: space-between; padding-top: max(20px, env(safe-area-inset-top)); }
+@media (min-aspect-ratio: 5/4) { #recap, #learned { justify-content: center; padding-left: calc(172 * var(--unit)); } }
 
 /* What is written over the game. */
 #hud { position: fixed; inset: 0; pointer-events: none; }
@@ -153,22 +185,19 @@ h1 .red { margin: -6px -6px 6px; z-index: 1; }
 #joystick { position: fixed; left: -56px; top: -56px; width: 112px; height: 112px; opacity: 0;
   background: #f1efe426; pointer-events: none; transition: opacity .15s; }
 #joystick i { position: absolute; left: 34px; top: 34px; width: 44px; height: 44px; background: #f1efe499; }
-#invite {
-  position: fixed; left: 50%; bottom: 6%; transform: translateX(-50%); width: min(92vw, 34rem);
-  display: grid; gap: 8px; justify-items: center;
-}
 /* Its letters matter: tape only has capitals. */
-#link { overflow-wrap: anywhere; font-size: 14px; text-align: center; -webkit-user-select: text; user-select: text; }
-#recap, #learned { background: #04070ae0; }
-#recap-text { display: grid; gap: 4px; justify-items: start; }
-#recap-text .title { margin-bottom: 14px; }
+#link { overflow-wrap: anywhere; font-size: 14px; background: var(--dark); -webkit-user-select: text; user-select: text; }
 .title .tape { font-weight: 700; --dot: 4px; line-height: 48px; padding: 12px 20px 4px; }
 .title { line-height: 72px; }
-@media (max-width: 600px) {
-  h1 .tape, .big { --dot: 4px; }
-  h1 .red { margin: -4px -4px 4px; }
+@media (max-width: 600px), (max-height: 500px) {
   .title { line-height: 54px; }
   .title .tape { --dot: 3px; line-height: 36px; padding: 9px 15px 3px; }
+  .big { --dot: 3px; }
+  .over, .stack { gap: 14px; }
+  .people svg { width: 24px; height: 36px; }
+  #groups { gap: 10px 14px; }
+  #groups:has(svg:nth-child(5)) svg { width: 16px; height: 24px; }
+  #groups:has(svg:nth-child(5)) .people { gap: 4px; }
   #status .tape { font-weight: 400; padding: 6px 6px 2px; }
   #status { gap: 4px; }
   /* There is no room for all, and they can see who they are. */
@@ -176,7 +205,7 @@ h1 .red { margin: -6px -6px 6px; z-index: 1; }
   #noise { --far: 8%; }
 }
 @media (pointer: coarse) {
-  button, select { padding-top: calc(6 * var(--dot)); padding-bottom: calc(4 * var(--dot)); }
+  button, label .tape { padding-top: calc(6 * var(--dot)); padding-bottom: calc(4 * var(--dot)); }
   #leave { padding: 6px 10px 2px; }
   #joystick.on { opacity: 1; }
   #plan .tiles i.on { background: var(--black); }
@@ -195,7 +224,11 @@ h1 .red { margin: -6px -6px 6px; z-index: 1; }
 </style>
 </head>
 <body>
-<canvas id="screen"></canvas>
+<canvas id="screen" hidden></canvas>
+<picture id="backdrop">
+  <source id="backdrop-tall" media="(max-aspect-ratio: 9/10)" srcset="art/title-tall.png">
+  <img id="backdrop-wide" src="art/title-wide.png" alt="">
+</picture>
 
 <div id="hud" hidden>
   <div id="noise" class="tape yellow" hidden></div>
@@ -213,55 +246,82 @@ h1 .red { margin: -6px -6px 6px; z-index: 1; }
 <button id="act" hidden>Act</button>
 <button id="leave" hidden aria-label="Leave the game">×</button>
 
-<div id="invite" hidden>
-  <button id="copy" class="green">Copy the link</button>
-  <div id="link"></div>
+<div id="waiting" class="over" hidden>
+  <div id="crowd"></div>
+  <p class="lines"><span id="who-is-here" class="tape yellow" role="status"></span></p>
+  <div class="row">
+    <button id="start" class="green">Start now</button>
+    <button id="copy"></button>
+    <button id="stop-waiting">Leave</button>
+  </div>
+  <div id="link" hidden></div>
 </div>
 
 <div id="recap" class="over" hidden>
-  <div id="recap-text"></div>
-  <div class="row">
-    <button id="again" class="green">Play again</button>
-    <button id="stop">Leave</button>
+  <div class="stack">
+    <h2 class="title"><span id="recap-title" class="tape"></span></h2>
+    <div id="groups"></div>
+    <div id="points" class="points"></div>
+  </div>
+  <div class="stack">
+    <p class="lines"><span id="next-game" class="tape yellow" role="status"></span></p>
+    <div class="row">
+      <button id="again" class="green big">Play again</button>
+      <button id="stop">Leave</button>
+    </div>
   </div>
 </div>
 
 <div id="learned" class="over" hidden>
-  <h2 class="title"><span id="learned-title" class="tape green"></span></h2>
-  <p class="lines"><span id="learned-text" class="tape"></span></p>
+  <div class="stack">
+    <h2 class="title"><span id="learned-title" class="tape"></span></h2>
+    <p class="lines"><span id="learned-text" class="tape"></span></p>
+  </div>
   <div class="row">
-    <button id="go-on" class="green">Play</button>
+    <button id="go-on" class="green big">Play</button>
     <button id="learn-again">Once more</button>
   </div>
 </div>
 
 <main id="home" class="over">
-  <h1 aria-label="Zamlbie"><span class="tape">Z</span><span class="tape red">aml</span><span class="tape">bie</span></h1>
-  <p id="notice-line" class="lines"><span id="notice" class="tape yellow" role="alert">Loading…</span></p>
-  <div id="menu" hidden>
-    <div id="games"></div>
-    <div id="new">
-      <div class="row"><button id="create" class="green big tilted">New game</button></div>
-      <div class="row">
-        <select id="players" aria-label="Players">
-          <option value="2">2 players</option><option value="3">3 players</option>
-          <option value="4" selected>4 players</option><option value="6">6 players</option>
-          <option value="8">8 players</option><option value="12">12 players</option>
-        </select>
-        <select id="map" aria-label="Map">
-          <option value="Mixed" selected>Map: mixed</option><option value="Rooms">Map: rooms</option>
-          <option value="Maze">Map: maze</option><option value="Cave">Map: cave</option>
-          <option value="Warehouse">Map: warehouse</option>
-        </select>
-        <select id="repair" aria-label="Generators"></select>
-      </div>
+  <h1>Zamlbie</h1>
+  <div id="menu" class="stack" hidden>
+    <div class="play">
+      <button id="play" class="green big tilted">Play</button>
+      <span id="waiting-players" class="tape yellow thin" hidden></span>
     </div>
     <div class="row">
-      <button id="practise">Alone</button>
-      <button id="learn">Help</button>
+      <button id="new">New game</button>
+      <button id="practise">Practice</button>
+      <button id="learn">How to play</button>
     </div>
   </div>
+  <p id="notice-line" class="lines"><span id="notice" class="tape yellow" role="alert">Loading…</span></p>
 </main>
+
+<div id="new-game" class="over" hidden>
+  <fieldset>
+    <legend>Players</legend>
+    <label><input type="radio" name="players" value="2"><span class="tape">2</span></label>
+    <label><input type="radio" name="players" value="3"><span class="tape">3</span></label>
+    <label><input type="radio" name="players" value="4" checked><span class="tape">4</span></label>
+    <label><input type="radio" name="players" value="6"><span class="tape">6</span></label>
+    <label><input type="radio" name="players" value="8"><span class="tape">8</span></label>
+    <label><input type="radio" name="players" value="12"><span class="tape">12</span></label>
+  </fieldset>
+  <fieldset>
+    <legend>Map</legend>
+    <label><input type="radio" name="map" value="Mixed" checked><span class="tape">Mixed</span></label>
+    <label><input type="radio" name="map" value="Rooms"><span class="tape">Rooms</span></label>
+    <label><input type="radio" name="map" value="Maze"><span class="tape">Maze</span></label>
+    <label><input type="radio" name="map" value="Cave"><span class="tape">Cave</span></label>
+    <label><input type="radio" name="map" value="Warehouse"><span class="tape">Warehouse</span></label>
+  </fieldset>
+  <div class="play">
+    <button id="create" class="green big tilted">Create</button>
+    <button id="back">Back</button>
+  </div>
+</div>
 <noscript>This game needs JavaScript.</noscript>
 <script src="client.js" defer></script>
 </body>

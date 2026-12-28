@@ -26,9 +26,9 @@ let reply reqd status response =
   Httpun.Reqd.respond_with_string reqd (Httpun.Response.create ~headers status) body
 ;;
 
-(** The same for a file, which is already compressed. Browsers ask each time whether they
+(** The same for a file, which may already be compressed. Browsers ask each time whether they
     have the last one, so that they never keep an old client for a new server. *)
-let reply_file reqd ~content_type file =
+let reply_file reqd ~content_type ~is_compressed file =
   let request : Httpun.Request.t = Httpun.Reqd.request reqd in
   let tag = Printf.sprintf "\"%s\"" (Digest.to_hex (Digest.string file)) in
   let is_known =
@@ -49,11 +49,11 @@ let reply_file reqd ~content_type file =
   else
     reply
       `OK
-      [ ("content-type", content_type);
-        ("content-encoding", "gzip");
-        ("content-length", string_of_int (String.length file));
-        ("x-content-type-options", "nosniff")
-      ]
+      ([ ("content-type", content_type);
+         ("content-length", string_of_int (String.length file));
+         ("x-content-type-options", "nosniff")
+       ]
+       @ if is_compressed then [ ("content-encoding", "gzip") ] else [])
       (if request.meth = `HEAD then "" else file)
 ;;
 

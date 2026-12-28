@@ -166,6 +166,7 @@ open struct
 
     type shown =
       | Scene of Scene.t * news option
+      | Waiting of Waiting.t
       | Standing of Standing.t
 
     type t =
@@ -225,7 +226,7 @@ open struct
       let before, old_news =
         match t.last with
         | Some (Scene (scene, news), _) -> (Some scene, news)
-        | Some (Standing _, _) | None -> (None, None)
+        | Some ((Standing _ | Waiting _), _) | None -> (None, None)
       in
       let scene = Scene.of_view ?before view in
       let panel =
@@ -244,6 +245,7 @@ open struct
       show t (Scene (scene, news))
     ;;
 
+    let show_waiting t waiting = show t (Waiting waiting)
     let show_standing t standing = show t (Standing standing)
 
     let redraw t =
@@ -253,7 +255,7 @@ open struct
             t.latest
             (match shown with
              | Scene _ -> (shown, Mtime.min_stamp)
-             | Standing _ -> last))
+             | Waiting _ | Standing _ -> last))
         t.last
     ;;
 
@@ -288,19 +290,40 @@ open struct
       if Latest.is_empty t.latest then animate t scene ~news ~elapsed
     ;;
 
-    let show_wait t (standing : Standing.t) ~elapsed =
+    (* Between games there is only text, and maybe seconds that go by. *)
+    let show_text t (next : Waiting.t) lines ~elapsed =
       let waited = Float.to_int (elapsed ()) in
-      render_text
-        t.drawing
-        t.terminal
-        (Recap.result standing
-         @ [ ""; Recap.score standing; "" ]
-         @ [ Recap.others standing ~waited;
-             (if standing.is_ready
-              then "Waiting for the others"
-              else "ENTER to play again")
-           ]
-         @ [ ""; t.status ])
+      render_text t.drawing t.terminal (lines ~waited @ [ ""; t.status ]);
+      if Option.is_some next.starts_in
+      then (
+        Eio.Time.Mono.sleep t.clock 0.25;
+        if Latest.is_empty t.latest then redraw t)
+    ;;
+
+    let lines_before_first waiting ~waited =
+      [ Waiting.first_game waiting ~waited;
+        (if waiting.is_ready
+         then "You are ready"
+         else if Waiting.can_ask waiting
+         then "ENTER to start now"
+         else "")
+      ]
+    ;;
+
+    let lines_after (standing : Standing.t) ~waited =
+      let group { Recap.count; word; _ } =
+        Printf.sprintf "%d %s" count (String.lowercase_ascii word)
+      in
+      [ Recap.title standing; String.concat ", " (List.map group (Recap.groups standing)) ]
+      @ Option.to_list (Recap.catches standing)
+      @ (match Recap.gain standing with
+         | Some gain -> [ ""; gain ]
+         | None -> [])
+      @ Option.to_list (Recap.total standing)
+      @ [ "";
+          Waiting.next_game standing.next ~waited;
+          (if standing.next.is_ready then "Waiting for the others" else "ENTER to play again")
+        ]
     ;;
 
     (* Never returns. *)
@@ -312,11 +335,8 @@ open struct
       in
       (match shown with
        | Scene (scene, news) -> animate t scene ~news ~elapsed
-       | Standing ({ starts_in = None; _ } as standing) -> show_wait t standing ~elapsed
-       | Standing ({ starts_in = Some _; _ } as standing) ->
-         show_wait t standing ~elapsed;
-         Eio.Time.Mono.sleep t.clock 0.25;
-         if Latest.is_empty t.latest then redraw t);
+       | Waiting waiting -> show_text t waiting (lines_before_first waiting) ~elapsed
+       | Standing standing -> show_text t standing.next (lines_after standing) ~elapsed);
       draw t
     ;;
   end
@@ -338,7 +358,7 @@ open struct
     match Eio.Stream.take events with
     | `Key (`Arrow move, _) -> Command (Move move)
     | `Key (`ASCII ' ', _) -> Command Act
-    | `Key (`Enter, _) -> Command Play_again
+    | `Key (`Enter, _) -> Command Ready
     | `Key (`Escape, []) | `Key (`ASCII 'C', [ `Ctrl ]) -> Command Quit
     | `Resize -> Resize
     | _ -> next_key events
@@ -352,6 +372,9 @@ open struct
       let screen = Screen.create ~env ~status terminal in
       let rec show_updates () =
         match receive conn Protocol.Playing with
+        | Received (Waiting waiting) ->
+          Screen.show_waiting screen waiting;
+          show_updates ()
         | Received (Update view) ->
           Screen.show_view screen view;
           show_updates ()
@@ -361,7 +384,7 @@ open struct
         | Closed ->
           (match screen.last with
            | Some (Standing _, _) -> Left_out
-           | Some (Scene _, _) | None -> Disconnected)
+           | Some ((Scene _ | Waiting _), _) | None -> Disconnected)
         | Broken reason -> Failed reason
       in
       let rec send_commands () =
@@ -451,13 +474,14 @@ let offline_game ~env config =
           Eio.Time.Mono.sleep clock config.tick_delta;
           Practice.tick practice;
           play ()
+        | Waiting _ -> wait ()
         | Game_over standing ->
           Screen.show_standing screen standing;
           wait ()
       and wait () =
         match Practice.now practice with
         | Update _ -> play ()
-        | Game_over _ ->
+        | Waiting _ | Game_over _ ->
           Latest.await again;
           wait ()
       in

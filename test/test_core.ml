@@ -883,11 +883,11 @@ let test_board () =
             (t, [])
             commands
         in
-        let all = [ Protocol.Move `Up; Act; Quit; Play_again ] in
+        let all = [ Protocol.Move `Up; Act; Quit; Ready ] in
         check "there is no panel" (play none all ~now:0. = (none, all));
         let there = next none (Some panel) ~now:10. in
         check "closed" ((not (is_open there)) && look there ~now:10. = None);
-        let others = [ Protocol.Move `Up; Quit; Play_again ] in
+        let others = [ Protocol.Move `Up; Quit; Ready ] in
         check "it is only there" (play there others ~now:10. = (there, others));
         let inside, sent = play there [ Act ] ~now:10. in
         check "open" (is_open inside && sent = []);
@@ -1056,6 +1056,7 @@ let test_lesson () =
     and before = ref None in
     let rec go () =
       match Practice.now practice with
+      | Waiting _ -> failwith "nobody to wait for"
       | Game_over { result; _ } -> result.fate
       | Update view ->
         incr ticks;
@@ -2273,6 +2274,7 @@ let test_lifecycle () =
   let abandoned = ref 0
   and rounds = ref 0
   and left_out = ref 0
+  and hurried = ref 0
   and turns = ref 0 in
   for _ = 1 to 3000 do
     let config = { (random_config ()) with max_player_count = 2 + int 3; time_limit = 6 } in
@@ -2284,13 +2286,17 @@ let test_lifecycle () =
       check "no duplicates" (List.length (List.sort_uniq compare here) = count);
       check "seats" (count <= seats);
       match t.phase with
-      | Lobby { ready; resting; needed } ->
+      | Lobby { ready; resting } ->
         check "who is there" (List.sort compare here = List.sort compare (ready @ resting));
-        check "needed" (needed = if t.round = 0 then seats else 2);
-        check "waits for something" (resting <> [] || List.length ready < needed);
+        let is_enough =
+          if t.round = 0 then ready <> [] && count >= 2 else List.length ready >= 2
+        in
+        check "waits for something" (resting <> [] || not is_enough);
+        check "nobody hurries whoever comes second" (t.round > 0 || count > 1 || ready = []);
+        check "a free seat, at first" (t.round > 0 || count < seats);
         check "abandoned when empty" (count > 0 || t.round = 0);
         check "full" (Lifecycle.is_full t = (count = seats));
-        check "can start" (Lifecycle.can_start t = (List.length ready >= needed))
+        check "can start" (Lifecycle.can_start t = is_enough)
       | Running { game; here } ->
         check "someone is there" (count > 0);
         check
@@ -2351,20 +2357,29 @@ let test_lifecycle () =
           check "expires" ((next = Abandon) = (players t = [] || t.round > 0));
           continue next
         | 3, Lobby { ready; _ } when int 3 = 0 ->
-          let next = Lifecycle.start_without_resting ~rng t in
+          let next = Lifecycle.stop_waiting ~rng t in
           (match next with
            | Start next ->
-             incr left_out;
-             check "only those" (List.sort compare (players next) = List.sort compare ready)
+             let chosen =
+               if t.round = 0
+               then players t
+               else (
+                 incr left_out;
+                 ready)
+             in
+             if t.round = 0 then incr hurried;
+             check "only those" (List.sort compare (players next) = List.sort compare chosen)
            | Stay _ -> check "too few" (not (Lifecycle.can_start t))
            | Abandon -> failwith "abandoned by starting");
           continue next
         | _, Lobby { ready; resting; _ } ->
-          let next = Lifecycle.play_again ~rng t id in
+          let next = Lifecycle.get_ready ~rng t id in
           (match next with
            | Stay { phase = Lobby lobby; _ } ->
              let is_ready = List.mem id lobby.ready in
-             check "ready" (is_ready = (List.mem id ready || List.mem id resting))
+             let is_alone = t.round = 0 && List.length (players t) < 2 in
+             check "ready"
+               (is_ready = ((not is_alone) && (List.mem id ready || List.mem id resting)))
            | Start _ -> check "the last to be ready" (resting = [ id ])
            | Abandon -> failwith "abandoned by playing");
           continue next
@@ -2376,13 +2391,17 @@ let test_lifecycle () =
     go (Lifecycle.create (rules config)) ~last:[] 100
   done;
   check
-    (Printf.sprintf "explored: %d %d %d %d" !abandoned !rounds !left_out !turns)
-    (List.for_all (fun count -> !count > 100) [ abandoned; rounds; left_out; turns ])
+    (Printf.sprintf "explored: %d %d %d %d %d" !abandoned !rounds !left_out !hurried !turns)
+    (List.for_all (fun count -> !count > 100) [ abandoned; rounds; left_out; hurried; turns ])
 ;;
 
 let test_protocol () =
-  let rules = rules open_field in
-  let view = Game.waiting_view (Game.canvas ()) rules in
+  let view =
+    let practice = Practice.start ~rng (rules open_field) in
+    match Practice.now practice with
+    | Update view -> view
+    | Waiting _ | Game_over _ -> failwith "it starts at once"
+  in
   let open Protocol in
   let same phase event =
     check "decoded as encoded" (decode phase (encode event) = Ok event)
@@ -2390,9 +2409,12 @@ let test_protocol () =
   let result =
     { Game.fate = Escaped; escaped = 0; infected = 999; left_behind = 256; catches = 3 }
   in
+  let waiting =
+    { Waiting.here = 1000; seats = 1001; ready = 999; is_ready = true; starts_in = Some 0 }
+  in
+  let unhurried = { waiting with is_ready = false; starts_in = None } in
   let standing =
-    { Standing.result; round = 2; points = 5; best = 700; here = 1000; ready = 999;
-      is_ready = true; starts_in = Some 0 }
+    { Standing.result; round = 2; points = 5; best = 700; next = waiting }
   in
   same Joining (Joined 7);
   same Joining (Rejected "Game not found!");
@@ -2402,9 +2424,14 @@ let test_protocol () =
     (fun fate ->
       let result = { result with fate } in
       same Playing (Game_over { standing with result });
-      same Playing (Game_over { standing with result; is_ready = false; starts_in = None }))
+      same Playing (Game_over { standing with result; next = unhurried }))
     [ Escaped; Infected; Left_behind; First_zombie ];
   let refused phase message = check message (Result.is_error (decode phase message)) in
+  same Playing (Waiting waiting);
+  same Playing (Waiting unhurried);
+  refused Joining (encode (Waiting waiting));
+  refused Playing (encode (Waiting waiting) ^ "\000");
+  refused Playing "Wx\000\000\000\000\000\000\000\000";
   refused Joining (encode (Update view));
   let over = encode (Game_over standing) in
   refused Joining over;
@@ -2417,17 +2444,17 @@ let test_protocol () =
   List.iter
     (fun command ->
       check "command" (decode_command (encode_command command) = Some command))
-    [ Move `Up; Move `Down; Move `Left; Move `Right; Act; Play_again; Quit ];
+    [ Move `Up; Move `Down; Move `Left; Move `Right; Act; Ready; Quit ];
   List.iter (fun text -> check "not a command" (decode_command text = None)) [ ""; "x"; "uu" ];
   (* Random bytes never raise. *)
   for _ = 1 to 20_000 do
     let message =
-      String.init (int 24) (fun i -> if i = 0 then "JRUG".[int 4] else Char.chr (int 17))
+      String.init (int 24) (fun i -> if i = 0 then "JRUGW".[int 5] else Char.chr (int 17))
     in
     ignore (decode Joining message);
     match decode Playing message with
     | Ok (Update view) -> View.iter view ~f:(fun ~x:_ ~y:_ _ -> ())
-    | Ok (Game_over _) | Error _ -> ()
+    | Ok (Waiting _ | Game_over _) | Error _ -> ()
   done
 ;;
 

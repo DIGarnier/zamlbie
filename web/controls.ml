@@ -139,7 +139,7 @@ include (struct
         | "Space", None ->
           Dom.preventDefault event;
           if is_first then press_space t
-        | ("Enter" | "NumpadEnter"), None -> if is_first then t.send Play_again
+        | ("Enter" | "NumpadEnter"), None -> if is_first then t.send Ready
         | "Escape", None -> t.send Quit
         | _, None -> ()));
     on window "keyup" (fun event ->

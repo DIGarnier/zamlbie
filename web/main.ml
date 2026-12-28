@@ -7,10 +7,10 @@ open struct
   let window = Dom_html.window
 
   type session =
+    | Looking  (** For a game to join. *)
     | Online of Remote.Seat.t
     | Alone of Practice.t
     | Learning of Practice.t * Page.choice option  (** With what they wanted to play. *)
-    | Nobody_plays of Practice.t  (** Behind the menu, for it to look like the game. *)
 
   type t =
     { stage : Stage.t;
@@ -21,7 +21,8 @@ open struct
       mutable number : int;
       mutable link : string option;
       mutable scene : Scene.t option;
-      mutable standing : (Standing.t * float) option;
+      (* What they wait for when there is no scene, and since when. *)
+      mutable waits : ([ `Before_first of Waiting.t | `After of Standing.t ] * float) option;
       mutable board : Board.t;
       mutable pace : Pace.t;
       quality : Quality.t
@@ -31,73 +32,88 @@ open struct
     ignore (Dom_html.setTimeout f (1000. *. seconds) : Dom_html.timeout_id_safe)
   ;;
 
-  let show_view t view ~is_played =
+  let resize t =
+    let ratio = Js.to_float window##.devicePixelRatio *. Quality.scale t.quality in
+    let size length = Int.max 1 (Float.to_int (Float.round (float length *. ratio))) in
+    let width = size t.canvas##.clientWidth
+    and height = size t.canvas##.clientHeight in
+    if width <> t.canvas##.width || height <> t.canvas##.height
+    then (
+      t.canvas##.width := width;
+      t.canvas##.height := height)
+  ;;
+
+  let show_view t view =
     let now = Controls.now () in
     let before = t.scene in
     let scene = Scene.of_view ?before view in
     let is_next =
       Option.fold before ~none:false ~some:(fun before -> Scene.is_next ~before scene)
     in
-    t.scene <- Some scene;
-    t.standing <- None;
-    Stage.show t.stage scene ~is_next ~now ~duration:(Pace.next_view t.pace ~now);
-    if is_played
+    if Option.is_none before
     then (
-      let panel =
-        match (Scene.status scene).task with
-        | Panel panel -> Some panel
-        | No_task | Breaker _ -> None
-      in
-      t.board <- Board.next t.board panel ~now;
-      Page.show_status scene ~link:t.link;
-      (match t.session with
-       | Some (Learning (practice, _)) ->
-         Page.show_lesson
-           (Practice.lesson practice)
-           ~repair:(Page.repair ())
-           ~can_act:(Option.is_some (News.action scene))
-       | Some (Online _ | Alone _ | Nobody_plays _) | None ->
-         Option.iter Page.show_news (News.between before scene));
-      Option.iter Controls.next_view t.controls)
+      Page.show_game ();
+      (* It had no size until now. *)
+      resize t);
+    t.scene <- Some scene;
+    t.waits <- None;
+    Stage.show t.stage scene ~is_next ~now ~duration:(Pace.next_view t.pace ~now);
+    let panel =
+      match (Scene.status scene).task with
+      | Panel panel -> Some panel
+      | No_task | Breaker _ -> None
+    in
+    t.board <- Board.next t.board panel ~now;
+    Page.show_status scene;
+    (match t.session with
+     | Some (Learning (practice, _)) ->
+       Page.show_lesson
+         (Practice.lesson practice)
+         ~repair:Rules.default_config.repair
+         ~can_act:(Option.is_some (News.action scene))
+     | Some (Looking | Online _ | Alone _) | None ->
+       Option.iter Page.show_news (News.between before scene));
+    Option.iter Controls.next_view t.controls
+  ;;
+
+  let wait t what =
+    t.scene <- None;
+    t.board <- Board.none;
+    Stage.hide t.stage;
+    t.waits <- Some (what, Controls.now ())
   ;;
 
   let show_event t (event : Protocol.playing Protocol.event) =
     match event with
-    | Update view -> show_view t view ~is_played:true
+    | Update view -> show_view t view
+    | Waiting waiting ->
+      wait t (`Before_first waiting);
+      Page.show_waiting (Some waiting) ~link:t.link
     | Game_over standing ->
-      t.scene <- None;
-      t.board <- Board.none;
+      wait t (`After standing);
       (match t.session with
        | Some (Learning (_, next)) ->
          Page.Memory.learned ();
          Page.show_learned
            ~escaped:(standing.result.fate = Escaped)
            ~goes_on:(Option.is_some next)
-       | Some (Online _ | Alone _ | Nobody_plays _) | None ->
-         t.standing <- Some (standing, Controls.now ());
-         Page.show_recap standing ~waited:0)
+       | Some (Looking | Online _ | Alone _) | None -> Page.show_recap standing)
   ;;
 
   let start t session ~link ~tick =
     t.number <- t.number + 1;
-    t.session <- Some session;
+    t.session <- session;
     t.link <- link;
     t.scene <- None;
-    t.standing <- None;
+    t.waits <- None;
     t.board <- Board.none;
     t.pace <- Pace.create ~tick;
     Stage.hide t.stage;
-    let is_played =
-      match session with
-      | Online _ | Alone _ | Learning _ -> true
-      | Nobody_plays _ -> false
-    in
-    if is_played then Page.show_game ();
-    Option.iter (Controls.turn ~on:is_played) t.controls
+    Option.iter (Controls.turn ~on:(Option.is_some session)) t.controls
   ;;
 
   (* Makes time go by for a game without a server. *)
-  let rec keep_going t practice ~number ~tick ~next ~show =
+  let rec keep_going t practice ~number ~tick ~next =
     let now = Controls.now () in
     let next = Float.max now (next +. tick) in
     after (next -. now) (fun () ->
@@ -106,9 +122,9 @@ open struct
         (match Practice.now practice with
          | Update _ ->
            Practice.tick practice;
-           show (Practice.now practice)
-         | Game_over _ -> ());
-        keep_going t practice ~number ~tick ~next ~show))
+           show_event t (Practice.now practice)
+         | Waiting _ | Game_over _ -> ());
+        keep_going t practice ~number ~tick ~next))
   ;;
 
   let step : Game.move -> int * int = function
@@ -118,70 +134,62 @@ open struct
     | `Right -> (1, 0)
   ;;
 
-  (* Someone who goes straight ahead behind the menu, and turns when they have to, or for no
-     reason. *)
-  let wander scene ~last =
-    let is_free move =
-      let x, y = step move in
-      match Scene.ground scene ~x ~y with
-      | Some (Floor | Shelf) -> true
-      | Some _ | None -> false
-    in
-    match List.filter is_free [ `Up; `Down; `Left; `Right ] with
-    | [] -> last
-    | _ when is_free last && Random.int 6 > 0 -> last
-    | free -> List.nth free (Random.int (List.length free))
+  let start_alone t practice session =
+    let tick = Rules.default_config.tick_delta in
+    start t (Some session) ~link:None ~tick;
+    show_event t (Practice.now practice);
+    keep_going t practice ~number:t.number ~tick ~next:(Controls.now ())
   ;;
 
-  let start_practice t ~is_played =
-    let config = { Rules.default_config with repair = Page.repair () } in
-    match Rules.validate config with
+  let start_practice t =
+    match Rules.validate Rules.default_config with
     | Error reason -> failwith reason
     | Ok rules ->
-      let practice = Practice.start ~rng:(Random.State.make_self_init ()) rules
-      and tick = config.tick_delta in
-      start t (if is_played then Alone practice else Nobody_plays practice) ~link:None ~tick;
-      let going = ref `Right in
-      let show (event : _ Protocol.event) =
-        match event with
-        | _ when is_played -> show_event t event
-        | Update view ->
-          show_view t view ~is_played:false;
-          Option.iter
-            (fun scene ->
-              going := wander scene ~last:!going;
-              Practice.obey practice (Move !going))
-            t.scene
-        | Game_over _ -> Practice.obey practice Play_again
-      in
-      show (Practice.now practice);
-      keep_going t practice ~number:t.number ~tick ~next:(Controls.now ()) ~show
+      let practice = Practice.start ~rng:(Random.State.make_self_init ()) rules in
+      start_alone t practice (Alone practice)
   ;;
 
   let start_lesson t ~next =
-    let practice = Practice.start_lesson (Page.repair ())
-    and tick = Rules.default_config.tick_delta in
-    start t (Learning (practice, next)) ~link:None ~tick;
-    let show = show_event t in
-    show (Practice.now practice);
-    keep_going t practice ~number:t.number ~tick ~next:(Controls.now ()) ~show
+    let practice = Practice.start_lesson Rules.default_config.repair in
+    start_alone t practice (Learning (practice, next))
   ;;
 
   (* Free hosts stop servers that nobody uses. *)
   let waking_up = "Waking up the server. This can take a minute…"
+
+  let tick = Rules.default_config.tick_delta
+
+  (* There is something to wait for if [is_done] is still false after a while. *)
+  let explain_delay t ~is_done explain =
+    let number = t.number in
+    after 3. (fun () -> if t.number = number && not (is_done ()) then explain ())
+  ;;
+
+  (* The one that is about to start, as far as anyone can tell. *)
+  let best_lobby (lobbies : Game_t.lobby_info list) =
+    List.fold_left
+      (fun best (lobby : Game_t.lobby_info) ->
+        match best with
+        | Some (best : Game_t.lobby_info) when best.current_players >= lobby.current_players ->
+          Some best
+        | Some _ | None -> Some lobby)
+      None
+      lobbies
+  ;;
 
   let rec go_home ?notice t =
     (match t.session with
      | Some (Online seat) -> Remote.Seat.leave seat
      (* They have seen enough of it. *)
      | Some (Learning _) -> Page.Memory.learned ()
-     | Some (Alone _ | Nobody_plays _) | None -> ());
+     | Some (Looking | Alone _) | None -> ());
     Page.forget_link ();
-    start_practice t ~is_played:false;
+    start t None ~link:None ~tick;
     Page.show_home ?notice ();
-    list_games t ~number:t.number
+    look_at_lobbies t ~number:t.number ~notice:(Option.value notice ~default:"")
 
-  and list_games t ~number =
+  (* The notice that they come home with stays until there is a more pressing one. *)
+  and look_at_lobbies t ~number ~notice =
     if t.number = number
     then (
       let is_answered = ref false in
@@ -190,14 +198,31 @@ open struct
         if t.number = number
         then (
           (match answer with
-           | Ok lobbies -> Page.show_lobbies lobbies (choose t)
-           | Error reason -> Page.show_no_lobbies reason);
-          after 2. (fun () -> list_games t ~number)));
-      after 3. (fun () ->
-        if t.number = number && not !is_answered then Page.show_no_lobbies waking_up))
+           | Ok lobbies ->
+             Page.show_notice notice;
+             Page.show_waiting_players
+               (Option.fold (best_lobby lobbies) ~none:0 ~some:(fun lobby ->
+                  lobby.Game_t.current_players))
+           | Error reason ->
+             Page.show_notice reason;
+             Page.show_waiting_players 0);
+          after 2. (fun () -> look_at_lobbies t ~number ~notice)));
+      explain_delay t ~is_done:(fun () -> !is_answered) (fun () -> Page.show_notice waking_up))
+  ;;
 
-  and join t game =
-    let number = t.number + 1 in
+  let look t ~text =
+    start t (Some Looking) ~link:None ~tick;
+    Page.show_waiting None ~text ~link:None;
+    explain_delay
+      t
+      ~is_done:(fun () -> Option.is_some t.scene || Option.is_some t.waits)
+      (fun () -> Page.show_waiting None ~text:waking_up ~link:None)
+  ;;
+
+  (* [if_refused] is told why the player couldn't get in. *)
+  let join t game ~if_refused =
+    look t ~text:"Joining…";
+    let number = t.number in
     let is_there () = t.number = number in
     let seat =
       Remote.Seat.join
@@ -205,64 +230,83 @@ open struct
         ~on_event:(fun event -> if is_there () then show_event t event)
         ~on_end:(fun ending ->
           if is_there ()
-          then
-            go_home
-              t
-              ~notice:
-                (match ending with
-                 | Refused reason | Lost reason -> reason
-                 | Left_out -> "The others went on without you, or nobody played for too long."))
+          then (
+            match ending with
+            | Refused reason -> if_refused reason
+            | Lost reason -> go_home t ~notice:reason
+            | Left_out ->
+              go_home t ~notice:"The others went on without you, or nobody played for too long."))
     in
-    let tick = Rules.default_config.tick_delta in
-    start t (Online seat) ~link:(Some (Page.link_to game)) ~tick;
-    after 3. (fun () ->
-      if is_there () && Option.is_none t.scene && Option.is_none t.standing
-      then Page.show_news waking_up)
+    t.session <- Some (Online seat);
+    t.link <- Some (Page.link_to game)
+  ;;
+
+  let create t config =
+    look t ~text:"Opening a game…";
+    let number = t.number in
+    Remote.create_game config (fun answer ->
+      if t.number = number
+      then (
+        match answer with
+        | Ok game -> join t game ~if_refused:(fun reason -> go_home t ~notice:reason)
+        | Error reason -> go_home t ~notice:reason))
+  ;;
+
+  (* With others if there are any, or else in a new game for them to find. *)
+  let play_with_anyone t =
+    look t ~text:"Looking for a game…";
+    let number = t.number in
+    let create _ = create t { Rules.default_config with max_player_count = 4 } in
+    Remote.list_lobbies (fun answer ->
+      if t.number = number
+      then (
+        match Result.map best_lobby answer with
+        (* It may have started since. *)
+        | Ok (Some { game_id; _ }) -> join t game_id ~if_refused:create
+        | Ok None -> create ()
+        | Error reason -> go_home t ~notice:reason))
+  ;;
+
+  let play t : Page.choice -> unit = function
+    | Play -> play_with_anyone t
+    | Practise -> start_practice t
+    | Join game -> join t game ~if_refused:(fun reason -> go_home t ~notice:reason)
+    | Create config -> create t config
+  ;;
 
   (* Nobody plays without having seen the lesson, or skipped it. *)
-  and choose t choice =
+  let choose t choice =
     if Page.Memory.has_learned () then play t choice else start_lesson t ~next:(Some choice)
+  ;;
 
-  and go_on t =
+  let go_on t =
     match t.session with
     | Some (Learning (_, next)) ->
       Page.Memory.learned ();
       Option.fold next ~none:(fun () -> go_home t) ~some:(fun choice () -> play t choice) ()
-    | Some (Online _ | Alone _ | Nobody_plays _) | None -> ()
-
-  and play t : Page.choice -> unit = function
-    | Practise -> start_practice t ~is_played:true
-    | Join game -> join t game
-    | Create config ->
-      let number = t.number in
-      Remote.create_game config (fun answer ->
-        if t.number = number
-        then (
-          match answer with
-          | Ok game -> join t game
-          | Error reason -> Page.show_home ~notice:reason ()))
+    | Some (Looking | Online _ | Alone _) | None -> ()
   ;;
 
   let learn t =
     let next =
       match t.session with
       | Some (Learning (_, next)) -> next
-      | Some (Online _ | Alone _ | Nobody_plays _) | None -> None
+      | Some (Looking | Online _ | Alone _) | None -> None
     in
     start_lesson t ~next
   ;;
 
   let obey t (command : Protocol.command) =
     match (command, t.session) with
-    | Play_again, Some (Learning _) -> if Option.is_none t.scene then go_on t
+    | Ready, Some (Learning _) -> if Option.is_none t.scene then go_on t
     | Quit, _ -> go_home t
     | command, Some (Online seat) -> Remote.Seat.send seat command
     | command, Some (Alone practice | Learning (practice, _)) ->
       Practice.obey practice command;
-      (match (command, t.standing) with
-       | Play_again, Some _ -> show_event t (Practice.now practice)
+      (match (command, t.waits) with
+       | Ready, Some _ -> show_event t (Practice.now practice)
        | _ -> ())
-    | _, (Some (Nobody_plays _) | None) -> ()
+    | _, (Some Looking | None) -> ()
   ;;
 
   let change t f =
@@ -296,28 +340,15 @@ open struct
     | _ -> still
   ;;
 
-  let resize t =
-    let ratio = Js.to_float window##.devicePixelRatio *. Quality.scale t.quality in
-    let size length = Int.max 1 (Float.to_int (Float.round (float length *. ratio))) in
-    let width = size t.canvas##.clientWidth
-    and height = size t.canvas##.clientHeight in
-    if width <> t.canvas##.width || height <> t.canvas##.height
-    then (
-      t.canvas##.width := width;
-      t.canvas##.height := height)
-  ;;
-
   let rec draw_frames t =
     let draw now =
       (* All that is drawn is for this moment, whenever it is computed. *)
       let now = Js.to_float now /. 1000. in
-      if Quality.measure t.quality ~now then resize t;
-      Stage.draw t.stage ~now ~leans:(leans t);
-      Page.show_plan
-        (match (t.scene, t.session) with
-         | Some scene, Some (Online _ | Alone _ | Learning _) ->
-           News.plan scene ~board:t.board ~now
-         | _ -> None);
+      if Option.is_some t.scene
+      then (
+        if Quality.measure t.quality ~now then resize t;
+        Stage.draw t.stage ~now ~leans:(leans t));
+      Page.show_plan (Option.bind t.scene (News.plan ~board:t.board ~now));
       draw_frames t
     in
     ignore
@@ -328,11 +359,9 @@ open struct
   (* Someone waits for the last ones: it takes fewer and fewer seconds. *)
   let rec count_down t =
     Option.iter
-      (fun ((standing : Standing.t), since) ->
-        if Option.is_some standing.starts_in
-        then
-          Page.show_recap standing ~waited:(Float.to_int (Controls.now () -. since)))
-      t.standing;
+      (fun (what, since) ->
+        Page.count_down what ~waited:(Float.to_int (Controls.now () -. since)))
+      t.waits;
     after 0.5 (fun () -> count_down t)
   ;;
 
@@ -344,7 +373,7 @@ open struct
     | Some stage ->
       let t =
         { stage; canvas; controls = None; session = None; number = 0; link = None;
-          scene = None; standing = None; board = Board.none; pace = Pace.create ~tick:Rules.default_config.tick_delta;
+          scene = None; waits = None; board = Board.none; pace = Pace.create ~tick:Rules.default_config.tick_delta;
           quality = Quality.create () }
       in
       let controls =
@@ -358,7 +387,7 @@ open struct
       t.controls <- Some controls;
       Page.on_choice (choose t);
       Page.on_leave (fun () -> go_home t);
-      Page.on_play_again (fun () -> obey t Play_again);
+      Page.on_ready (fun () -> obey t Ready);
       Page.on_act (fun () -> act t);
       Page.on_plan ~pull:(fun () -> press t Act) ~press:(touch t);
       Page.on_lesson ~learn:(fun () -> learn t) ~go_on:(fun () -> go_on t);
@@ -367,7 +396,6 @@ open struct
       := Dom_html.handler (fun _ ->
         resize t;
         Js._true);
-      resize t;
       let follow_link () =
         match Page.linked_game () with
         | Some game -> choose t (Join game)
