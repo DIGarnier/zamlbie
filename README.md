@@ -3,10 +3,12 @@
 ## Overview
 Zamlbie is a networked multiplayer zombie infection game written in OCaml, for terminals and browsers. Humans repair generators to open the way out of a multi-level building, while zombies hunt them down. The game leverages ATD for type definitions and a multicore [OxCaml](https://oxcaml.org) stack — Eio for structured concurrency, httpun for the RESTful API and httpun-ws for WebSocket connections — featuring dedicated server/client architecture.
 
-![Demo of Zamlbie gameplay](img/demo.gif)
+![Zombies run after a human, under the bloody sign of the game](web/art/title-wide.webp)
+
+Play it now, in a browser: <https://digarnier.github.io/zamlbie/>
 
 ## Features
-- **Multiplayer Gameplay**: Join existing games or create custom ones
+- **Multiplayer Gameplay**: Join whoever waits, or create a game of your own for up to 12
 - **Dual Roles**: Play as humans trying to get out or zombies attempting to infect them
 - **Multi-level Environment**: Navigate through multiple floors with various obstacles and strategies
 - **Customizable Settings**: Configure game parameters like map size, view distances, and time limits
@@ -81,9 +83,14 @@ fades into the dark, and what is remembered.
 - `Quality` draws fewer pixels if the graphics card is too slow for all of them.
 
 All that is written is on strips of label tape: no panels, no borders, and as few words as
-can be. `News.labels` and `News.way` say what is on them, and their tone gives the colour.
+can be. `News.labels` and `News.plan` say what is on them, and their tone gives the colour.
 The letters are drawn as dots in `web/font/glyphs.txt`. After a change there,
 `python3 web/font/make.py` puts the font in the page again.
+
+`Backdrop` shows the scenes behind the menu and at the end of a game: a still picture at
+first, then the same one moving, unless the player prefers less motion. The programs in
+`web/art/make` draw them all, body by body, wide for computers and tall for phones. After a
+change there, `python3 web/art/make/scenes.py` makes them again. It needs numpy and Pillow.
 
 A frame takes less than a millisecond of JavaScript. `test/test_browser.ml` checks that
 people walk evenly even if updates don't come so, and `web/test` that a game is exactly the
@@ -177,9 +184,10 @@ Every message is a byte telling what it is, followed by its content
 | `J` id | joined, with this player id (decimal) |
 | `R` text | rejected, with the reason: the game started or ended while the player was connecting. Those who come later get an HTTP error, 409 or 404, instead of a websocket |
 | `U` floor motion status cells | what the player sees: the floor, how far they went in x and y since their last update (two signed 16 bit numbers; in the first update of a game, -32768 plus their place in the pattern of lights and stains, then the seed of the game), the status, then 3 bytes per visible cell, its x and y relative to the player (signed) and its tile, then the same for each visible player, who hides nothing (`lib/core/view.ml`) |
-| `G` standing | game over: what became of the player (`E`scaped, `I`nfected, `L`eft behind, or first `Z`ombie), whether they are ready for the next game (`R` or `-`), then 10 numbers of 16 bits: how many escaped, were infected and were left behind, how many humans the player caught, the games played, their points, the most points anyone has, how many players are there, how many are ready, and in how many seconds the next game starts (65535 if it waits). Sent again when any of it changes. A `U` means that the next game has started |
+| `W` waiting | what the first game waits for, in 9 bytes: whether the player is ready (`R` or `-`), then 4 numbers of 16 bits: how many are there, for how many seats, how many are ready, and in how many seconds the game starts (65535 if it waits for someone). Sent again when any of it changes. A `U` means that it has started |
+| `G` standing | game over: what became of the player (`E`scaped, `I`nfected, `L`eft behind, or first `Z`ombie), then 7 numbers of 16 bits: how many escaped, were infected and were left behind, how many humans the player caught, the games played, their points, and the most points anyone has. Then what the next game waits for, as in `W` |
 
-The status is what players know besides what they see, in 14 bytes: whether they wait, play or
+The status is what players know besides what they see, in 14 bytes: whether they play or
 watch, the generators to repair, how close danger is, which way noise comes from, the seconds left
 (16 bits), the tile they stand on, how many humans they caught, in how many seconds the
 daylight gets them out, what they smell, and the breaker or the whole panel in front of them (4
@@ -188,8 +196,8 @@ danger is only a number from 0 to 3, noise is in one of 8 directions, sometimes 
 staircase, and a scent is one of 6.
 
 The client sends `u`, `d`, `l` or `r` to move, `b` to pull a breaker, drop a
-shelf or lunge, `w` and a number to say how the panel in front of them is now, `p` to play
-again and `q` to quit.
+shelf or lunge, `w` and a number to say how the panel in front of them is now, `p` to
+play as soon as others want to and `q` to quit.
 
 `test/test_fuzz.ml` checks that arbitrary bytes are either refused or are the only
 encoding of a valid message.
@@ -251,8 +259,10 @@ dune exec client -- test
 
 ### In a browser
 Open <https://digarnier.github.io/zamlbie/>, or the address of a server of your own, such as
-<http://localhost:7777>. Whoever creates a game gets a
-link to send to the others. On a phone, drag a finger anywhere to walk.
+<http://localhost:7777>. *Play*
+joins those who wait for others, or opens a game for them to come. Whoever waits gets a link
+to send to friends. *How to play* is a short lesson, which starts by itself the first time.
+On a phone, drag a finger anywhere to walk.
 
 The server only has the page if it was built where js_of_ocaml is installed:
 ```bash
@@ -263,7 +273,7 @@ opam install js_of_ocaml js_of_ocaml-ppx
 - Use arrow keys to move your character, or WASD in a browser
 - Press SPACE to drop the shelf next to you, behind you if you are clever. As a zombie, to
   lunge
-- Press ENTER after a game to play again
+- Press ENTER to start without waiting for a full game, and after a game to play again
 - Press ESC or Ctrl-C to exit the game at any time
 
 ### Game Customization
@@ -311,7 +321,7 @@ docker run -p 8080:8080 \
 
 [GitHub Actions](.github/workflows/ci.yml) runs all the tests for every push. It also builds
 the image of the server, and [tries it](.github/smoke-test.sh) with as little CPU and memory
-as Render's free plan has, then joins a game with a browser.
+as Render's free plan has: someone joins a game, and a browser opens the page.
 
 [Render](https://render.com) then builds and runs what reaches `main` and passes. Its
 service has *Auto-Deploy* set to *After CI Checks Pass*. Its settings are in
@@ -456,6 +466,11 @@ closes when it is solved. The game goes on around it all the while.
 Panels are all the same for the server, the protocol and what draws them. A new puzzle is a
 module of type `Puzzle.S` (`lib/core/puzzle.ml`), such as `Wiring`, a line in the list of
 `Panel`, and its name in `game.atd` and `Repair`.
+
+### Starting
+
+A game starts when it is full. From two players on, anyone can ask to start now: it does 10
+seconds later, for others to have a chance to come, or at once if they all ask.
 
 ### Playing again
 

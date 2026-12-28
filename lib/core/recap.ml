@@ -10,7 +10,7 @@ let title ({ result = { fate; escaped; infected; left_behind; _ }; _ } : Standin
   | Escaped -> "You escaped!"
   | Infected -> "Infected!"
   | Left_behind -> "Trapped!"
-  | First_zombie when escaped = 0 -> "All caught!"
+  | First_zombie when escaped = 0 -> "None got out!"
   | First_zombie when infected + left_behind = 0 -> "They all got away"
   | First_zombie -> "Some got away"
 ;;

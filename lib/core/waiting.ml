@@ -16,10 +16,12 @@ let seconds_left t ~waited =
   Option.map (fun seconds -> Int.max 0 (seconds - waited)) t.starts_in
 ;;
 
-(** Before the first game. *)
-let first_game ({ here; seats; _ } as t) ~waited =
+(** Before the first game of this player: the others may have played some already, and
+    whoever joins them is ready. *)
+let first_game ({ here; seats; ready; is_ready; _ } as t) ~waited =
   match seconds_left t ~waited with
   | Some seconds -> Printf.sprintf "Starts in %d s" seconds
+  | None when here > 1 && is_ready -> Printf.sprintf "%d of %d ready" ready here
   | None when here > 1 -> Printf.sprintf "%d of %d are here" here seats
   | None -> "Waiting for others"
 ;;
