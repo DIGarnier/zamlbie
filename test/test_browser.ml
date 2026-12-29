@@ -126,7 +126,7 @@ let test_people_and_tracks () =
 
 (* A view of someone alone in a large room, who has just moved. *)
 let scene ?before ?(others = []) ~dx ~dy () =
-  let builder = View.Builder.create ~max_cells:1000 in
+  let builder = View.Builder.create () in
   View.Builder.start builder ~floor:0;
   if Option.is_some before
   then View.Builder.set_moved builder ~dx ~dy
@@ -140,7 +140,6 @@ let scene ?before ?(others = []) ~dx ~dy () =
     ~catches:0
     ~countdown:0;
   View.Builder.add builder ~x:0 ~y:0 Floor;
-  View.Builder.take_as_under builder;
   for y = -5 to 5 do
     for x = -5 to 5 do
       View.Builder.add builder ~x ~y Floor

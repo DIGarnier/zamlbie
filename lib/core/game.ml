@@ -763,8 +763,7 @@ type canvas =
 
 let canvas () =
   { visibility = Visibility.create ();
-    (* There can be someone on each. *)
-    builder = View.Builder.create ~max_cells:(2 * Visibility.max_cells)
+    builder = View.Builder.create ()
   }
 ;;
 
@@ -881,7 +880,6 @@ open struct
     View.Builder.start canvas.builder ~floor:from.z;
     let _ : bool = Visibility.claim canvas.visibility ~x:from.x ~y:from.y in
     draw_cell t canvas.builder ~from ~x:from.x ~y:from.y;
-    View.Builder.take_as_under canvas.builder;
     if viewer.role = Zombie
     then draw_tracks canvas t ~from ~max_age:t.max_age_of_tracks t.tracks;
     draw_cells canvas t ~from 0;

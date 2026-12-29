@@ -190,24 +190,40 @@ Every message is a byte telling what it is, followed by its content
 |---|---|
 | `J` id | joined, with this player id (decimal) |
 | `R` text | rejected, with the reason: the game started or ended while the player was connecting. Those who come later get an HTTP error, 409 or 404, instead of a websocket |
-| `U` floor motion status cells | what the player sees: the floor, how far they went in x and y since their last update (two signed 16 bit numbers; in the first update of a game, -32768 plus their place in the pattern of lights and stains, then the seed of the game), the status, then 3 bytes per visible cell, its x and y relative to the player (signed) and its tile, then the same for each visible player, who hides nothing (`lib/core/view.ml`) |
+| `U` view | what the player sees and knows, [packed](#views) in about 30 bytes |
 | `W` waiting | what the first game waits for, in 9 bytes: whether the player is ready (`R` or `-`), then 4 numbers of 16 bits: how many are there, for how many seats, how many are ready, and in how many seconds the game starts (65535 if it waits for someone). Sent again when any of it changes. A `U` means that it has started |
 | `G` standing | game over: what became of the player (`E`scaped, `I`nfected, `L`eft behind, or first `Z`ombie), then 7 numbers of 16 bits: how many escaped, were infected and were left behind, how many humans the player caught, the games played, their points, and the most points anyone has. Then what the next game waits for, as in `W` |
-
-The status is what players know besides what they see, in 16 bytes: whether they play or
-watch, the generators to repair, how close danger is, which way noise comes from, the seconds left
-(16 bits), the tile they stand on, how many humans they caught, in how many seconds the
-daylight gets them out, what they smell, the breaker or the whole panel in front of them (4
-bytes), and how far the staircase to take is, for a lost zombie (2 bytes). As the client must never be told where things are,
-danger is only a number from 0 to 3, noise is in one of 8 directions, sometimes by a
-staircase, and a scent is one of 6. Only that staircase has a place.
 
 The client sends `u`, `d`, `l` or `r` to move, `b` to pull a breaker, drop a
 shelf or lunge, `w` and a number to say how the panel in front of them is now, `p` to
 play as soon as others want to and `q` to quit.
 
+#### Views
+They are sent to every player twice a second, so they are packed in bits, without regard for
+bytes (`lib/core/bits.ml`). Many are small numbers, which take a bit for 0, 3 up to 2, 5 up
+to 6, and so on. Only `lib/core/view.ml` knows the format, and describes it once for both
+writing and reading. In order:
+
+- The floor, and how far the player went since their last update: nowhere, by a cell, or by
+  two numbers of 16 bits. In the first update of a game, it is their place in the pattern of
+  lights and stains, and the seed of the game.
+- What players know besides what they see: whether they play or watch, the generators to
+  repair, how close danger is, the seconds left, how many humans they caught, in how many
+  seconds the daylight gets them out, which way noise and a scent come from, how far the
+  staircase to take is, for a lost zombie, and the breaker or panel in front of them. Most
+  take a bit when there is nothing to tell.
+- The 21 by 21 cells around the player, row by row. Each is guessed from the one before it
+  and two of those above, as walls and what is hidden have straight edges. All there is to
+  say is how many guesses in a row are good, then what comes instead, and so on.
+- The players in sight, each with a cell. They hide nothing.
+
+A view is complete, so a client that is late can miss some. As it must never be told where
+things are, everything is relative to the player: danger is only a number from 0 to 3, noise
+is in one of 8 directions, sometimes by a staircase, and a scent is one of 6. Only that
+staircase has a place.
+
 `test/test_fuzz.ml` checks that arbitrary bytes are either refused or are the only
-encoding of a valid message.
+encoding of a valid message, and has a second and plain description of views.
 
 ## Installation
 1. Install opam and create an OxCaml switch. OxCaml needs an x86_64 or arm64

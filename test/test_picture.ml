@@ -48,11 +48,10 @@ let view
   ?task
   cells
   =
-  let builder = View.Builder.create ~max_cells:(1 + (2 * List.length cells)) in
+  let builder = View.Builder.create () in
   View.Builder.start builder ~floor;
   View.Builder.set_status builder stage ~needed ~danger ~seconds_left ~catches ~countdown;
   View.Builder.add builder ~x:0 ~y:0 under;
-  View.Builder.take_as_under builder;
   View.Builder.set_elsewhere builder ~seed ~place;
   Option.iter (fun (dx, dy) -> View.Builder.set_moved builder ~dx ~dy) moved;
   Option.iter (fun (way, dx, dy) -> View.Builder.set_scent builder way ~dx ~dy) scent;
@@ -692,10 +691,13 @@ let test_unseen_is_dark () =
     done;
     !count
   in
-  check "nothing seen, nothing drawn" (count_lit picture = 0);
-  (* Its sides fade into the dark. *)
-  let lit = count_lit (draw (scene [ ((2, 3), Floor) ])) in
-  check (Printf.sprintf "one cell seen, one drawn: %d" lit) (lit >= 12 && lit <= 24)
+  (* The sides of a cell fade into the dark. *)
+  let is_one_cell what lit =
+    check (Printf.sprintf "%s: %d" what lit) (lit >= 12 && lit <= 24)
+  in
+  let under = count_lit picture in
+  is_one_cell "nothing seen but what is under the player" under;
+  is_one_cell "one more seen, one drawn" (count_lit (draw (scene [ ((2, 3), Floor) ])) - under)
 ;;
 
 let test_any_size () =
@@ -1321,11 +1323,10 @@ let test_news () =
   check "a shut exit" (advice Human [ ((0, 1), Exit_closed) ] = Some "Exit shut: fix 1");
   (* The line and what matters in it fit in 80 columns. *)
   let line ?under ?(needed = 4) ?(countdown = 0) ?noise role around =
-    let builder = View.Builder.create ~max_cells:10 in
+    let builder = View.Builder.create () in
     View.Builder.start builder ~floor:0;
     View.Builder.add builder ~x:0 ~y:0 (Option.value under ~default:View.Floor);
-    View.Builder.take_as_under builder;
-    View.Builder.set_status builder Playing ~needed ~danger:0 ~seconds_left:754 ~catches:0 ~countdown;
+      View.Builder.set_status builder Playing ~needed ~danger:0 ~seconds_left:754 ~catches:0 ~countdown;
     Option.iter (fun (way, dx, dy) -> View.Builder.set_noise builder way ~dx ~dy) noise;
     List.iter (fun ((x, y), tile) -> View.Builder.add builder ~x ~y tile) (cells ~around role);
     News.status_line (Scene.of_view (View.Builder.finish builder))

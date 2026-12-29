@@ -23,30 +23,146 @@ let decode phase message =
   | exception exn -> fail ("decoding raised " ^ Printexc.to_string exn) message
 ;;
 
-(* The format of updates, written a second time on purpose: 'U', the floor, the motion, or
-   the place and the seed, the stage, what is needed, the danger, the noise, the time, what is under the
-   player, their catches, when they will be out, what they smell and their task in 4 bytes, how far
-   the staircase to take is, then the cells. *)
-let is_update message =
-  let length = String.length message in
-  let rec tiles_are_known at =
-    at >= length || (Char.code message.[at] <= 97 && tiles_are_known (at + 3))
+(* The format of updates, written a second time on purpose, as plainly as possible: a text of
+   zeros and ones, from what a view says. *)
+let update_of_view view =
+  let bits count value =
+    String.init count (fun i -> if (value lsr (count - 1 - i)) land 1 = 1 then '1' else '0')
   in
-  length >= 22
-  && message.[0] = 'U'
-  && length mod 3 = 1
-  && tiles_are_known 24
-  && abs (String.get_int8 message 20) <= 10
-  && abs (String.get_int8 message 21) <= 10
-  && message.[12] <= '\097'
-  && message.[15] <= '\018'
-  && Option.is_some
-       (Repair.decode_task (Int32.to_int (String.get_int32_be message 16) land 0xffffffff))
-  && message.[6] <= '\001'
-  && message.[8] <= '\003'
-  && Char.code message.[9] <= 27
-  && not (List.mem (Char.code message.[9]) [ 5; 14; 23 ])
-  && (message.[2] <> '\x80' || Char.code message.[3] < 120)
+  let rec length value = if value = 0 then 0 else 1 + length (value / 2) in
+  let number value =
+    let length = length (value + 1) in
+    String.make (length - 1) '0' ^ bits length (value + 1)
+  in
+  let place x y = bits 9 (((y + 10) * 21) + x + 10) in
+  let motion =
+    match View.motion view with
+    | Moved { dx = 0; dy = 0 } -> number 0
+    | Moved { dx = -1; dy = 0 } -> number 1 ^ "10"
+    | Moved { dx = 1; dy = 0 } -> number 1 ^ "11"
+    | Moved { dx = 0; dy = -1 } -> number 1 ^ "00"
+    | Moved { dx = 0; dy = 1 } -> number 1 ^ "01"
+    | Moved { dx; dy } -> number 2 ^ bits 16 (dx + 32768) ^ bits 16 (dy + 32768)
+    | Elsewhere { place; seed } -> number 3 ^ bits 7 place ^ bits 16 seed
+  in
+  let status = View.status view in
+  let way : View.way -> int = function
+    | Straight -> 0
+    | By_stairs_up -> 1
+    | By_stairs_down -> 2
+  in
+  let noise =
+    match status.noise with
+    | None -> 0
+    | Some (by, dx, dy) -> (9 * way by) + (3 * dy) + dx + 5
+  in
+  let scent =
+    match status.scent with
+    | None -> 0
+    | Some (by, arc) ->
+      let arc =
+        match arc with
+        | Left -> 1
+        | Right -> 2
+        | Up_left -> 3
+        | Up_right -> 4
+        | Down_left -> 5
+        | Down_right -> 6
+      in
+      (6 * way by) + arc
+  in
+  let stairs =
+    match status.stairs with
+    | None -> "0"
+    | Some (x, y) -> "1" ^ place x y
+  in
+  let task =
+    match status.task with
+    | No_task -> "0"
+    | task -> "1" ^ bits 32 (Repair.encode_task task)
+  in
+  let kind : View.tile -> int = function
+    | Floor -> 1
+    | Wall -> 2
+    | Glass -> 3
+    | Stairs_up -> 4
+    | Stairs_down -> 5
+    | Exit_closed -> 6
+    | Exit_open -> 7
+    | Daylight -> 8
+    | Shelf -> 9
+    | Barricade { planks } -> 9 + planks
+    | Tracks { freshness } -> 12 + freshness
+    | Generator { lamps } -> 16 + Sides.to_int lamps
+    | Human | Zombie -> failwith "not a ground"
+  in
+  let grounds = Hashtbl.create 100
+  and people = Buffer.create 100 in
+  Hashtbl.replace grounds (0, 0) (kind status.under);
+  let someone x y letter =
+    Buffer.add_string people ("1" ^ letter ^ if x = 0 && y = 0 then "0" else "1" ^ place x y)
+  in
+  View.iter view ~f:(fun ~x ~y tile ->
+    match tile with
+    | Human -> someone x y "0"
+    | Zombie -> someone x y "1"
+    | tile -> Hashtbl.replace grounds (x, y) (kind tile));
+  let at x y = Option.value (Hashtbl.find_opt grounds (x, y)) ~default:0 in
+  let guess x y =
+    (* Rows follow each other. *)
+    let before x y = if x > -10 then at (x - 1) y else at 10 (y - 1) in
+    let left = before x y
+    and above = at x (y - 1)
+    and corner = before x (y - 1) in
+    let guess = if above = corner then left else if left = corner then above else left in
+    if guess <= 2 then guess else 1
+  in
+  let good = ref 0
+  and text = Buffer.create 500 in
+  for y = -10 to 10 do
+    for x = -10 to 10 do
+      let tile = at x y
+      and guess = guess x y in
+      if tile = guess
+      then incr good
+      else (
+        Buffer.add_string text (number !good);
+        good := 0;
+        Buffer.add_string
+          text
+          (if tile > 2
+           then "1" ^ number (tile - 3)
+           else if tile = (guess + 1) mod 3
+           then "00"
+           else "01"))
+    done
+  done;
+  (* Nothing is after a surprise in the last cell. *)
+  if !good > 0 || at 10 10 = guess 10 10 then Buffer.add_string text (number !good);
+  let all =
+    String.concat
+      ""
+      [ number (View.floor view);
+        motion;
+        (if status.stage = Watching then "1" else "0");
+        number status.needed;
+        number status.danger;
+        bits 16 status.seconds_left;
+        number status.catches;
+        number status.countdown;
+        number noise;
+        number scent;
+        stairs;
+        task;
+        Buffer.contents text;
+        Buffer.contents people;
+        "0"
+      ]
+  in
+  let all = all ^ String.make (-String.length all land 7) '0' in
+  "U"
+  ^ String.init (String.length all / 8) (fun i ->
+    Char.chr (int_of_string ("0b" ^ String.sub all (8 * i) 8)))
 ;;
 
 let picture = Picture.create ()
@@ -60,11 +176,9 @@ let attack (type p) (phase : p Protocol.phase) message =
     (match event with
      | Update view ->
        (* What the client does with it. *)
-       let cells = ref 0 in
        View.iter view ~f:(fun ~x ~y _ ->
-         if abs x > 128 || abs y > 128 then fail "impossible position" message;
-         incr cells);
-       if String.length message <> 22 + (3 * !cells) then fail "cells were lost" message;
+         if abs x > 10 || abs y > 10 then fail "impossible position" message);
+       if int 4 = 0 && update_of_view view <> message then fail "not the format" message;
        if int 100 = 0
        then (
          let scene = Scene.of_view ~before:!before view in
@@ -76,10 +190,6 @@ let attack (type p) (phase : p Protocol.phase) message =
 let attack_all message =
   attack Joining message;
   attack Playing message;
-  (match decode Playing message with
-   | Ok (Update _) -> if not (is_update message) then fail "accepted a bad update" message
-   | Ok (Waiting _ | Game_over _) | Error _ ->
-     if is_update message then fail "refused a good update" message);
   match Protocol.decode_command message with
   | None -> ()
   | Some command ->
@@ -98,19 +208,32 @@ let every_short_message () =
 
 let random_string length = String.init length (fun _ -> Char.chr (int 256))
 
+let builder = View.Builder.create ()
+
 let random_view () =
-  let count = int 100 in
-  let builder = View.Builder.create ~max_cells:(count + 1) in
   let tiles =
-    [| View.Floor; Wall; Glass; Stairs_up; Stairs_down; Human; Zombie; Exit_closed; Exit_open;
-       Daylight; Generator { lamps = Option.get (Sides.of_int (int 81)) }; Shelf; Barricade { planks = 1 + int 3 };
-       Tracks { freshness = 1 + int 3 }
+    [| View.Floor; Wall; Glass; Stairs_up; Stairs_down; Exit_closed; Exit_open; Daylight;
+       Generator { lamps = Option.get (Sides.of_int (int 81)) }; Shelf;
+       Barricade { planks = 1 + int 3 }; Tracks { freshness = 1 + int 3 }
     |]
   in
-  let cells =
-    List.init count (fun _ -> (int 21 - 10, int 21 - 10, tiles.(int 14)))
+  (* From nothing to all that can be seen, and from mostly floor to anything. *)
+  let seen = int 442
+  and strange = 1 + int 12 in
+  let all = List.init 441 (fun i -> ((i mod 21) - 10, (i / 21) - 10)) in
+  let grounds =
+    List.filter_map
+      (fun (x, y) ->
+        if int 441 < seen && (x, y) <> (0, 0) then Some (x, y, tiles.(int strange)) else None)
+      all
+  and people =
+    List.init
+      (if int 50 = 0 then 441 else int 6)
+      (fun i ->
+        let x, y = if i = 0 then (0, 0) else (int 21 - 10, int 21 - 10) in
+        (x, y, if int 2 = 0 then View.Human else Zombie))
   in
-  let floor = int 50 in
+  let floor = if int 10 = 0 then int 65_536 else int 50 in
   View.Builder.start builder ~floor;
   let motion =
     if int 4 = 0
@@ -126,15 +249,13 @@ let random_view () =
       Moved { dx; dy })
   in
   let stage = [| View.Playing; Watching |].(int 2)
-  and needed = int 256
+  and needed = int (if int 2 = 0 then 3 else 65_536)
   and danger = int 4
   and seconds_left = int 65_536
-  and catches = int 256
+  and catches = int (if int 2 = 0 then 2 else 65_536)
   and countdown = int 256
-  and under = tiles.(int 14) in
+  and under = tiles.(int 12) in
   View.Builder.set_status builder stage ~needed ~danger ~seconds_left ~catches ~countdown;
-  View.Builder.add builder ~x:0 ~y:0 under;
-  View.Builder.take_as_under builder;
   let noise =
     let way = [| View.Straight; By_stairs_up; By_stairs_down |].(int 3) in
     match (int 3 - 1, int 3 - 1) with
@@ -172,13 +293,21 @@ let random_view () =
     | _ -> Panel (Panel.make rng `Wires)
   in
   View.Builder.set_task builder (Repair.encode_task task);
-  List.iter (fun (x, y, tile) -> View.Builder.add builder ~x ~y tile) cells;
+  (* In any order, but for people. *)
+  let add (x, y, tile) = View.Builder.add builder ~x ~y tile in
+  let some, others = List.partition (fun _ -> int 2 = 0) ((0, 0, under) :: grounds) in
+  List.iter add others;
+  List.iter add people;
+  List.iter add some;
   let view = View.Builder.finish builder in
   let read = ref [] in
   View.iter view ~f:(fun ~x ~y tile -> read := (x, y, tile) :: !read);
-  if List.rev !read <> cells || View.floor view <> floor || View.motion view <> motion
-     || View.status view <> { stage; needed; danger; noise; scent; stairs; seconds_left; under; catches; countdown; task }
+  if List.rev !read <> grounds @ people || View.floor view <> floor || View.motion view <> motion
+     || View.status view
+        <> { stage; needed; danger; noise; scent; stairs; seconds_left; under; catches;
+             countdown; task }
   then failwith "view changed";
+  if int 4 = 0 && update_of_view view <> "U" ^ View.to_string view then failwith "not the format";
   view
 ;;
 
@@ -235,7 +364,6 @@ let damage message =
 let too_far_is_refused () =
   List.iter
     (fun (x, y) ->
-      let builder = View.Builder.create ~max_cells:1 in
       View.Builder.start builder ~floor:0;
       match View.Builder.add builder ~x ~y Floor with
       | () -> failwith "a position that doesn't fit was accepted"
@@ -243,13 +371,12 @@ let too_far_is_refused () =
     [ (11, 0); (0, 11); (-11, 0); (0, -11); (max_int, 0); (min_int, 0) ]
 ;;
 
-let () =
-  too_far_is_refused ();
-  every_short_message ();
-  List.iter
-    attack_all
-    [ "J0x10"; "J1_000"; "J+1"; "J-1"; "J01"; "J 1"; "J99999999999999999999"; "J0b1"; "J0u1" ];
-  for _ = 1 to 100_000 do
+let messages ~part () =
+  (* For each part to try others. *)
+  for _ = 1 to part * 1_000_000 do
+    ignore (Random.State.bits rng : int)
+  done;
+  for _ = 1 to 25_000 do
     let message = random_message () in
     let before = !accepted in
     attack_all message;
@@ -258,6 +385,20 @@ let () =
     attack_all damaged;
     if damaged <> "" then attack_all (damage damaged);
     attack_all ((if int 2 = 0 then "J" else "U") ^ random_string (int 30))
-  done;
-  Printf.printf "fuzz: all checks passed (%d messages accepted)\n" !accepted
+  done
+;;
+
+let () =
+  Parallel.run
+    "fuzz"
+    (( "simple",
+       fun () ->
+         too_far_is_refused ();
+         every_short_message ();
+         List.iter
+           attack_all
+           [ "J0x10"; "J1_000"; "J+1"; "J-1"; "J01"; "J 1"; "J99999999999999999999"; "J0b1";
+             "J0u1"
+           ] )
+     :: List.init 4 (fun part -> (Printf.sprintf "messages %d" part, messages ~part)))
 ;;
