@@ -126,87 +126,73 @@ type motion =
 let max_offset = 10
 
 include (struct
-  (* The floor, the motion as two signed 16 bit numbers, and the status: a byte for each of
-     the stage, what is needed, the danger and the noise, then the time as 16 bits, and a byte
-     for each of what is under the player, their catches, their countdown and the scent. The
-     task is in 4 bytes, and the staircase to take in two signed ones. Then 3 bytes per visible cell: its position relative to the player, as
-     two signed bytes, and its tile. Then the same for everyone who stands on one, starting
-     with the player. *)
-  type t = string
+  (* Cells and tiles are numbers in there. *)
 
-  let at_stage = 5
-  let at_needed = 6
-  let at_danger = 7
-  let at_noise = 8
-  let at_seconds = 9
-  let at_under = 11
-  let at_catches = 12
-  let at_countdown = 13
-  let at_scent = 14
-  let at_task = 15
-  let at_stairs = 19
-  let header = 21
-  let cell_size = 3
-  let shelf = 10
+  let side = (2 * max_offset) + 1
+  let cells = side * side
+
+  let[@inline] [@zero_alloc] cell ~x ~y = ((y + max_offset) * side) + x + max_offset
+  let[@inline] x_of_cell i = (i mod side) - max_offset
+  let[@inline] y_of_cell i = (i / side) - max_offset
+  let middle = cell ~x:0 ~y:0
+
+  let[@inline] [@zero_alloc] is_near ~x ~y =
+    let[@inline] fits i = i >= -max_offset && i <= max_offset in
+    fits x && fits y
+  ;;
+
+  (* The first three are nearly everywhere, and those that follow are from the most to the
+     least frequent. *)
+  let unseen = 0
+  let floor = 1
+  let wall = 2
+  let rare = 3
+  let shelf = 9
   let tracks = shelf + planks
   let generator = tracks + freshest + 1
 
+  (* People are not among them. *)
   let[@zero_alloc] int_of_tile = function
-    | Floor -> 0
-    | Wall -> 1
-    | Glass -> 2
-    | Stairs_up -> 3
-    | Stairs_down -> 4
-    | Human -> 5
-    | Zombie -> 6
-    | Exit_closed -> 7
-    | Exit_open -> 8
-    | Daylight -> 9
-    | Generator { lamps } -> generator + Sides.to_int lamps
+    | Floor -> floor
+    | Wall -> wall
+    | Glass -> rare
+    | Stairs_up -> 4
+    | Stairs_down -> 5
+    | Exit_closed -> 6
+    | Exit_open -> 7
+    | Daylight -> 8
     | Shelf -> shelf
     | Barricade { planks } -> shelf + planks
     | Tracks { freshness } -> tracks + freshness
+    | Generator { lamps } -> generator + Sides.to_int lamps
+    | Human | Zombie -> invalid_arg "View.int_of_tile"
   ;;
 
   let tile_of_int = function
-    | 0 -> Some Floor
-    | 1 -> Some Wall
-    | 2 -> Some Glass
-    | 3 -> Some Stairs_up
-    | 4 -> Some Stairs_down
-    | 5 -> Some Human
-    | 6 -> Some Zombie
-    | 7 -> Some Exit_closed
-    | 8 -> Some Exit_open
-    | 9 -> Some Daylight
+    | 1 -> Some Floor
+    | 2 -> Some Wall
+    | 3 -> Some Glass
+    | 4 -> Some Stairs_up
+    | 5 -> Some Stairs_down
+    | 6 -> Some Exit_closed
+    | 7 -> Some Exit_open
+    | 8 -> Some Daylight
     | i when i = shelf -> Some Shelf
     | i when i > shelf && i <= shelf + planks -> Some (Barricade { planks = i - shelf })
-    | i when i > tracks && i <= tracks + freshest ->
-      Some (Tracks { freshness = i - tracks })
+    | i when i > tracks && i <= tracks + freshest -> Some (Tracks { freshness = i - tracks })
     | i -> Option.map (fun lamps -> Generator { lamps }) (Sides.of_int (i - generator))
   ;;
 
-  let[@zero_alloc] int_of_stage = function
-    | Playing -> 0
-    | Watching -> 1
-  ;;
-
-  let stage_of_int = function
-    | 0 -> Some Playing
-    | 1 -> Some Watching
-    | _ -> None
+  let[@zero_alloc] int_of_way = function
+    | Straight -> 0
+    | By_stairs_up -> 1
+    | By_stairs_down -> 2
   ;;
 
   (* 0 is no noise. Those that follow are 9 directions for each way, one of which goes
      nowhere and is never used. *)
   let[@zero_alloc] int_of_noise way ~dx ~dy =
-    let way =
-      match way with
-      | Straight -> 0
-      | By_stairs_up -> 1
-      | By_stairs_down -> 2
-    in
-    1 + (9 * way) + (3 * (dy + 1)) + dx + 1
+    1 + (9 * int_of_way way) + (3 * (dy + 1)) + dx + 1
   ;;
 
   (* [None] if it is not valid. *)
@@ -236,15 +222,7 @@ include (struct
   ;;
 
   (* 0 is no scent. Those that follow are the 6 arcs for each way. *)
-  let[@zero_alloc] int_of_scent way arc =
-    let way =
-      match way with
-      | Straight -> 0
-      | By_stairs_up -> 1
-      | By_stairs_down -> 2
-    in
-    1 + (6 * way) + int_of_arc arc
-  ;;
+  let[@zero_alloc] int_of_scent way arc = 1 + (6 * int_of_way way) + int_of_arc arc
 
   (* [None] if it is not valid. *)
   let scent_of_int =
@@ -257,193 +235,421 @@ include (struct
     List.nth_opt (None :: all)
   ;;
 
-  let task t =
-    Repair.decode_task
-      ((String.get_uint16_be t at_task lsl 16) lor String.get_uint16_be t (at_task + 2))
+  (* A view while it is made or read. *)
+  type draft =
+    { mutable on_floor : int;
+      mutable is_elsewhere : bool;
+      (* How far they moved, or the place and the seed. *)
+      mutable first : int;
+      mutable second : int;
+      mutable is_watching : bool;
+      mutable needed : int;
+      mutable danger : int;
+      mutable seconds_left : int;
+      mutable catches : int;
+      mutable countdown : int;
+      mutable noise : int;
+      mutable scent : int;
+      (* The cell where they are. In the middle, there are none. *)
+      mutable stairs : int;
+      mutable task : int;
+      (* The tile of each cell, row by row, after [margin] that are never seen. *)
+      ground : Bytes.t;
+      (* The cell of each, times 2, and 1 more for zombies. *)
+      people : Bytes.t;
+      mutable count : int
+    }
+
+  (* For all cells to have one before and one above. *)
+  let margin = side + 1
+
+  let[@inline] [@zero_alloc] get draft i = Char.code (Bytes.get draft.ground (margin + i))
+
+  let[@inline] [@zero_alloc] set draft i tile =
+    Bytes.set draft.ground (margin + i) (Char.unsafe_chr (tile land 255))
   ;;
 
-  (* Nobody has to be told about the one they are on: this is for none. *)
-  let stairs t =
-    match (String.get_int8 t at_stairs, String.get_int8 t (at_stairs + 1)) with
-    | 0, 0 -> None
-    | x, y -> Some (x, y)
-  ;;
+  (* What goes through a draft in the order of the format, to write it or to read it. *)
+  module Format (Bits : Bits.S) : sig
+    val transfer : Bits.t -> draft -> unit [@@zero_alloc]
+  end = struct
+    let[@zero_alloc] signed bits value = Bits.bits bits ~count:16 (value + 32768) - 32768
 
-  let[@inline] is_near ~x ~y =
-    let[@inline] fits i = i >= -max_offset && i <= max_offset in
-    fits x && fits y
-  ;;
+    (* Players mostly stay where they are, or move by a cell. *)
+    let[@zero_alloc] motion bits draft =
+      let { first = dx; second = dy; is_elsewhere; _ } = draft in
+      let kind =
+        if is_elsewhere
+        then 3
+        else (
+          match abs dx + abs dy with
+          | 0 -> 0
+          | 1 -> 1
+          | _ -> 2)
+      in
+      let kind = Bits.number bits kind in
+      draft.is_elsewhere <- kind = 3;
+      match kind with
+      | 0 ->
+        draft.first <- 0;
+        draft.second <- 0
+      | 1 ->
+        let is_across = Bits.bool bits (dx <> 0) in
+        let step = if Bits.bool bits (dx + dy > 0) then 1 else -1 in
+        draft.first <- (if is_across then step else 0);
+        draft.second <- (if is_across then 0 else step)
+      | 2 ->
+        draft.first <- signed bits dx;
+        draft.second <- signed bits dy
+      | _ ->
+        draft.first <- Bits.bits bits ~count:7 dx;
+        draft.second <- Bits.bits bits ~count:16 dy
+    ;;
 
-  let to_string t = t
+    (* Each takes a bit when there is nothing to tell. *)
+    let[@zero_alloc] status bits draft =
+      draft.is_watching <- Bits.bool bits draft.is_watching;
+      draft.needed <- Bits.number bits draft.needed;
+      draft.danger <- Bits.number bits draft.danger;
+      draft.seconds_left <- Bits.bits bits ~count:16 draft.seconds_left;
+      draft.catches <- Bits.number bits draft.catches;
+      draft.countdown <- Bits.number bits draft.countdown;
+      draft.noise <- Bits.number bits draft.noise;
+      draft.scent <- Bits.number bits draft.scent;
+      draft.stairs
+      <- (if Bits.bool bits (draft.stairs <> middle)
+          then Bits.bits bits ~count:9 draft.stairs
+          else middle);
+      draft.task
+      <- (if Bits.bool bits (draft.task <> 0)
+          then (
+            let high = Bits.bits bits ~count:16 (draft.task lsr 16) in
+            (high lsl 16) lor Bits.bits bits ~count:16 (draft.task land 0xffff))
+          else 0)
+    ;;
+
+    (* What a cell should be, given those before it: walls and what is hidden make straight
+       edges. What is rare is not next to the same. A row starts next to the end of the one
+       above it, which is simpler and makes no difference. *)
+    let[@inline] [@zero_alloc] guess ~left ~above ~corner =
+      let guess = if above = corner then left else if left = corner then above else left in
+      if guess < rare then guess else floor
+    ;;
+
+    let[@inline] [@zero_alloc] guess_at draft i =
+      guess
+        ~left:(get draft (i - 1))
+        ~above:(get draft (i - side))
+        ~corner:(get draft (i - side - 1))
+    ;;
+
+    (* From [i] on, given the cells next to it. *)
+    let[@zero_alloc] rec first_bad_guess draft i ~left ~corner =
+      if i = cells
+      then i
+      else (
+        let tile = get draft i
+        and above = get draft (i - side) in
+        if tile = guess ~left ~above ~corner
+        then first_bad_guess draft (i + 1) ~left:tile ~corner:above
+        else i)
+    ;;
+
+    let[@zero_alloc] count_good_guesses draft i =
+      let left = get draft (i - 1)
+      and corner = get draft (i - side - 1) in
+      first_bad_guess draft i ~left ~corner - i
+    ;;
+
+    (* How many guesses in a row are good, then what the next one is instead, and so on. *)
+    let[@zero_alloc] rec ground bits draft i =
+      let good = if Bits.is_writing then count_good_guesses draft i else 0 in
+      let good = Bits.number bits good in
+      let wrong = Int.min cells (i + good) in
+      if not Bits.is_writing
+      then
+        for i = i to wrong - 1 do
+          set draft i (guess_at draft i)
+        done;
+      if wrong < cells
+      then (
+        let tile = get draft wrong
+        and guess = guess_at draft wrong in
+        let tile =
+          if Bits.bool bits (tile >= rare)
+          then rare + Bits.number bits (Int.max 0 (tile - rare))
+          else (
+            (* One of the two others. *)
+            let is_second = Bits.bool bits (tile = (guess + 2) mod rare) in
+            (guess + if is_second then 2 else 1) mod rare)
+        in
+        set draft wrong tile;
+        if wrong + 1 < cells then ground bits draft (wrong + 1))
+    ;;
+
+    (* The first one is usually the player, in the middle. *)
+    let[@zero_alloc] rec people bits draft i =
+      if Bits.bool bits (i < draft.count)
+      then (
+        let known = if i < draft.count then Bytes.get_uint16_ne draft.people (2 * i) else 0 in
+        let is_zombie = Bits.bool bits (known land 1 = 1) in
+        let cell =
+          if Bits.bool bits (known / 2 <> middle)
+          then Bits.bits bits ~count:9 (known / 2)
+          else middle
+        in
+        Bytes.set_uint16_ne draft.people (2 * i) ((2 * cell) + Bool.to_int is_zombie);
+        draft.count <- Int.max draft.count (i + 1);
+        people bits draft (i + 1))
+    ;;
+
+    let[@zero_alloc] transfer bits draft =
+      draft.on_floor <- Bits.number bits draft.on_floor;
+      motion bits draft;
+      status bits draft;
+      ground bits draft 0;
+      people bits draft 0
+    ;;
+  end
+
+  module Writing = Format (Bits.Writer)
+  module Reading = Format (Bits.Reader)
 
   let places = pattern_width * pattern_depth
 
-  (* From here on, the first number stands for [Elsewhere] and the place. The seed is the
-     second. *)
-  let elsewhere = -32768
-  let last_elsewhere = elsewhere + 255
-
-  let motion t =
-    let dx = String.get_int16_be t 1
-    and dy = String.get_int16_be t 3 in
-    if dx <= last_elsewhere
-    then Elsewhere { seed = String.get_uint16_be t 3; place = dx - elsewhere }
-    else Moved { dx; dy }
-  ;;
-
-  let of_string s =
-    let cells = (String.length s - header) / cell_size in
-    let is_valid i = Option.is_some (tile_of_int (Char.code s.[header + (i * cell_size) + 2])) in
-    if String.length s >= header
-       && String.length s = header + (cells * cell_size)
-       && (let dx = String.get_int16_be s 1 in
-           dx > last_elsewhere || dx < elsewhere + places)
-       && Option.is_some (stage_of_int (Char.code s.[at_stage]))
-       && Char.code s.[at_danger] <= max_danger
-       && Option.is_some (noise_of_int (Char.code s.[at_noise]))
-       && Option.is_some (scent_of_int (Char.code s.[at_scent]))
-       && Option.is_some (task s)
-       && Option.fold (stairs s) ~none:true ~some:(fun (x, y) -> is_near ~x ~y)
-       && Option.is_some (tile_of_int (Char.code s.[at_under]))
-       && Seq.for_all is_valid (Seq.init cells Fun.id)
-    then Some s
-    else None
-  ;;
-
-  let floor t = Char.code t.[0]
-
-  let status t =
-    let byte at = Char.code t.[at] in
-    { stage = Option.get (stage_of_int (byte at_stage));
-      needed = byte at_needed;
-      danger = byte at_danger;
-      noise = Option.get (noise_of_int (byte at_noise));
-      scent = Option.get (scent_of_int (byte at_scent));
-      stairs = stairs t;
-      seconds_left = String.get_uint16_be t at_seconds;
-      under = Option.get (tile_of_int (byte at_under));
-      catches = byte at_catches;
-      countdown = byte at_countdown;
-      task = Option.get (task t)
+  type t =
+    { packed : string;
+      floor : int;
+      motion : motion;
+      status : status;
+      (* Row by row, without that of the player, then everyone. *)
+      tiles : (int * int * tile) list
     }
-  ;;
 
-  let iter t ~f =
-    for i = 0 to ((String.length t - header) / cell_size) - 1 do
-      let at = header + (i * cell_size) in
-      let tile = Option.get (tile_of_int (Char.code t.[at + 2])) in
-      f ~x:(String.get_int8 t at) ~y:(String.get_int8 t (at + 1)) tile
-    done
+  let to_string t = t.packed
+  let floor_of t = t.floor
+  let motion t = t.motion
+  let status t = t.status
+  let iter t ~f = List.iter (fun (x, y, tile) -> f ~x ~y tile) t.tiles
+
+  (* [None] if something in it is not valid. *)
+  let of_draft draft ~packed =
+    let ( let* ) = Option.bind in
+    let is_cell i = if i < cells then Some () else None in
+    let rec grounds i tiles =
+      if i < 0
+      then Some tiles
+      else (
+        let tile = get draft i in
+        if i = middle || tile = unseen
+        then grounds (i - 1) tiles
+        else
+          let* tile = tile_of_int tile in
+          grounds (i - 1) ((x_of_cell i, y_of_cell i, tile) :: tiles))
+    in
+    let rec people i tiles =
+      if i < 0
+      then Some tiles
+      else (
+        let someone = Bytes.get_uint16_ne draft.people (2 * i) in
+        let* () = is_cell (someone / 2) in
+        let tile = if someone land 1 = 1 then Zombie else Human in
+        people (i - 1) ((x_of_cell (someone / 2), y_of_cell (someone / 2), tile) :: tiles))
+    in
+    let* people = people (draft.count - 1) [] in
+    let* tiles = grounds (cells - 1) people in
+    let* under = tile_of_int (get draft middle) in
+    let* noise = noise_of_int draft.noise in
+    let* scent = scent_of_int draft.scent in
+    let* task = Repair.decode_task draft.task in
+    let* () = is_cell draft.stairs in
+    let* () = if draft.danger <= max_danger then Some () else None in
+    let* motion =
+      if not draft.is_elsewhere
+      then Some (Moved { dx = draft.first; dy = draft.second })
+      else if draft.first < places
+      then Some (Elsewhere { place = draft.first; seed = draft.second })
+      else None
+    in
+    let status =
+      { stage = (if draft.is_watching then Watching else Playing);
+        needed = draft.needed;
+        danger = draft.danger;
+        noise;
+        scent;
+        stairs =
+          (if draft.stairs = middle
+           then None
+           else Some (x_of_cell draft.stairs, y_of_cell draft.stairs));
+        seconds_left = draft.seconds_left;
+        under;
+        catches = draft.catches;
+        countdown = draft.countdown;
+        task
+      }
+    in
+    Some { packed; floor = draft.on_floor; motion; status; tiles }
   ;;
 
   module Builder = struct
     type t =
-      { bytes : Bytes.t;
-        (* Where the next cell goes. *)
-        mutable at : int
+      { draft : draft;
+        bytes : Bytes.t;
+        writer : Bits.Writer.t
       }
 
     let headroom = 8
 
-    let create ~max_cells =
-      { bytes = Bytes.create (headroom + header + (max_cells * cell_size)); at = headroom }
+    (* Enough for what is rarest in every cell, with someone on it. *)
+    let max_length = 64 + (4 * cells)
+
+    let[@zero_alloc] clear draft ~on_floor =
+      draft.on_floor <- on_floor;
+      draft.is_elsewhere <- true;
+      draft.first <- 0;
+      draft.second <- 0;
+      draft.is_watching <- false;
+      draft.needed <- 0;
+      draft.danger <- 0;
+      draft.seconds_left <- 0;
+      draft.catches <- 0;
+      draft.countdown <- 0;
+      draft.noise <- 0;
+      draft.scent <- 0;
+      draft.stairs <- middle;
+      draft.task <- 0;
+      Bytes.fill draft.ground 0 (margin + cells) (Char.unsafe_chr unseen);
+      set draft middle floor;
+      draft.count <- 0
     ;;
 
-    let[@zero_alloc] start t ~floor =
-      Bytes.set t.bytes headroom (Char.unsafe_chr (floor land 255));
-      Bytes.set_int16_be t.bytes (headroom + 1) elsewhere;
-      Bytes.set_uint16_be t.bytes (headroom + 3) 0;
-      Bytes.fill t.bytes (headroom + at_stage) (header - at_stage) '\000';
-      t.at <- headroom + header
+    let create () =
+      let bytes = Bytes.create (headroom + max_length) in
+      let draft =
+        { on_floor = 0; is_elsewhere = true; first = 0; second = 0; is_watching = false;
+          needed = 0; danger = 0; seconds_left = 0; catches = 0; countdown = 0; noise = 0;
+          scent = 0; stairs = middle; task = 0; ground = Bytes.create (margin + cells);
+          people = Bytes.create (2 * cells); count = 0
+        }
+      in
+      clear draft ~on_floor:0;
+      { draft; bytes; writer = Bits.Writer.create bytes }
     ;;
 
-    let[@zero_alloc] set_byte t at value ~max =
-      if value < 0 || value > max then invalid_arg "View.Builder.set_byte";
-      Bytes.set t.bytes (headroom + at) (Char.unsafe_chr value)
+    let[@zero_alloc] start t ~floor = clear t.draft ~on_floor:floor
+
+    let[@zero_alloc] check value ~max =
+      if value < 0 || value > max then invalid_arg "View.Builder"
     ;;
 
     let[@zero_alloc] set_status t stage ~needed ~danger ~seconds_left ~catches ~countdown =
-      set_byte t at_countdown (Int.min 255 countdown) ~max:255;
-      set_byte t at_catches (Int.min 255 catches) ~max:255;
-      set_byte t at_stage (int_of_stage stage) ~max:255;
-      set_byte t at_needed needed ~max:255;
-      set_byte t at_danger danger ~max:max_danger;
-      let seconds_left = Int.max 0 (Int.min 65535 seconds_left) in
-      Bytes.set_uint16_be t.bytes (headroom + at_seconds) seconds_left
+      check needed ~max:Bits.max_number;
+      check danger ~max:max_danger;
+      let draft = t.draft in
+      let[@inline] at_most max value = Int.max 0 (Int.min max value) in
+      draft.is_watching
+      <- (match stage with
+          | Playing -> false
+          | Watching -> true);
+      draft.needed <- needed;
+      draft.danger <- danger;
+      draft.seconds_left <- at_most Bits.max_number seconds_left;
+      draft.catches <- at_most Bits.max_number catches;
+      draft.countdown <- at_most Bits.max_number countdown
     ;;
 
     let[@zero_alloc] set_noise t way ~dx ~dy =
       if abs dx > 1 || abs dy > 1 || (dx = 0 && dy = 0)
       then invalid_arg "View.Builder.set_noise";
-      set_byte t at_noise (int_of_noise way ~dx ~dy) ~max:255
+      t.draft.noise <- int_of_noise way ~dx ~dy
     ;;
 
     let[@zero_alloc] set_scent t way ~dx ~dy =
-      set_byte t at_scent (int_of_scent way (arc_towards ~dx ~dy)) ~max:255
+      t.draft.scent <- int_of_scent way (arc_towards ~dx ~dy)
     ;;
 
     let[@zero_alloc] set_stairs t ~x ~y =
       if not (is_near ~x ~y) then invalid_arg "View.Builder.set_stairs";
-      Bytes.set_int8 t.bytes (headroom + at_stairs) x;
-      Bytes.set_int8 t.bytes (headroom + at_stairs + 1) y
+      t.draft.stairs <- cell ~x ~y
     ;;
 
-    let[@zero_alloc] set_task t i =
-      Bytes.set_uint16_be t.bytes (headroom + at_task) (i lsr 16);
-      Bytes.set_uint16_be t.bytes (headroom + at_task + 2) (i land 0xffff)
-    ;;
-
+    let[@zero_alloc] set_task t i = t.draft.task <- i
 
     let[@zero_alloc] set_elsewhere t ~seed ~place =
-      if seed < 0 || seed > 65535 || place < 0 || place >= places
-      then invalid_arg "View.Builder.set_elsewhere";
-      Bytes.set_int16_be t.bytes (headroom + 1) (elsewhere + place);
-      Bytes.set_uint16_be t.bytes (headroom + 3) seed
+      check seed ~max:65535;
+      check place ~max:(places - 1);
+      t.draft.is_elsewhere <- true;
+      t.draft.first <- place;
+      t.draft.second <- seed
     ;;
 
     let[@zero_alloc] set_moved t ~dx ~dy =
-      if dx <= last_elsewhere || dx > 32767 || dy < -32768 || dy > 32767
-      then invalid_arg "View.Builder.set_moved";
-      Bytes.set_int16_be t.bytes (headroom + 1) dx;
-      Bytes.set_int16_be t.bytes (headroom + 3) dy
+      check (dx + 32768) ~max:65535;
+      check (dy + 32768) ~max:65535;
+      t.draft.is_elsewhere <- false;
+      t.draft.first <- dx;
+      t.draft.second <- dy
     ;;
 
-    (* Where the last cell went is where the player is. *)
-    let[@zero_alloc] take_as_under t =
-      if t.at < headroom + header + cell_size then invalid_arg "View.Builder.take_as_under";
-      t.at <- t.at - cell_size;
-      Bytes.set t.bytes (headroom + at_under) (Bytes.get t.bytes (t.at + 2))
-    ;;
-
-    let[@zero_alloc] add_byte t ~x ~y tile =
+    let[@zero_alloc] add_ground t ~x ~y tile =
       if not (is_near ~x ~y) then invalid_arg "View.Builder.add";
-      let at = t.at in
-      Bytes.set t.bytes at (Char.unsafe_chr (x land 255));
-      Bytes.set t.bytes (at + 1) (Char.unsafe_chr (y land 255));
-      Bytes.set t.bytes (at + 2) (Char.unsafe_chr tile);
-      t.at <- at + cell_size
+      set t.draft (cell ~x ~y) tile
     ;;
 
-    let[@zero_alloc] add t ~x ~y tile = add_byte t ~x ~y (int_of_tile tile)
+    let[@zero_alloc] add_someone t ~x ~y ~is_zombie =
+      let draft = t.draft in
+      if not (is_near ~x ~y && draft.count < cells) then invalid_arg "View.Builder.add";
+      Bytes.set_uint16_ne
+        draft.people
+        (2 * draft.count)
+        ((2 * cell ~x ~y) + Bool.to_int is_zombie);
+      draft.count <- draft.count + 1
+    ;;
+
+    let[@zero_alloc] add t ~x ~y = function
+      | Human -> add_someone t ~x ~y ~is_zombie:false
+      | Zombie -> add_someone t ~x ~y ~is_zombie:true
+      | tile -> add_ground t ~x ~y (int_of_tile tile)
+    ;;
 
     let[@zero_alloc] add_barricade t ~x ~y ~planks:left =
       if left < 1 || left > planks then invalid_arg "View.Builder.add_barricade";
-      add_byte t ~x ~y (shelf + left)
+      add_ground t ~x ~y (shelf + left)
     ;;
 
     let[@zero_alloc] add_tracks t ~x ~y ~freshness =
       if freshness < 1 || freshness > freshest then invalid_arg "View.Builder.add_tracks";
-      add_byte t ~x ~y (tracks + freshness)
+      add_ground t ~x ~y (tracks + freshness)
     ;;
 
     let[@zero_alloc] add_generator t ~x ~y ~lamps =
-      add_byte t ~x ~y (generator + Sides.to_int lamps)
+      add_ground t ~x ~y (generator + Sides.to_int lamps)
     ;;
 
-    let[@zero_alloc] length t = t.at - headroom
+    let[@zero_alloc] pack t =
+      Bits.Writer.start t.writer ~at:headroom;
+      Writing.transfer t.writer t.draft;
+      Bits.Writer.finish t.writer - headroom
+    ;;
+
     let[@zero_alloc] bytes t = t.bytes
-    let finish t = Bytes.sub_string t.bytes headroom (length t)
+    let packed t = Bytes.sub_string t.bytes headroom (pack t)
+    let finish t = Option.get (of_draft t.draft ~packed:(packed t))
   end
+
+  (* Something else than what was read would come out of a number that is not valid, of bits
+     that are left, and of all that could be said with less. *)
+  let of_string packed =
+    let builder = Builder.create () in
+    match Reading.transfer (Bits.Reader.create packed) builder.draft with
+    | exception (Bits.Reader.Malformed | Invalid_argument _) -> None
+    | () ->
+      (match String.equal (Builder.packed builder) packed with
+       | true -> of_draft builder.draft ~packed
+       | false | (exception Invalid_argument _) -> None)
+  ;;
+
+  let floor = floor_of
 end :
 sig
   type t : immutable_data
@@ -454,14 +660,16 @@ sig
   val motion : t -> motion
   val status : t -> status
 
-  (** Goes through the visible cells, with positions relative to the player, then through
-      those with someone again, for who it is. The cell of the player only comes for them:
-      what is under them is in the status. *)
+  (** Goes through the visible cells row by row, with positions relative to the player, then
+      through those with someone again, for who it is. The cell of the player only comes for
+      them: what is under them is in the status. *)
   val iter : t -> f:(x:int -> y:int -> tile -> unit) -> unit
 
+  (** The bytes to send. The fewer surprises there are in a view, the fewer it takes: about 30
+      for most. *)
   val to_string : t -> string
 
-  (** [None] if this is not a view. *)
+  (** [None] if this is not a view. There is a single way to write each. *)
   val of_string : string -> t option
 
   (** Makes views one after the other in the same buffer. *)
@@ -469,7 +677,7 @@ sig
     type view := t
     type t
 
-    val create : max_cells:int -> t
+    val create : unit -> t
 
     (** Unless set, the motion is [Elsewhere] with only zeros, the status is to play on the
         floor with no time left, and there is no noise, no scent, no stairs and no task. *)
@@ -501,6 +709,8 @@ sig
     (** The task, as encoded by {!Repair}. *)
     val set_task : t -> int -> unit [@@zero_alloc]
 
+    (** What is on a cell, or someone. They can all come in any order, but people stay in
+        theirs. The one in the middle is what is under the player. *)
     val add : t -> x:int -> y:int -> tile -> unit [@@zero_alloc]
 
     (** The same as adding a [Generator], without having to make one. *)
@@ -512,16 +722,14 @@ sig
     (** The same for [Tracks]. *)
     val add_tracks : t -> x:int -> y:int -> freshness:int -> unit [@@zero_alloc]
 
-    (** Takes the cell that was just added away: its tile is what is under the player. *)
-    val take_as_under : t -> unit [@@zero_alloc]
-
     val finish : t -> view
 
-    (** To send a view without making a copy of it: it is in [bytes], from [headroom] on.
-        What is before is for those who send it to put their headers. *)
-    val bytes : t -> Bytes.t [@@zero_alloc]
+    (** To send a view without making a copy of it. It puts what {!to_string} would give in
+        [bytes], from [headroom] on, and returns its length. What is before is for those who
+        send it to put their headers. *)
+    val pack : t -> int [@@zero_alloc]
 
+    val bytes : t -> Bytes.t [@@zero_alloc]
     val headroom : int
-    val length : t -> int [@@zero_alloc]
   end
 end)

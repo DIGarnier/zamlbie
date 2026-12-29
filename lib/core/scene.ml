@@ -188,14 +188,11 @@ include (struct
       if is_inside ~x ~y
       then (
         let i = index ~x ~y in
-        let someone role =
-          people.(i) <- Some role;
-          if x = 0 && y = 0 then grounds.(i) <- Some (ground_of_tile (View.status view).under)
-        in
         match tile with
-        | Human -> someone Game.Human
-        | Zombie -> someone Zombie
+        | Human -> people.(i) <- Some Game.Human
+        | Zombie -> people.(i) <- Some Zombie
         | tile -> grounds.(i) <- Some (ground_of_tile tile)));
+    grounds.(index ~x:0 ~y:0) <- Some (ground_of_tile (View.status view).under);
     let grounds = Iarray.of_array grounds in
     let floor = View.floor view in
     let characters =

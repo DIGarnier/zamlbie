@@ -9,7 +9,7 @@
 
 (** Changes when a client and a server of before and after can't play together. So must the
     one in servers.json, which tells old clients. *)
-let version = 5
+let version = 6
 
 type joining = private Joining_phase
 type playing = private Playing_phase
@@ -132,7 +132,7 @@ let encode (type p) (event : p event) =
 let[@zero_alloc] encode_update_in_place builder =
   let off = View.Builder.headroom - 1 in
   Bytes.set (View.Builder.bytes builder) off 'U';
-  #(off, View.Builder.length builder + 1)
+  #(off, View.Builder.pack builder + 1)
 ;;
 
 (** An error is a message that is malformed, or not allowed in this phase. *)
