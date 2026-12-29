@@ -34,21 +34,71 @@ open struct
   ;;
 
   let is_visible () = Js.to_string document##.visibilityState = "visible"
+
+  (* It must never happen, but whoever it happens to needs the browser to get out of it. *)
+  let is_enlarged () =
+    let view = window##.visualViewport in
+    Js.Optdef.test view && Js.to_float view##.scale > 1.01
+  ;;
+
+  (* What browsers click by themselves. The rest of the game listens to fingers. *)
+  let is_clickable = is_within "button, label, #link"
+
+  (* In milliseconds. Two taps that are closer make one, which enlarges what is under it. *)
+  let double_tap = 500.
+
+  (* iPhones do that whatever the styles say. Without the second tap there is no click either,
+     so it has to be done here. *)
+  let prevent_double_taps () =
+    let last = ref neg_infinity in
+    listen document "touchend" (fun event ->
+      let time = Js.to_float event##.timeStamp in
+      let is_second = time -. !last < double_tap in
+      last := time;
+      (* It can't be prevented at the end of a scroll, which is not a tap. *)
+      if Js.to_bool event##.cancelable && not (is_enlarged ())
+      then
+        if not (is_clickable event)
+        then event##preventDefault
+        else if is_second
+        then (
+          event##preventDefault;
+          let touch = Js.Unsafe.get event##.changedTouches 0 in
+          let under = document##elementFromPoint touch##.clientX touch##.clientY in
+          let target = event##.target##closest (Js.string "button, label") in
+          Js.Opt.iter target (fun target ->
+            if Js.to_bool (target##contains under) then target##click)))
+  ;;
 end
 
 (** To call once. The keys that enlarge a page still work: whoever presses them means it. *)
 let behave_like_a_game () =
   let prevent event = ignore event##preventDefault in
-  let prevent_if is_wrong event = if is_wrong event then prevent event in
+  let prevent_if is_wrong event =
+    if is_wrong event && not (is_enlarged ()) then prevent event
+  in
   (* Styles are enough for most browsers. Those of iPhones also have their own events, and
      the touchpads of computers turn a wheel with a key that nobody holds. *)
   List.iter
-    (fun name -> listen document name prevent)
-    [ "gesturestart"; "gesturechange"; "gestureend"; "dragstart" ];
+    (fun name -> listen document name (prevent_if (fun _ -> true)))
+    [ "gesturestart"; "gesturechange"; "gestureend" ];
+  listen document "dragstart" prevent;
   listen document "touchmove" (prevent_if (fun event -> event##.touches##.length > 1));
   listen window "wheel" (prevent_if (fun event -> Js.to_bool event##.ctrlKey));
-  (* No magnifying glass, nor the page before when a thumb starts from the side. *)
-  listen document "touchstart" (prevent_if (is_within "#screen"));
+  (* No magnifying glass, nor the page before when a thumb starts from the side. What can be
+     long is in .over, and must scroll. *)
+  listen
+    document
+    "touchstart"
+    (prevent_if (fun event -> not (is_within ".over" event || is_clickable event)));
+  prevent_double_taps ();
+  let view = window##.visualViewport in
+  if Js.Optdef.test view
+  then
+    listen view "resize" (fun _ ->
+      document##.documentElement##.classList##toggle
+        (Js.string "enlarged")
+        (Js.bool (is_enlarged ())));
   listen document "contextmenu" (prevent_if (fun event -> not (is_within "#link" event)))
 ;;
 
