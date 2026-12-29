@@ -122,6 +122,7 @@ include (struct
       rng : Random.State.t;
       canvas : Game.canvas;
       notify : status -> unit;
+      log : string -> unit;
       seats : (int, Seat.t) Hashtbl.t;
       mutable state : state;
       mutable next_seat : int;
@@ -156,12 +157,16 @@ include (struct
     if lobby.round = 0 then Mtime.Span.(10 * s) else Mtime.Span.(20 * s)
   ;;
 
-  let create ~clock ~canvas ~notify rules =
+  let log t fmt = Printf.ksprintf t.log fmt
+  let player_count t = Hashtbl.length t.seats
+
+  let create ~clock ~canvas ~notify ~log rules =
     let now () = Eio.Time.Mono.now clock in
     { rules;
       rng = Random.State.make_self_init ();
       canvas;
       notify;
+      log;
       seats = Hashtbl.create 8;
       state = State (Lifecycle.create rules);
       next_seat = 0;
@@ -175,8 +180,9 @@ include (struct
   let finish t =
     match t.state with
     | Over -> ()
-    | State _ ->
+    | State { round; _ } ->
       t.state <- Over;
+      log t "closed, rounds played: %d" round;
       Hashtbl.iter (fun _ seat -> Seat.show seat Aborted) t.seats;
       Eio.Condition.broadcast t.changed;
       t.notify Ended
@@ -257,6 +263,7 @@ include (struct
   let start t (running : Lifecycle.running Lifecycle.t) =
     let (Running { game; here }) = running.phase in
     t.state <- State running;
+    log t "round %d started with %d players" running.round (List.length here);
     Hashtbl.iter
       (fun id seat ->
         Seat.forget_keys seat;
@@ -268,7 +275,19 @@ include (struct
     t.notify Started
   ;;
 
-  let end_game t game lobby =
+  let end_game t (game : Game.t) (lobby : Lifecycle.lobby Lifecycle.t) =
+    let { Game.escaped; infected; left_behind; _ } =
+      Game.result game (List.hd (Lifecycle.players lobby))
+    in
+    log
+      t
+      "round %d over after %.0f s: %d escaped, %d infected, %d left behind, %d left to repair"
+      lobby.round
+      game.elapsed
+      escaped
+      infected
+      left_behind
+      game.still_needed;
     Hashtbl.iter
       (fun id (seat : Seat.t) ->
         seat.points <- seat.points + Game.points (Game.result game id))
@@ -423,6 +442,12 @@ include (struct
         ~finally:(fun () -> leave t seat)
         (fun () ->
           Hashtbl.replace t.seats seat.id seat;
+          log
+            t
+            "player %d joined, %d of %d are there"
+            seat.id
+            (player_count t)
+            (Rules.config t.rules).max_player_count;
           apply t (Lifecycle.join ~rng:t.rng lobby seat.id);
           Ok (f seat))
   ;;
@@ -468,13 +493,20 @@ sig
 
   val refusal_to_string : refusal -> string
 
-  (** A match waiting for players. It must then be {!run}. *)
+  (** A match waiting for players. It must then be {!run}. [log] is told, in words, when
+      players join, and when a game starts or ends. *)
   val create
     :  clock:_ Eio.Time.Mono.t
     -> canvas:Game.canvas
     -> notify:(status -> unit)
+    -> log:(string -> unit)
     -> Rules.t
     -> t
+
+  (** Adds something to the log of the match. *)
+  val log : t -> ('a, unit, string, unit) format4 -> 'a
+
+  val player_count : t -> int
 
   (** Runs one game after the other, until no player is left or they stay for 5 minutes
       without playing; a lobby that stays empty for a minute is abandoned. Whatever

@@ -34,6 +34,7 @@ curl --silent --http1.1 --no-buffer --max-time 2 --output joined --header "Conne
   --header "Sec-WebSocket-Key: $key" http://127.0.0.1:$port/join/0 || true
 grep --quiet --text J0 joined
 rm joined
+docker logs $name 2>&1 | grep --quiet 'game 0: player 0 joined'
 
 # Browsers get the page, and whoever opens it for the first time starts with the lesson.
 ask --compressed http://127.0.0.1:$port/ | grep --quiet '<title>zamlbie</title>'
@@ -54,4 +55,5 @@ rm page.html
 # Hosts ask before they kill.
 docker stop --time 10 $name > /dev/null
 [ "$(docker inspect --format '{{.State.ExitCode}}' $name)" != 137 ]
+docker logs $name 2>&1 | grep --quiet 'Stopping'
 echo "the image works"

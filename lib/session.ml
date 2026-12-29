@@ -7,6 +7,12 @@ open Eio.Std
 exception Unresponsive
 
 open struct
+  (* Why a player no longer plays. *)
+  type ending =
+    | Sent_away  (* The match is over, or goes on without them. *)
+    | Quit
+    | Closed
+
   let sha1 s = Digestif.SHA1.(digest_string s |> to_raw_string)
 
   (* Player commands are tiny. *)
@@ -53,11 +59,12 @@ open struct
       | Game_over standing ->
         send (Game_over standing);
         show_screens ()
-      | Aborted -> ()
+      | Aborted -> Sent_away
     in
+    let has_complained = ref false in
     let rec handle_commands () =
       match Ws.Frames.next frames with
-      | Closed -> ()
+      | Closed -> Closed
       | Message text ->
         (match Protocol.decode_command text with
          | Some (Move move) ->
@@ -72,9 +79,16 @@ open struct
          | Some Ready ->
            Match.get_ready game_match seat;
            handle_commands ()
-         | Some Quit -> ()
+         | Some Quit -> Quit
          | None ->
-           Log.error "ignoring a malformed message from player %d" (Match.Seat.id seat);
+           (* Once, as there could be any number of them. *)
+           if not !has_complained
+           then
+             Match.log
+               game_match
+               "ignoring malformed messages of player %d"
+               (Match.Seat.id seat);
+           has_complained := true;
            handle_commands ())
     in
     let send_events () =
@@ -84,7 +98,19 @@ open struct
         Ws.Frames.send_now fd wsd (View.Builder.bytes builder) ~off ~len);
       show_screens ()
     in
-    Fiber.any [ send_events; handle_commands; (fun () -> watch_for_stall None) ]
+    let left why = Match.log game_match "player %d left: %s" (Match.Seat.id seat) why in
+    match Fiber.any [ send_events; handle_commands; (fun () -> watch_for_stall None) ] with
+    | Sent_away -> left "the match is over for them"
+    | Quit -> left "they quit"
+    | Closed -> left "their connection was closed"
+    | exception exn ->
+      left
+        (match exn with
+         | Unresponsive -> "they no longer answered"
+         (* It is what this fiber depends on. *)
+         | Eio.Cancel.Cancelled _ -> "their connection was lost"
+         | _ -> "an error");
+      raise exn
   ;;
 
   let websocket_session ~clock ~wsd ~frames ~fd game_match =
@@ -96,7 +122,9 @@ open struct
     (match result with
      | Ok () -> ()
      | Error refusal ->
-       Ws.Frames.send wsd (Protocol.encode (Rejected (Match.refusal_to_string refusal))));
+       let reason = Match.refusal_to_string refusal in
+       Option.iter (fun t -> Match.log t "turned someone away: %s" reason) game_match;
+       Ws.Frames.send wsd (Protocol.encode (Rejected reason)));
     Ws.Frames.send_close wsd;
     (* The connection ends when the client closes its side, at which point this
        fiber is cancelled. Until then, what the client still sends must be taken for

@@ -191,7 +191,7 @@ let check_motions env =
   in
   let play_match () =
     let game_match =
-      Match.create ~clock ~canvas:(Game.canvas ()) ~notify:ignore rules
+      Match.create ~clock ~canvas:(Game.canvas ()) ~notify:ignore ~log:ignore rules
     in
     let join () = check "joined" (Result.is_ok (Match.with_seat game_match take_part)) in
     Eio.Fiber.all
