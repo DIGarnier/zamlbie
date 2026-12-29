@@ -62,14 +62,20 @@ include (struct
     which a = which b && P.is_same (get (module P) a) (get (module P) b)
   ;;
 
+  let rec another rng t =
+    let (module P) = puzzle t in
+    let other = pack (which t) (P.to_int (P.make rng)) in
+    if is_same t other then another rng t else other
+  ;;
+
   let title t =
     let (module P) = puzzle t in
     P.title
   ;;
 
-  let has_ends t =
+  let has_source t =
     let (module P) = puzzle t in
-    P.has_ends
+    P.has_source
   ;;
 
   let how kind =
@@ -82,6 +88,9 @@ sig
 
   val make : Random.State.t -> kind -> t
 
+  (** Of the same kind, but not {!is_same}. *)
+  val another : Random.State.t -> t -> t
+
   (** These are as in {!Puzzle.S}. *)
   val press : t -> int -> t
 
@@ -93,7 +102,7 @@ sig
   val is_same : t -> t -> bool
 
   val title : t -> string
-  val has_ends : t -> bool
+  val has_source : t -> bool
   val how : kind -> string
 
   (** Below [count], which is less than 2{^30}. *)

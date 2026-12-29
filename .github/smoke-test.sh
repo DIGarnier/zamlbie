@@ -16,7 +16,7 @@ for _ in {1..30}; do
   ask http://127.0.0.1:$port/lobbies > /dev/null 2>&1 && break
   sleep 1
 done
-[ "$(ask http://127.0.0.1:$port/lobbies)" = '<"Lobbies":[]>' ]
+[ "$(ask http://127.0.0.1:$port/lobbies)" = '["Lobbies",[]]' ]
 ask --head http://127.0.0.1:$port/lobbies > /dev/null
 # It must see that it has a tenth of a core, and not all those of the machine.
 docker logs $name 2>&1 | grep --quiet --fixed-strings '(up to 1 worker(s))'
@@ -39,6 +39,8 @@ rm joined
 ask --compressed http://127.0.0.1:$port/ | grep --quiet '<title>zamlbie</title>'
 [ "$(ask --head http://127.0.0.1:$port/client.js | grep --count --ignore-case 'gzip')" = 1 ]
 [ "$(ask --head http://127.0.0.1:$port/art/title-wide.webp | grep --count 'image/webp')" = 1 ]
+ask --head http://127.0.0.1:$port/art/favicon-32.png | grep --quiet 'image/png'
+ask --compressed http://127.0.0.1:$port/manifest.json | grep --quiet '"start_url"'
 browser=${BROWSER:-google-chrome}
 "$browser" --headless --no-sandbox --enable-unsafe-swiftshader --virtual-time-budget=10000 \
   --dump-dom "http://127.0.0.1:$port/#0" 2> /dev/null > page.html

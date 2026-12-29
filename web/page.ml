@@ -143,8 +143,12 @@ end
 let on_choice choose =
   let choices = [ ("play", Play); ("practise", Practise) ] in
   List.iter (fun (id, choice) -> on_click (find id) (fun () -> choose choice)) choices;
-  on_click (find "new") (fun () -> go_to New_game);
-  on_click (find "back") (fun () -> go_to Home);
+  on_click (find "new") (fun () ->
+    Device.Way_back.open_ ();
+    go_to New_game);
+  on_click (find "back") (fun () ->
+    Device.Way_back.close ();
+    go_to Home);
   on_click (find "create") (fun () ->
     let map =
       match value "map" with
@@ -153,8 +157,14 @@ let on_choice choose =
       | "Cave" -> `Cave
       | "Warehouse" -> `Warehouse
       | _ -> `Mixed
-    and max_player_count = Option.value (int_of_string_opt (value "players")) ~default:4 in
-    choose (Create { Rules.default_config with map; max_player_count }))
+    and max_player_count = Option.value (int_of_string_opt (value "players")) ~default:4
+    and repair =
+      let chosen = value "repair" in
+      match List.find_opt (fun (kind, _) -> Repair.word kind = chosen) Repair.kinds with
+      | Some (kind, _) -> kind
+      | None -> Rules.default_config.repair
+    in
+    choose (Create { Rules.default_config with map; max_player_count; repair }))
 ;;
 
 (** What the player should know before they do anything. *)
@@ -354,15 +364,16 @@ open struct
         (if cursor = Some i then " on" else "")
         (90 * quarters)
         (match face with
+         | End -> {|<path class="wire" d="M26 0V26"/><path class="bulb" d="M16 16h20v20h-20z"/>|}
          | Straight -> {|<path class="wire" d="M0 26H52"/>|}
-         | Bent -> {|<path class="wire" d="M26 0V26H52"/>|})
+         | Bent -> {|<path class="wire" d="M26 0V26H52"/>|}
+         | Tee -> {|<path class="wire" d="M26 0V52M26 26H52"/>|})
     in
-    let ends = {|<span class="end in"></span><span class="end out"></span>|} in
     Printf.sprintf
       {|<p class="lines"><span class="tape">%s</span></p><div class="tiles">%s%s</div><p class="lines"><span class="tape yellow">%s</span></p>|}
       (if Panel.is_solved panel then "It works!" else Panel.title panel)
       (String.concat "" (List.init Puzzle.cells cell))
-      (if Panel.has_ends panel then ends else "")
+      (if Panel.has_source panel then {|<span class="end"></span>|} else "")
       (if has_fingers () then "Tap, or walk away" else "Hold SPACE to get out")
   ;;
 end
@@ -399,8 +410,7 @@ let show_plan (now : Plan.t option) =
           | Some _ | None -> plan##.innerHTML := Js.string (picture_of_breakers lamps side));
          show_pull pull
        | Panel look ->
-         plan##.innerHTML := Js.string (picture_of_panel look);
-         (if Panel.is_solved look.panel then add_class else remove_class) plan "solved");
+         plan##.innerHTML := Js.string (picture_of_panel look));
       show plan);
     (* What is written elsewhere is about the outside. *)
     write (find "act") (if is_inside () then "Back" else !outside);
@@ -428,7 +438,7 @@ let on_plan ~pull ~press =
 ;;
 
 (** What to do now, for those who learn. *)
-let show_lesson step ~repair ~can_act =
+let show_lesson step ~repair ~can_act ~is_open =
   let steps = find "lesson-steps" in
   let rec count i = function
     | [] -> i
@@ -442,7 +452,7 @@ let show_lesson step ~repair ~can_act =
     Lesson.steps;
   write
     (find "lesson-now")
-    (Lesson.explain step ~repair ~has_fingers:(has_fingers ()) ~can_act);
+    (Lesson.explain step ~repair ~has_fingers:(has_fingers ()) ~can_act ~is_open);
   show (find "lesson")
 ;;
 
@@ -511,7 +521,7 @@ let show_recap (standing : Standing.t) =
   (* Practice has no points. *)
   if standing.next.here > 0
   then (
-    Option.iter (write_points News.Plain) (Recap.gain standing);
+    write_points News.Plain (Recap.gain standing);
     Option.iter (write_points News.Plain) (Recap.total standing));
   (if standing.next.is_ready then hide else show) (find "again");
   write (find "next-game") (Waiting.next_game standing.next ~waited:0);
@@ -576,14 +586,6 @@ let on_new_link f =
   := Dom_html.handler (fun _ ->
     f ();
     Js._true)
-;;
-
-let forget_link () =
-  let window = Dom_html.window in
-  window##.history##replaceState
-    Js.null
-    (Js.string "")
-    (Js.some window##.location##.pathname)
 ;;
 
 let on_copy () =

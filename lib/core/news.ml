@@ -21,8 +21,9 @@ end
     the screen. *)
 let duration = 2500
 
-(** [before] is the last scene, if there was one. *)
-let between (before : Scene.t option) now =
+(** [before] is the last scene, if there was one, and [board] the panel that was in front of
+    them then. *)
+let between ?(board = Board.none) (before : Scene.t option) now =
   let role = (Scene.player now).role
   and status = Scene.status now in
   let since =
@@ -53,6 +54,8 @@ let between (before : Scene.t option) now =
          | 0, Zombie -> "The exits are open. Stop them!"
          | needed, Human -> "One works! " ^ count needed ^ " to go"
          | needed, Zombie -> Printf.sprintf "They repaired one. %d to go" needed)
+    else if role = Human && status.needed > 0 && Board.is_left_half_done board status.task
+    then Some "It scrambled, and they heard it!"
     else None
 ;;
 
@@ -118,6 +121,16 @@ open struct
         | Dark, Right -> Some "right")
       Sides.all
   ;;
+
+  (* Panels come in pairs, one in front of the other. Breakers can be on more sides. *)
+  let what_is_left lamps =
+    match (dark lamps, Sides.with_lamps lamps) with
+    | [ (("left" | "right") as side) ], [ _; _ ] -> Printf.sprintf "Fix the %s panel" side
+    | [ side ], [ _; _ ] -> "Fix the panel " ^ side
+    | [ _; _ ], [ _; _ ] ->
+      if Sides.get lamps Up = Dark then "Fix above and below" else "Fix left and right"
+    | sides, _ -> "Dark: " ^ String.concat ", " sides
+  ;;
 end
 
 (** What the player is doing, or could do, where they are now. *)
@@ -150,7 +163,7 @@ let advice scene =
     then Some (Printf.sprintf "Safe here, out in %d s" countdown)
     else (
       match generator scene with
-      | Some (lamps, _) when needed > 0 -> Some ("Dark: " ^ String.concat ", " (dark lamps))
+      | Some (lamps, _) when needed > 0 -> Some (what_is_left lamps)
       | None when is_near scene sides ~what:(( = ) Scene.Exit_closed) ->
         Some (Printf.sprintf "Exit shut: fix %d" needed)
       | Some _ | None -> None)

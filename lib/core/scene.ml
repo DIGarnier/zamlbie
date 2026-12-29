@@ -76,6 +76,7 @@ include (struct
       grounds : ground option iarray;
       characters : character list;
       scent_before : View.arc option;
+      stairs_before : (int * int) option;
       danger_before : int;
       (* The most seconds that were left since the game started. *)
       longest : int;
@@ -254,6 +255,12 @@ include (struct
       | Some before when is_moved -> #(scent before, before.status.danger)
       | Some _ | None -> #(None, 0)
     in
+    let stairs_before =
+      match (before, View.motion view) with
+      | Some before, Moved { dx; dy } when before.floor = floor ->
+        Option.map (fun (x, y) -> (x - dx, y - dy)) before.status.stairs
+      | (Some _ | None), (Moved _ | Elsewhere _) -> None
+    in
     let before =
       match (before, View.motion view) with
       | Some before, Moved { dx; dy } when before.floor = floor && is_short ~dx ~dy ->
@@ -261,7 +268,7 @@ include (struct
       | (Some _ | None), (Moved _ | Elsewhere _) -> None
     in
     { seed; decor; floor; at_x; at_y; is_moved;
-      memory; status; grounds; characters; scent_before; danger_before; longest; before }
+      memory; status; grounds; characters; scent_before; stairs_before; danger_before; longest; before }
   ;;
 
   let is_next ~before t = t.is_moved && before.status.stage = t.status.stage
@@ -315,6 +322,7 @@ include (struct
 
   let characters t = t.characters
   let scent_before t = t.scent_before
+  let stairs_before t = t.stairs_before
   let danger_before t = t.danger_before
 
   let player t =
@@ -371,6 +379,9 @@ sig
 
   (** The same in the scene before. *)
   val scent_before : t -> View.arc option
+
+  (** The staircase to take in the scene before, from where the player is now. *)
+  val stairs_before : t -> (int * int) option
 
   (** How close danger was in the scene before. *)
   val danger_before : t -> int

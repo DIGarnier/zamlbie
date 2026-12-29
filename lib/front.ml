@@ -137,6 +137,7 @@ open struct
            | ".png" -> "image/png"
            | ".webp" -> "image/webp"
            | ".js" -> "text/javascript; charset=utf-8"
+           | ".json" -> "application/manifest+json"
            | _ -> "text/html; charset=utf-8"
          in
          Http1.reply_file reqd ~content_type ~is_compressed content

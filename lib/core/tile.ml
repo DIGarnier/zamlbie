@@ -22,6 +22,9 @@ open struct
 
   (* The height of a wall that would otherwise hide something the player sees. *)
   let low_wall_height = 1
+
+  (* It still shows its front: nothing else tells that it stands on the floor. *)
+  let low_face = 2
   let[@inline] light ({ r; g; b } : Theme.color) = Light.rgb r g b
   let black () = Light.rgb 0 0 0
   let glass_pane () = Light.rgb 84 176 244
@@ -309,10 +312,10 @@ include (struct
             if Unboxed.to_float a > Unboxed.to_float b then a else b
           in
           most
-            (most (when_ behind 0.34 (v /. 5.)) (when_ left 0.22 (u /. 5.)))
+            (most (when_ behind 0.55 (v /. 3.)) (when_ left 0.3 (u /. 3.)))
             (most
                (when_ right 0.12 ((6. -. u) /. 3.))
-               (when_ corner 0.26 (Float.sqrt ((u *. u) +. (v *. v)) /. 5.)))
+               (when_ corner 0.16 (Float.sqrt ((u *. u) +. (v *. v)) /. 5.)))
         in
         let sill =
           if sill_across && (dy = 1 || dy = 2)
@@ -324,8 +327,8 @@ include (struct
         let ground = light theme.ground in
         let color =
           match sill with
-          | 1 -> Light.scale 0.62 (Light.mix ground (steel ()) ~amount:0.35)
-          | 2 -> Light.scale 0.5 (Light.mix ground (steel ()) ~amount:0.35)
+          | 1 -> Light.scale 1.12 ground
+          | 2 -> Light.scale 0.86 ground
           | _ ->
             let is_joint =
               place_x mod slab_width = 0 || place_y mod slab_height = slab_height - 1
@@ -365,7 +368,8 @@ include (struct
        it. *)
     let face =
       if is_low lab.known ~x:(x - 1) ~y || is_low lab.known ~x:(x + 1) ~y
-      then low_wall_height
+         || height = low_wall_height
+      then low_face
       else height
     in
     (* Corners that stick out are cut, and those of rooms are filled. *)
@@ -388,12 +392,19 @@ include (struct
       not (wall_behind || wall_on_the_left || wall_on_the_right || wall_in_front)
     in
     let is_pane ~row ~dx =
-      let across = row >= 1 && row <= if height = low_wall_height then 3 else 2 in
+      let across = row = if height = low_wall_height then 2 else 1 in
       if dx < 2
       then across && (wall_on_the_left || is_alone) && (dx > 0 || glass (-1) 0)
       else if dx >= cell_width - 2
       then across && (wall_on_the_right || is_alone) && (dx < cell_width - 1 || glass 1 0)
-      else across || (row < 1 && wall_behind) || (row > 2 && wall_in_front && glass 0 1)
+      else if wall_on_the_left || wall_on_the_right || is_alone
+      then
+        across
+        || dx >= 4
+           && dx < cell_width - 4
+           && ((row < 2 && wall_behind) || (row > 1 && wall_in_front && glass 0 1))
+      else (* Between a wall behind it and one in front. *)
+        dx >= 4 && dx < cell_width - 4 && (row > 0 || wall_behind)
     in
     let is_glint ~dx ~row =
       let along = ((lab.at_x + x) * cell_width) + dx
@@ -402,7 +413,7 @@ include (struct
       | 0 | 1 | 2 | 6 -> true
       | _ -> false
     in
-    let filled = if face = low_wall_height then 3. else 5. in
+    let filled = 2. in
     let[@inline] bends ~radius on_the_left on_the_right dx =
       let from_left = (float dx +. 0.5) /. 2. in
       Int.max
@@ -411,10 +422,10 @@ include (struct
     in
     let front_at dx =
       cell_height
-      - bends ~radius:3. cut_front_left cut_front_right dx
+      - bends ~radius:2. cut_front_left cut_front_right dx
       + bends ~radius:filled fill_front_left fill_front_right dx
     and back_at dx =
-      bends ~radius:3. cut_back_left cut_back_right dx
+      bends ~radius:2. cut_back_left cut_back_right dx
       - bends ~radius:filled fill_back_left fill_back_right dx
     in
     (* How much further it is on either side: lines go on that far, not to have holes where
@@ -451,17 +462,17 @@ include (struct
         and edge =
           (* All that shows of a low one behind something tall. *)
           if is_glass
-          then Light.mix (light theme.wall_face) (glass_pane ()) ~amount:0.4
-          else light theme.wall_face
+          then Light.mix (light theme.wall_edge) (glass_pane ()) ~amount:0.75
+          else light theme.wall_edge
         in
         let[@inline] shown ~least color =
           let plan = Int.max 0 (Int.min (cell_height - 1) plan) in
           paint #{ dx; dy; plan; least; opacity = #1.; color }
         in
         if is_rim
-        then shown ~least:60 edge
+        then shown ~least:50 (Light.scale 0.6 edge)
         else if is_far_rim
-        then shown ~least:45 (Light.scale 0.75 edge)
+        then shown ~least:40 (Light.scale 0.5 edge)
         else if is_glass && is_pane ~row ~dx
         then shown ~least:70 (if is_glint ~dx ~row then glass_glint () else glass_pane ())
         else
@@ -473,7 +484,8 @@ include (struct
         (* Panels are of three cells. Some have a vent. *)
         let place = Noise.wrap ((at_x * cell_width) + dx) around_width in
         let panel = place / slab_width
-        and inside = place mod slab_width in
+        and inside = place mod slab_width
+        and edge = light theme.wall_edge in
         let has_vent = Unboxed.to_float (Noise.chance panel 7 (lab.floor)) > 0.6 in
         let is_vent = has_vent && inside >= 14 && inside < 22 in
         let shade =
@@ -490,7 +502,9 @@ include (struct
             match row with
             | _ when is_glass && dx >= 2 && dx < cell_width - 2 && row < face - 1 ->
               if is_glint ~dx ~row then glass_glint () else glass_pane ()
-            | 0 when face = low_wall_height -> Light.scale 0.7 panel
+            (* The light falls on the top of it. *)
+            | 0 -> Light.scale 0.55 edge
+            | _ when face = low_face -> panel
             | _ when row >= 1 && row <= 1 + front_step -> light theme.stripe
             | 3 -> Light.scale 0.5 panel
             | 2 when is_vent -> Light.scale (if inside land 2 = 0 then 0.42 else 0.7) panel

@@ -18,6 +18,8 @@ include (struct
 
   type board =
     { panel : Panel.t;
+      (* How it was when they came. *)
+      first : Panel.t;
       (* When it was last changed here. *)
       touched : float;
       opened : opened option;
@@ -41,9 +43,18 @@ include (struct
     match (t, panel) with
     | Some board, Some panel when Panel.is_same board.panel panel ->
       if now < board.touched +. patience then t else Some { board with panel }
-    | _, Some panel -> Some { panel; touched = neg_infinity; opened = None; before = [] }
+    | _, Some panel ->
+      Some { panel; first = panel; touched = neg_infinity; opened = None; before = [] }
     | Some board, None when Panel.is_solved board.panel && now < board.touched +. lasts -> t
     | _, None -> None
+  ;;
+
+  let is_left_half_done t (now : Repair.task) =
+    match (t, now) with
+    | Some { panel; _ }, Panel now when Panel.is_same panel now -> false
+    | Some { panel; first; _ }, _ ->
+      not (Panel.is_solved panel || Panel.to_int panel = Panel.to_int first)
+    | None, _ -> false
   ;;
 
   let is_open = function
@@ -69,7 +80,7 @@ include (struct
       let before = (now, panel) :: List.filteri (fun i _ -> i < 1) board.before in
       let panel = Panel.press panel i in
       let opened = Some { opened with cursor = i } in
-      Some (Some { panel; touched = now; opened; before }, Panel panel)
+      Some (Some { board with panel; touched = now; opened; before }, Panel panel)
     | Some _ | None -> None
   ;;
 
@@ -114,7 +125,7 @@ include (struct
       let undone = List.filter (fun (time, _) -> time >= since) board.before in
       (match List.rev undone with
        | (_, panel) :: _ ->
-         (Some { panel; touched = now; opened; before = [] }, Some (Panel panel))
+         (Some { board with panel; touched = now; opened; before = [] }, Some (Panel panel))
        | [] -> (Some { board with opened }, None))
     | Some _ | None -> (t, None)
   ;;
@@ -139,6 +150,9 @@ sig
   val hold : t -> since:float -> now:float -> t * Protocol.command option
 
   val is_open : t -> bool
+
+  (** Whether they changed it without solving it, and now do something else. *)
+  val is_left_half_done : t -> Repair.task -> bool
 
   (** What to show. It stays for a moment once it is solved. *)
   val look : t -> now:float -> look option

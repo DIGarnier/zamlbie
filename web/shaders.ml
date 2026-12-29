@@ -166,7 +166,7 @@ vec3 shine(vec3 color, vec2 where) {
 
 vec3 remember(vec3 color) {
   float grey = dot(color, vec3(0.3, 0.5, 0.2));
-  return mix(0.34 * mix(color, vec3(grey), 0.35), vec3(6., 12., 18.) / 255., 0.2);
+  return mix(0.5 * mix(color, vec3(grey), 0.35), vec3(6., 16., 30.) / 255., 0.2);
 }
 
 // Whether what stands in the cell is that high, in pixels of the sheet, and shows through
@@ -230,6 +230,36 @@ void main() {
   vec2 corner = vec2(gl_VertexID & 1, gl_VertexID >> 1);
   at = corner * 2. - 1.;
   gl_Position = vec4(at.x, -at.y, 0., 1.);
+}
+|}
+;;
+
+(* A round light on the screen, see {!Glow.stairs}. *)
+let around_a_place =
+  precision
+  ^ {|
+uniform vec2 middle;                 // both from -1 to 1 on the screen
+uniform vec2 radius;
+out vec2 at;
+void main() {
+  at = vec2(gl_VertexID & 1, gl_VertexID >> 1) * 2. - 1.;
+  vec2 position = middle + at * radius;
+  gl_Position = vec4(position.x, -position.y, 0., 1.);
+}
+|}
+;;
+
+let light_around =
+  precision
+  ^ {|
+in vec2 at;
+uniform float strength;
+uniform vec3 color;
+out vec4 result;
+void main() {
+  float far = length(at);
+  float k = strength * (0.3 + 0.7 * smoothstep(0.1, 0.45, far)) * (1. - smoothstep(0.45, 1., far));
+  result = vec4(color * k, k);
 }
 |}
 ;;

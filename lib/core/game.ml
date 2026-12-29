@@ -311,6 +311,20 @@ include (struct
     List.fold_left work_on generator Sides.all
   ;;
 
+  (* Whoever was at a panel may have walked away, been caught or quit. *)
+  let leave_panels t generator =
+    let leave generator side =
+      if List.exists (is_at generator side) t.players
+      then generator
+      else (
+        match Repair.leave generator.repair side with
+        | _, `Quiet -> generator
+        | repair, `Noise ->
+          { generator with repair; loud_for = Rules.roar t.rules })
+    in
+    List.fold_left leave generator Sides.all
+  ;;
+
   (* Humans do what they do from where they were [before], and are heard where they are. *)
   let repair ~before t ~acts ~panels generator =
     let quieter = { generator with noise = Silence; loud_for = Int.max 0 (generator.loud_for - 1) } in
@@ -318,9 +332,9 @@ include (struct
     then quieter
     else (
       let was = Repair.lamps generator.repair in
-      let generator = work before ~acts ~panels quieter in
+      let generator = leave_panels t (work before ~acts ~panels quieter) in
       if Repair.works generator.repair
-      then { generator with loud_for = Rules.ticks t.rules ~seconds:3. }
+      then { generator with loud_for = Rules.roar t.rules }
       else if Repair.is_pulled generator.repair
               || (Repair.has_breakers generator.repair && Repair.lamps generator.repair <> was)
       then { generator with noise = On_its_floor }
@@ -665,8 +679,8 @@ sig
 
       Humans next to a generator who [act] start to pull the breaker on their side, instead
       of a shelf. It flips after a while, unless they leave. If it isn't one that had to be,
-      every zombie hears it. If there are panels, the
-      one in front of them is as they say. *)
+      every zombie hears it. If there are panels, the one in front of them is as they say. Each
+      that is left half done changes, and every zombie hears that too. *)
   val step
     :  ?acts:(int -> bool)
     -> ?panels:(int -> Panel.t option)
@@ -905,13 +919,16 @@ open struct
     | _ :: others -> last_clue id others
   ;;
 
-  (* For a while each time they have been lost for that long. *)
-  let[@zero_alloc] smells t viewer =
+  let[@zero_alloc] is_lost t viewer =
     match viewer.role with
     | Human -> false
-    | Zombie ->
-      let lost_for = t.ticks - last_clue viewer.id t.clues in
-      lost_for >= t.scent_after && lost_for mod t.scent_after < t.scent_lasts
+    | Zombie -> t.ticks - last_clue viewer.id t.clues >= t.scent_after
+  ;;
+
+  (* For a while each time they have been lost for that long. *)
+  let[@zero_alloc] smells t viewer =
+    is_lost t viewer
+    && (t.ticks - last_clue viewer.id t.clues) mod t.scent_after < t.scent_lasts
   ;;
 
   (* On the closest floor first. *)
@@ -954,6 +971,27 @@ open struct
       else if z > from.z
       then show By_stairs_up (closest ~from Null t.stairs_up)
       else show By_stairs_down (closest ~from Null t.stairs_down)
+  ;;
+
+  (* The smell comes and goes, but not the staircase it comes by. *)
+  let[@zero_alloc] draw_stairs builder t viewer =
+    let from = viewer.pos in
+    let show (place : Level.pos or_null) =
+      match place with
+      | Null -> ()
+      | This { x; y; z } ->
+        let x = x - from.x
+        and y = y - from.y in
+        if z = from.z && abs x <= View.max_offset && abs y <= View.max_offset
+        then View.Builder.set_stairs builder ~x ~y
+    in
+    match closest_human ~from Null t.players with
+    | Null -> ()
+    | This { z; _ } ->
+      if z > from.z
+      then show (closest ~from Null t.stairs_up)
+      else if z < from.z
+      then show (closest ~from Null t.stairs_down)
   ;;
 
   (* The nearest generator that a zombie hears, or -1. [least] is how far it is. *)
@@ -1151,6 +1189,7 @@ open struct
     let countdown = countdown t viewer in
     View.Builder.set_status builder stage ~needed ~danger ~seconds_left ~catches ~countdown;
     if smells t viewer then draw_scent builder t viewer;
+    if is_lost t viewer then draw_stairs builder t viewer;
     (match (stage, viewer.role) with
      | Playing, Human when needed > 0 -> draw_task builder t viewer 0
      | (Playing | Watching), _ -> ());

@@ -40,11 +40,11 @@ open struct
         Js.Opt.case request##.responseText (fun () -> "") Js.to_string
       in
       answer
-        (match (disagreement request, Message.http_response_of_string text) with
-         | Some reason, _ | None, `HttpError reason -> Error reason
-         | None, response ->
+        (match (disagreement request, Answers.response text) with
+         | Some reason, _ | None, Some (`HttpError reason) -> Error reason
+         | None, Some response ->
            Option.to_result (read response) ~none:"The server said something unexpected."
-         | exception _ -> Error "The server does not answer.")
+         | None, None -> Error "The server does not answer.")
     in
     request##.onloadend := Dom.handler (fun _ -> finish (); Js._true);
     request##send (Js.Opt.map (Js.Opt.option body) Js.string)
@@ -58,14 +58,13 @@ let find ready =
   let finish () =
     let text = Js.Opt.case request##.responseText (fun () -> "") Js.to_string in
     (address
-     := match (Servers_j.server_list_of_string text).servers with
-        | { url; _ } :: _ when request##.status = 200 && String.starts_with ~prefix:"http" url
+     := match Answers.first_server text with
+        | Some url when request##.status = 200 && String.starts_with ~prefix:"http" url
           ->
           if String.ends_with ~suffix:"/" url
           then String.sub url 0 (String.length url - 1)
           else url
-        | _ -> own_address ()
-        | exception _ -> own_address ());
+        | Some _ | None -> own_address ());
     ready ()
   in
   request##.onloadend := Dom.handler (fun _ -> finish (); Js._true);
@@ -86,7 +85,7 @@ let create_game config answer =
   ask
     "POST"
     "/create_game"
-    ~body:(Message.string_of_http_request (`CreateGame config))
+    ~body:(Answers.to_create config)
     (function
       | `GameCreated id -> Some id
       | _ -> None)

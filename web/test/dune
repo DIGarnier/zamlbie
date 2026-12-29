@@ -1,12 +1,34 @@
 ; Compiled to JavaScript, the game must be the same: numbers have fewer bits there.
 (executable
  (name same)
+ (modules same walk)
  (modes js exe)
  (flags
   (:standard -open Zamlbie_core))
  (libraries zamlbie_core))
 
 (copy_files# ../../test/walk.ml)
+
+(executable
+ (name answers_test)
+ (modules answers_test answers)
+ (modes js)
+ (flags
+  (:standard -open Zamlbie_core))
+ (preprocess
+  (pps js_of_ocaml-ppx))
+ (libraries zamlbie_core js_of_ocaml))
+
+(copy_files# ../answers.ml)
+
+(rule
+ (alias runtest)
+ (enabled_if
+  (and
+   %{lib-available:js_of_ocaml}
+   %{bin-available:node}))
+ (action
+  (run node %{dep:answers_test.bc.js})))
 
 (rule
  (alias runtest)

@@ -5,6 +5,7 @@
  (deps
   (:page ../index.html)
   (:client ../main.bc.js)
+  (:manifest ../manifest.json)
   (:art
    (glob_files ../art/*)))
  (enabled_if %{lib-available:js_of_ocaml})
@@ -17,8 +18,16 @@
     client.js.gz
     (run gzip -9nc %{client}))
    (with-stdout-to
+    manifest.json.gz
+    (run gzip -9nc %{manifest}))
+   (with-stdout-to
     web_files.built.ml
-    (run ./embed.exe /=index.html.gz /client.js=client.js.gz %{art})))))
+    (run
+     ./embed.exe
+     /=index.html.gz
+     /client.js=client.js.gz
+     /manifest.json=manifest.json.gz
+     %{art})))))
 
 (executable
  (name embed)

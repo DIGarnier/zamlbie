@@ -25,7 +25,7 @@ open struct
 
   let is_empty floor ~x ~y = is_on floor ~x ~y && floor.tiles.((y * floor.width) + x) = Empty
 
-  let iter_neighbours floor i ~f =
+  let[@inline] iter_neighbours floor i ~f =
     let x = i mod floor.width in
     if x > 0 then f (i - 1);
     if x < floor.width - 1 then f (i + 1);
@@ -225,19 +225,22 @@ open struct
       let x = i mod floor.width
       and y = i / floor.width in
       let dx, dy = if along_x then (1, 0) else (0, 1) in
-      if floor.tiles.(i) = Wall
-         && is_empty floor ~x:(x - dx) ~y:(y - dy)
+      if is_empty floor ~x:(x - dx) ~y:(y - dy)
          && is_empty floor ~x:(x + dx) ~y:(y + dy)
       then (
         let step = (dy * floor.width) + dx in
         Some (i, i - step, i + step))
       else None
     in
-    let walls =
-      Seq.init (2 * area floor) (fun i -> between_free_cells (i / 2) ~along_x:(i mod 2 = 0))
-      |> Seq.filter_map Fun.id
-      |> Array.of_seq
-    in
+    let walls = ref [] in
+    for i = area floor - 1 downto 0 do
+      if floor.tiles.(i) = Wall
+      then (
+        let add wall = walls := wall :: !walls in
+        Option.iter add (between_free_cells i ~along_x:false);
+        Option.iter add (between_free_cells i ~along_x:true))
+    done;
+    let walls = Array.of_list !walls in
     shuffle rng walls;
     walls
   ;;
@@ -246,28 +249,32 @@ open struct
      makes loops: a floor without any is a trap, as the first zombie in the way ends the
      game. Short ones would only make it empty. *)
   let shorten_ways rng ~far floor =
-    (* The last search that came by each cell. *)
+    (* The last search that came by each cell, and those to go on from: up to [until], they
+       are as far as each other. *)
     let seen = Array.make (area floor) 0
-    and searches = ref 0 in
+    and searches = ref 0
+    and queue = Array.make (area floor) 0
+    and last = ref 0 in
+    let come_by next =
+      if seen.(next) <> !searches && floor.tiles.(next) = Empty
+      then (
+        seen.(next) <- !searches;
+        queue.(!last) <- next;
+        incr last)
+    in
     let is_far start goal =
       incr searches;
-      let mark = !searches in
-      let queue = Queue.create () in
-      let rec search () =
-        match Queue.take_opt queue with
-        | None -> true
-        | Some (_, distance) when distance >= far -> true
-        | Some (i, distance) ->
-          iter_neighbours floor i ~f:(fun next ->
-            if seen.(next) <> mark && floor.tiles.(next) = Empty
-            then (
-              seen.(next) <- mark;
-              Queue.push (next, distance + 1) queue));
-          seen.(goal) <> mark && search ()
+      let rec search ~from ~until ~distance =
+        if from = until
+        then until = !last || distance + 1 >= far || search ~from ~until:!last ~distance:(distance + 1)
+        else (
+          iter_neighbours floor queue.(from) ~f:come_by;
+          seen.(goal) <> !searches && search ~from:(from + 1) ~until ~distance)
       in
-      seen.(start) <- mark;
-      Queue.push (start, 0) queue;
-      search ()
+      seen.(start) <- !searches;
+      queue.(0) <- start;
+      last := 1;
+      search ~from:0 ~until:1 ~distance:0
     in
     let open_walls () =
       Array.fold_left
@@ -378,6 +385,17 @@ open struct
     go 0 ~tries:20 None
   ;;
 
+  (* Those that are like that, row by row. *)
+  let places_where floor f =
+    let places = ref [] in
+    for y = floor.height - 1 downto 0 do
+      for x = floor.width - 1 downto 0 do
+        if f (x, y) then places := (x, y) :: !places
+      done
+    done;
+    Array.of_list !places
+  ;;
+
   let set floor (x, y) tile = floor.tiles.((y * floor.width) + x) <- tile
 
   (* Digs next to it if there are only walls. *)
@@ -394,8 +412,7 @@ open struct
   (* Adds a staircase between two floors, if there is room for it: up from a cell, and down
      from the one above. *)
   let add_staircase rng (floor, taken) (floor_above, taken_above) =
-    let { width; height; _ } = floor in
-    let places = Array.init (width * height) (fun i -> (i mod width, i / width)) in
+    let places = places_where floor (fun _ -> true) in
     let score place =
       if fits !taken place && fits !taken_above place
       then Some (score floor !taken place + score floor_above !taken_above place)
@@ -470,12 +487,7 @@ open struct
     let is_on_edge (x, y) =
       x = 0 || y = 0 || x = floor.width - 1 || y = floor.height - 1
     in
-    let places =
-      Seq.init (area floor) (fun i -> (i mod floor.width, i / floor.width))
-      |> Seq.filter is_on_edge
-      |> Array.of_seq
-    in
-    add_object rng on places Exit
+    add_object rng on (places_where floor is_on_edge) Exit
   ;;
 
   (* The cells that daylight reaches when the exits are open. *)
@@ -509,17 +521,13 @@ open struct
     let is_corner (x, y) =
       (x = 0 || x = floor.width - 1) && (y = 0 || y = floor.height - 1)
     in
-    let places =
-      Seq.init (area floor) (fun i -> (i mod floor.width, i / floor.width))
-      |> Seq.filter (fun place -> not (is_corner place))
-      |> Array.of_seq
-    in
+    let places = places_where floor (fun place -> not (is_corner place)) in
     let around (x, y) =
       List.concat_map
         (fun dy -> List.map (fun dx -> (x + dx, y + dy)) [ -1; 0; 1 ])
         [ -1; 0; 1 ]
-      |> List.filter (fun ((x', y') as cell) ->
-        cell <> (x, y) && is_on floor ~x:x' ~y:y' && not (is_empty floor ~x:x' ~y:y'))
+      |> List.filter (fun (x', y') ->
+        (x' <> x || y' <> y) && is_on floor ~x:x' ~y:y' && not (is_empty floor ~x:x' ~y:y'))
     in
     let before = !taken in
     add_object rng on places Generator ~dug:(fun place -> List.length (around place));
@@ -542,14 +550,11 @@ open struct
     in
     let lit = lit_cells floor in
     let places =
-      Seq.init (area floor) Fun.id
-      |> Seq.filter (fun i -> not (List.mem i lit))
-      |> Seq.map (fun i -> (i mod floor.width, i / floor.width))
-      |> Seq.filter is_free
-      |> Array.of_seq
+      places_where floor (fun ((x, y) as place) ->
+        is_free place && not (List.mem ((y * floor.width) + x) lit))
     in
     let count = Int.min count (Array.length places + List.length lit - leaving) in
-    let doorways = Array.of_seq (Seq.filter is_doorway (Array.to_seq places)) in
+    let doorways = Array.of_list (List.filter is_doorway (Array.to_list places)) in
     let score place = if fits !taken place then Some (score floor !taken place) else None in
     for _ = 1 to count do
       let place =

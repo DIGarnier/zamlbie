@@ -1,37 +1,17 @@
-(** A panel of nine wires to turn, for the current to go from the left to the right, both in
-    the middle. A wire is straight or bent, and turns by a quarter at a time. *)
+(** A panel of nine tiles to turn, until the current that comes in on the left lights them all.
+    A tile has one to three ends, and turns by a quarter at a time. *)
 
 open Puzzle
 
 include (struct
-  (* Two bits for how much each tile is turned, then one for each that is bent. A straight one
-     goes from left to right before it is turned, and a bent one from the top to the right. *)
+  (* Two bits for how much each tile is turned, then which of the [shapes] they are. *)
   type t = int
 
-  let title = "Join both sides"
-  let how = "Bring the current from left to right."
-  let has_ends = true
-
+  let title = "Light every tile"
+  let how = "Turn the tiles until they all light up."
+  let has_source = true
   let bits_of_turns = 2 * cells
-  let to_int t = t
-  let of_int i = if i >= 0 && i < count then Some i else None
-  let is_bent t i = (t lsr (bits_of_turns + i)) land 1 = 1
-  let quarters t i = (t lsr (2 * i)) land 3
-
-  let press t i =
-    let all = 3 lsl (2 * i) in
-    t land lnot all lor (((quarters t i + 1) land 3) lsl (2 * i))
-  ;;
-
-  let is_same a b = a lsr bits_of_turns = b lsr bits_of_turns
-
-  (* Directions are 0 for up, 1 for right, 2 for down and 3 for left. *)
-  let opposite direction = (direction + 2) land 3
-
-  let ends t i =
-    let turned = quarters t i in
-    if is_bent t i then (turned, (turned + 1) land 3) else ((turned + 1) land 3, (turned + 3) land 3)
-  ;;
+  let first = size * (size / 2)
 
   let next i direction =
     let x = i mod size
@@ -44,107 +24,121 @@ include (struct
     | _ -> None
   ;;
 
-  let first_tile = size * (size / 2)
-  let last_tile = first_tile + size - 1
-
-  (* A wire has only two ends, so the current goes one way and never comes back. *)
-  let follow t =
-    let rec go i ~from reached =
-      let a, b = ends t i in
-      if a <> from && b <> from
-      then (reached, false)
-      else (
-        let reached = i :: reached
-        and direction = if a = from then b else a in
-        match next i direction with
-        | Some i -> go i ~from:(opposite direction) reached
-        | None -> (reached, i = last_tile && direction = 1))
-    in
-    go first_tile ~from:3 []
-  ;;
-
-  let is_solved t = snd (follow t)
-
-  let cell t i =
-    { face = (if is_bent t i then Bent else Straight);
-      quarters = quarters t i;
-      is_lit = List.mem i (fst (follow t))
-    }
-  ;;
-
-  (* All the ways from the first tile to the last one, as the directions to take. *)
-  let ways =
-    let rec from i seen =
-      if i = last_tile
-      then [ [ 1 ] ]
+  (* The tiles that the current reaches, a bit for each. Both of two tiles need an end where
+     they meet. *)
+  let reached (ends : int -> int) =
+    let has i direction = (ends i lsr direction) land 1 = 1 in
+    let rec go lit i ~from =
+      if (lit lsr i) land 1 = 1 || not (has i from)
+      then lit
       else
-        List.concat_map
-          (fun direction ->
+        List.fold_left
+          (fun lit direction ->
             match next i direction with
-            | Some next when not (List.mem next seen) ->
-              List.map (List.cons direction) (from next (next :: seen))
-            | Some _ | None -> [])
+            | Some next when has i direction -> go lit next ~from:((direction + 2) land 3)
+            | Some _ | None -> lit)
+          (lit lor (1 lsl i))
           [ 0; 1; 2; 3 ]
     in
-    (* Neither straight ahead, nor through all of them. *)
-    List.filter
-      (fun way -> List.length way = 5 || List.length way = 7)
-      (from first_tile [ first_tile ])
+    go 0 first ~from:3
   ;;
 
-  (* How many turns it takes for a wire to have these ends. *)
-  let turns_to t i ~from ~into =
-    let rec go t n =
-      let a, b = ends t i in
-      if (a = from && b = into) || (a = into && b = from) then n else go (press t i) (n + 1)
+  let all = (1 lsl cells) - 1
+
+  (* All the ways to join the tiles without a loop, as the ends of each. A tile with four
+     ends would have nothing to turn. *)
+  let ways =
+    let joints =
+      List.concat_map
+        (fun i -> List.filter_map (fun side -> Option.map (fun j -> (i, side, j)) (next i side)) [ 1; 2 ])
+        (List.init cells Fun.id)
     in
-    go t 0
+    let rec choose n = function
+      | _ when n = 0 -> [ [] ]
+      | [] -> []
+      | joint :: others -> List.map (List.cons joint) (choose (n - 1) others) @ choose n others
+    in
+    choose (cells - 1) joints
+    |> List.map (fun chosen ->
+      let ends = Array.make cells 0 in
+      let add i direction = ends.(i) <- ends.(i) lor (1 lsl direction) in
+      add first 3;
+      List.iter
+        (fun (i, side, j) ->
+          add i side;
+          add j ((side + 2) land 3))
+        chosen;
+      Iarray.of_array ends)
+    |> List.filter (fun ends ->
+      reached (Iarray.get ends) = all && not (Iarray.exists (( = ) 15) ends))
   ;;
 
-  let follow_way way ~f init =
-    let rec go i ~from acc = function
-      | [] -> acc
-      | into :: way ->
-        let acc = f acc i ~from ~into in
-        (match next i into with
-         | Some i -> go i ~from:(opposite into) acc way
-         | None -> acc)
+  (* What the tiles can be, with all that solves them. *)
+  let shapes =
+    let face ends =
+      List.find
+        (fun face -> List.exists (fun quarters -> ends_of face ~quarters = ends) [ 0; 1; 2; 3 ])
+        [ End; Straight; Bent; Tee ]
     in
-    go first_tile ~from:3 init way
+    let with_faces = List.map (fun ways -> (Iarray.map face ways, ways)) ways in
+    List.sort_uniq compare (List.map fst with_faces)
+    |> List.map (fun faces ->
+      (faces, List.filter_map (fun (f, way) -> if f = faces then Some way else None) with_faces))
+    |> Iarray.of_list
   ;;
 
-  let turns_along way t =
-    follow_way way 0 ~f:(fun n i ~from ~into ->
-      if is_bent t i = (from <> opposite into) then n + turns_to t i ~from ~into else max_int / 100)
+  let to_int t = t
+  let shape t = t lsr bits_of_turns
+  let of_int i = if i >= 0 && shape i < Iarray.length shapes then Some i else None
+  let face t i = Iarray.get (fst (Iarray.get shapes (shape t))) i
+  let quarters t i = (t lsr (2 * i)) land 3
+
+  let press t i =
+    let all = 3 lsl (2 * i) in
+    t land lnot all lor (((quarters t i + 1) land 3) lsl (2 * i))
   ;;
 
-  let make rng =
-    let way = List.nth ways (Random.State.int rng (List.length ways)) in
-    let bent = Random.State.bits rng land ((1 lsl cells) - 1) in
-    let bent =
-      follow_way way bent ~f:(fun bent i ~from ~into ->
-        let bit = 1 lsl i in
-        if from = opposite into then bent land lnot bit else bent lor bit)
+  let is_same a b = shape a = shape b
+  let lit t = reached (fun i -> ends_of (face t i) ~quarters:(quarters t i))
+  let is_solved t = lit t = all
+
+  let cell t i =
+    { face = face t i; quarters = quarters t i; is_lit = (lit t lsr i) land 1 = 1 }
+  ;;
+
+  let turns_to t i ends =
+    let rec go n =
+      if ends_of (face t i) ~quarters:((quarters t i + n) land 3) = ends then n else go (n + 1)
     in
-    let rec turned () =
-      let t = (bent lsl bits_of_turns) lor (Random.State.bits rng land ((1 lsl bits_of_turns) - 1)) in
-      let least = List.fold_left (fun least way -> Int.min least (turns_along way t)) max_int ways in
-      if least >= 4 && not (is_solved t) then t else turned ()
-    in
-    turned ()
+    go 0
   ;;
 
   let solution t =
-    let _, way =
-      List.fold_left
-        (fun ((least, _) as best) way ->
-          let turns = turns_along way t in
-          if turns < least then (turns, way) else best)
-        (max_int, [])
-        ways
+    List.map
+      (fun way ->
+        List.concat_map
+          (fun i -> List.init (turns_to t i (Iarray.get way i)) (fun _ -> i))
+          (List.init cells Fun.id))
+      (snd (Iarray.get shapes (shape t)))
+    |> List.fold_left
+         (fun best way ->
+           match best with
+           | Some best when List.compare_lengths best way <= 0 -> Some best
+           | Some _ | None -> Some way)
+         None
+    |> Option.get
+  ;;
+
+  (* All panels are about as much work. *)
+  let make rng =
+    let shape = Random.State.int rng (Iarray.length shapes) in
+    let rec turned () =
+      let turns = Random.State.bits rng land ((1 lsl bits_of_turns) - 1) in
+      let t = (shape lsl bits_of_turns) lor turns in
+      let work = List.length (solution t) in
+      if work >= 10 && work <= 14 then t else turned ()
     in
-    follow_way way [] ~f:(fun all i ~from ~into ->
-      List.init (turns_to t i ~from ~into) (fun _ -> i) @ all)
+    turned ()
   ;;
 end :
   S)

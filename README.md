@@ -35,9 +35,10 @@ and how it looks are the same for the server, terminals and browsers. The client
 - `News` compares two scenes to tell what just happened: who the player is when the game
   starts, that they were caught, that the exits are open.
 - `Tile` paints a cell, and `Person` someone. What is made of many cells is drawn as one
-  thing: walls bend around rooms, panes share a frame, and racks touch. Walls are dark with a
-  bright outline, for rooms to read like a floor plan even where the light is poor, and
-  glass is a bright blue pane in them.
+  thing: walls join, panes share a frame, and racks touch. Walls are dark and the floor is
+  light, for rooms to read like a floor plan even where the light is poor. The edge of a wall
+  catches the light above its front, which is darker and throws a shadow: it stands on the
+  floor, however small it is. Glass is a bright blue pane in it.
 - `Picture` puts them together and lights them, for terminals. A wall is drawn low when the
   player sees what is behind it, so nothing that was sent is ever hidden. People are partly
   transparent in front of things that matter, such as generators, but only on stairs, not in
@@ -90,7 +91,13 @@ The letters are drawn as dots in `web/font/glyphs.txt`. After a change there,
 `Backdrop` shows the scenes behind the menu and at the end of a game: a still picture at
 first, then the same one moving, unless the player prefers less motion. The programs in
 `web/art/make` draw them all, body by body, wide for computers and tall for phones. After a
-change there, `python3 web/art/make/scenes.py` makes them again. It needs numpy and Pillow.
+change there, `python3 web/art/make/scenes.py` makes them again. It needs numpy and Pillow. The zombie in the
+tabs of browsers is drawn dot by dot in `favicon.py`.
+
+`Device` stops browsers from treating the game as a page: nothing zooms, no menu opens under
+a thumb, the screen of a phone stays on during a game, and going back leads to the menu, not
+out of the site. `web/manifest.json` lets phones put it with their other games, without the
+bars of the browser.
 
 A frame takes less than a millisecond of JavaScript. `test/test_browser.ml` checks that
 people walk evenly even if updates don't come so, and `web/test` that a game is exactly the
@@ -187,13 +194,13 @@ Every message is a byte telling what it is, followed by its content
 | `W` waiting | what the first game waits for, in 9 bytes: whether the player is ready (`R` or `-`), then 4 numbers of 16 bits: how many are there, for how many seats, how many are ready, and in how many seconds the game starts (65535 if it waits for someone). Sent again when any of it changes. A `U` means that it has started |
 | `G` standing | game over: what became of the player (`E`scaped, `I`nfected, `L`eft behind, or first `Z`ombie), then 7 numbers of 16 bits: how many escaped, were infected and were left behind, how many humans the player caught, the games played, their points, and the most points anyone has. Then what the next game waits for, as in `W` |
 
-The status is what players know besides what they see, in 14 bytes: whether they play or
+The status is what players know besides what they see, in 16 bytes: whether they play or
 watch, the generators to repair, how close danger is, which way noise comes from, the seconds left
 (16 bits), the tile they stand on, how many humans they caught, in how many seconds the
-daylight gets them out, what they smell, and the breaker or the whole panel in front of them (4
-bytes). As the client must never be told where things are,
+daylight gets them out, what they smell, the breaker or the whole panel in front of them (4
+bytes), and how far the staircase to take is, for a lost zombie (2 bytes). As the client must never be told where things are,
 danger is only a number from 0 to 3, noise is in one of 8 directions, sometimes by a
-staircase, and a scent is one of 6.
+staircase, and a scent is one of 6. Only that staircase has a place.
 
 The client sends `u`, `d`, `l` or `r` to move, `b` to pull a breaker, drop a
 shelf or lunge, `w` and a number to say how the panel in front of them is now, `p` to
@@ -262,7 +269,8 @@ Open <https://digarnier.github.io/zamlbie/>, or the address of a server of your 
 <http://localhost:7777>. *Play*
 joins those who wait for others, or opens a game for them to come. Whoever waits gets a link
 to send to friends. *How to play* is a short lesson, which starts by itself the first time.
-On a phone, drag a finger anywhere to walk.
+On a phone, drag a finger anywhere to walk. *Add to Home Screen*, in the menu of the browser,
+makes it fill the screen.
 
 The server only has the page if it was built where js_of_ocaml is installed:
 ```bash
@@ -289,7 +297,7 @@ You can customize various aspects of the game when creating a new session:
 | `--time-limit`           | Game time limit in seconds           | 300     |
 | `--tick-delta`           | Time between game updates in seconds | 0.5     |
 | `--map`                  | What floors look like: `rooms`, `maze`, `cave`, `warehouse`, `open`, or `mixed` for a different one of the first four on each | mixed   |
-| `--repair` / `-r`        | How generators are [repaired](#repairs): `breakers` or `wires`          | breakers |
+| `--repair` / `-r`        | How generators are [repaired](#repairs): `wires` or `breakers`          | wires    |
 | `--staircases-per-floor` | Number of staircases between floors  | 2       |
 | `--number-of-floor`      | Total number of floors in the game   | 3       |
 | `--server-url` / `-u`    | Server to play on                    | The public one, see [below](#moving-the-server) |
@@ -387,8 +395,8 @@ game must not let them.
 1. Two **generators** must be repaired to open the exits, three from 3 players on, and four
    from 8 on. There are always two more than that in the building
 2. Humans **repair** a generator from next to it. It works once its lamps are all lit, and
-   what was done is kept if they leave. How they light them is chosen when the game is
-   created, see [below](#repairs)
+   those that are stay so. How they light them is chosen when the game is created, see
+   [below](#repairs)
 3. The 4 **exits** are at the edges of the ground floor. Once they are open, a human who walks
    into one is out, and watches the others. **Daylight** comes in, 2 steps far: humans are
    safe in it, and zombies can't go there. They can't just wait in front of the exits.
@@ -405,8 +413,8 @@ game must not let them.
    who have just been infected. It catches who runs straight ahead, not who steps aside, and
    it stops at a barricade
 8. Zombies **hear** repairs within 7 cells on their floor, and breakers being pulled from
-   anywhere on it. All of them hear a generator that starts to work, or a wrong breaker. An
-   arrow tells them which way
+   anywhere on it. All of them hear a generator that starts to work, a panel that is left half
+   done, or a wrong breaker. An arrow tells them which way
 9. Zombies see the **tracks** of humans, for 3 seconds: red feet on the floor, brighter as
    they are fresh. Humans don't see them
 10. Humans feel their **heart** beat when a zombie is near on their floor, even behind a wall:
@@ -415,7 +423,8 @@ game must not let them.
 11. **Lost** zombies smell the nearest human: after 15 seconds without noise or anyone close,
     and as often as long as that lasts, red smoke drifts in from the edge of the screen for 2
     seconds. It comes from one of six arcs, so it only tells roughly where to look, and the last line says
-    if it is upstairs or downstairs. The arc is then towards the staircase
+    if it is upstairs or downstairs. The arc is then towards the staircase, which glows
+    for as long as they are lost, even where they have never been, if it is within 10 cells
 
 Nobody tells humans where to go: looking for generators and exits is their game, with what
 they remember of the lab. An exit that is shut has a red frame, and a green one once it is open.
@@ -450,14 +459,17 @@ players, and two fifths with 2 or 3.
 ### Repairs
 There are two ways, to try them out:
 
+- `wires`: two opposite sides of the generator have a panel. Its nine tiles turn when
+  they are pressed, and the current that comes in on the left must light them all. Whoever starts one has to finish
+  it: if they run away, are caught or quit, and nobody else is there, another panel takes its
+  place and all zombies hear the generator for 3 seconds. Looking is free, and so is undoing
+  what was done
 - `breakers`: there is one on each side of the generator that can be reached. The space bar
   pulls the one where the player stands. It is heavy: it flips after 2 seconds, with those
   around its corners, or springs back if they leave. Players have to remember that rule: only
   the lamps are shown. There is a single set of breakers to
   flip, three or more of four, and all zombies hear the ones that aren't in it. Two humans
   can each pull their own
-- `wires`: two sides of the generator have a panel, on opposite sides if there is room. Its
-  nine wires must bring the current from left to right, and turn when they are pressed
 
 The space bar opens a panel. The arrows then move in it, and the space bar presses. Holding
 it gets out, which undoes what it pressed on its way down, and so does `esc`. The panel
@@ -480,7 +492,7 @@ after two players have. It is on a new map, and someone else is the first zombie
 gets their turn.
 
 Escaping is worth two points, and each human caught one, for those who were infected too.
-Points add up from game to game.
+Points add up from game to game, and players read what they got theirs for.
 
 ### Maps
 

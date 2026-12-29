@@ -55,11 +55,7 @@ open struct
     let paper = if is_lit then light else copper in
     let wire ~x ~y = write display ~x ~y ~ink:dark ~paper "  " in
     (* Directions go around from the top, as quarters do. *)
-    let has direction =
-      match face with
-      | Bent -> direction = quarters || direction = (quarters + 1) land 3
-      | Straight -> direction land 1 <> quarters land 1
-    in
+    let has direction = (Puzzle.ends_of face ~quarters lsr direction) land 1 = 1 in
     for row = 0 to 2 do
       write display ~x ~y:(y + row) ~ink:dark ~paper:ground "      "
     done;
@@ -80,11 +76,8 @@ open struct
         (Panel.cell panel i)
         ~ground:(if cursor = Some i then chosen else steel)
     done;
-    if Panel.has_ends panel
-    then (
-      let ending ~x ~paper = write display ~x ~y:(top + 5) ~ink:dark ~paper ">" in
-      ending ~x:left ~paper:light;
-      ending ~x:(left + width - 1) ~paper:(if Panel.is_solved panel then light else red));
+    if Panel.has_source panel
+    then write display ~x:left ~y:(top + 5) ~ink:dark ~paper:light ">";
     if Option.is_some cursor
     then write display ~x:(left + 1) ~y:(top + 10) ~ink:pale ~paper:steel "Hold SPACE: out"
   ;;

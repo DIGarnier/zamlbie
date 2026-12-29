@@ -203,8 +203,97 @@ let check_motions env =
     [ ("steps", steps); ("stops", stops); ("jumps", jumps); ("climbs", climbs) ]
 ;;
 
+(* The answer to a request that is written by hand: its first line, its headers and what
+   comes after them. *)
+let ask ?(meth = "GET") ?(headers = "") path =
+  let connection = Unix.socket PF_INET SOCK_STREAM 0 in
+  Fun.protect
+    ~finally:(fun () -> Unix.close connection)
+    (fun () ->
+      Unix.connect connection (ADDR_INET (Unix.inet_addr_loopback, test_port));
+      let request = Printf.sprintf "%s %s HTTP/1.1\r\nHost: x\r\n%s\r\n" meth path headers in
+      let length = String.length request in
+      check "sent" (Unix.write_substring connection request 0 length = length);
+      let answer = Buffer.create 4096
+      and bytes = Bytes.create 65_536 in
+      let rec read () =
+        match Unix.read connection bytes 0 (Bytes.length bytes) with
+        | 0 -> ()
+        | count ->
+          Buffer.add_subbytes answer bytes 0 count;
+          read ()
+      in
+      read ();
+      let answer = Buffer.contents answer in
+      let rec end_of_headers i =
+        if String.sub answer i 4 = "\r\n\r\n" then i else end_of_headers (i + 1)
+      in
+      let length = end_of_headers 0 in
+      let header line =
+        Option.map
+          (fun i ->
+            ( String.lowercase_ascii (String.sub line 0 i),
+              String.trim (String.sub line (i + 1) (String.length line - i - 1)) ))
+          (String.index_opt line ':')
+      in
+      match String.split_on_char '\n' (String.sub answer 0 length) with
+      | [] -> failwith "no answer"
+      | first :: headers ->
+        ( String.trim first,
+          List.filter_map header headers,
+          String.sub answer (length + 4) (String.length answer - length - 4) ))
+;;
+
+(* The page and all that it asks for. There is none where js_of_ocaml is not installed. *)
+let check_files () =
+  let type_of path =
+    match Filename.extension path with
+    | "" -> "text/html; charset=utf-8"
+    | ".js" -> "text/javascript; charset=utf-8"
+    | ".json" -> "application/manifest+json"
+    | ".png" -> "image/png"
+    | ".webp" -> "image/webp"
+    | other -> failwith ("what is a " ^ other)
+  in
+  List.iter
+    (fun (path, { Web_files.content; is_compressed }) ->
+      let check what = check (path ^ ": " ^ what) in
+      let status, headers, body = ask path in
+      let header name = List.assoc_opt name headers in
+      check "found" (status = "HTTP/1.1 200 OK");
+      check "all of it" (body = content);
+      check "type" (header "content-type" = Some (type_of path));
+      check
+        "compressed"
+        (header "content-encoding" = if is_compressed then Some "gzip" else None);
+      let status, _, body = ask ~meth:"HEAD" path in
+      check "only the headers" (status = "HTTP/1.1 200 OK" && body = "");
+      let known tag = Printf.sprintf "If-None-Match: %s\r\n" tag in
+      let status, _, body = ask ~headers:(known (Option.get (header "etag"))) path in
+      check "not twice" (status = "HTTP/1.1 304 Not Modified" && body = "");
+      let status, _, _ = ask ~headers:(known "\"other\"") path in
+      check "if it is the same" (status = "HTTP/1.1 200 OK"))
+    Web_files.files;
+  if Web_files.files <> []
+  then (
+    let scenes =
+      List.concat_map
+        (fun scene ->
+          List.concat_map
+            (fun shape -> List.map (Printf.sprintf "/art/%s-%s.%s" scene shape) [ "png"; "webp" ])
+            [ "wide"; "tall" ])
+        [ "title"; "escaped"; "caught" ]
+    and icons = List.map (Printf.sprintf "/art/icon-%d.png") [ 180; 192; 512 ] in
+    List.iter
+      (fun path -> check (path ^ " is there") (List.mem_assoc path Web_files.files))
+      ([ "/"; "/client.js"; "/manifest.json" ] @ scenes @ icons));
+  let status, _, _ = ask "/art/title-wide.gif" in
+  check "nothing else" (status = "HTTP/1.1 404 Not Found")
+;;
+
 let run_test env =
   check_motions env;
+  check_files ();
   let server_url = Printf.sprintf "http://127.0.0.1:%d" test_port in
   (* Lobby list starts empty. *)
   (match Network.HttpClient.get ~env (server_url ^ "/lobbies") with

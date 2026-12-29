@@ -1,12 +1,24 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" translate="no">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="format-detection" content="telephone=no">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Zamlbie">
+<!-- The client needs it to start: like this, both come at the same time. -->
+<link rel="preload" href="servers.json" as="fetch" crossorigin>
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="art/icon-180.png">
 <meta name="theme-color" content="#04070a">
 <meta name="description" content="Humans repair generators to get out of the lab. Zombies catch them.">
 <title>zamlbie</title>
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 6' shape-rendering='crispEdges'><path fill='%239ec47a' d='M2 0h4v3H2zM0 1h1v2H0zM7 1h1v2H7z'/><path fill='%23ff281e' d='M3 1h1v1H3zM5 1h1v1H5z'/><path fill='%23aa0e14' d='M1 3h6v2H1z'/></svg>">
+<link rel="icon" type="image/png" sizes="16x16" href="art/favicon-16.png">
+<link rel="icon" type="image/png" sizes="32x32" href="art/favicon-32.png">
+<link rel="icon" type="image/png" sizes="48x48" href="art/favicon-48.png">
 <style>
 /* The lettering of label makers. It is made from web/font/glyphs.txt, by web/font/make.py. */
 @font-face { font-family: Tape; font-weight: 400; src: url("data:font/woff2;base64,d09GMgABAAAAAAZEAAoAAAAAGEwAAAX2AAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAABmAAgUIKpEigNQE2AiQDgWILfAAEIAVXB4N+GwcVUZQvSotCqwPeEDX9AtXJZBwhpicyOtWffWrEkrvHrB4UtFZWz8wD8Nw9EAkPhEEUEtlFRUYRCxX7cWF1id3dhgNTmmeeN6M4EEu1dEPPFkCAHQ3FyNmRH5qaSuaFg0AqpdRxelfFrQ/7aHg/L8rqLWEQOv5inprf+K951/9v+s0muQuEDa3K0lUXhnXwhUV47E7OzCN/Mn+20kqfTA6b5KutzeLWGKpQHIzgeFypqi9rphO8MXEhhig5pDkcv/7aLwVrinSJKBzV5hfBAh538KcA+NBt5YMuwno+wzigxQCPMlUp+X4dT4FiUrEkExZ1pl6b67RHfPV5viJ0FW//APBUyrAem2PRaO4lvHE1EPwO/ip/zZvgcbD4Z/cz9pMAiGLCiGp/IeHs3WqoFEOLRryGYB06tevSQ0wKSPar7umz7yHGCPUFT8cinzVYovIVQljErGlxGGL2RyHT85Y4Ua/9Ilrd73Cg8w5hECMjY0lmzqFKrxq3jr89f0WUnN5QXv7eypV+HlJcXaVi50Odnd62lJzjRSVSSjneUooc0sPZWS4lpTS0Xt8USZ2VQtGZXPfsLJ3lfBcRZ1DDW2q9K1/lyDnO5J4cUdUXUYIyJSqmbIQT8qZHZkeYalRnb24eHi5yQ2naqPJFRw4CcZEBLyYtn5a1XULwgbxT9F9vA2KjHupB1gh8cfG8GGJGuO3eaNIuejnFIfTQZpjwbppjqD0gSyTVRDqzH8BgdXCgEzskouTlPhrhKKOCm8XyBoCGMvKPTIp6FvdBPeU6GidiSM511VVj83lCANjItsPcslhiCLga4kI/ZtpyAMw1YkKoo2bBxpo6MNa0EaZqObHGAMOrJsEKtfDymUNDFXdIEKUagGUFCGKVGZzj5Sf8URp2JzMyhsay5Ul/yYuxNKYdzx0YIsSuoVkOiUY0hQ/JhcMxt8E+GkJ2aLMQlHuttSghqNzBJq1uyequmUP6Jp7AlQSKMDi+jM37uAppZ9t4OwHVWNm+1xTJFFVPsD0wPZ2fM8j0WuZhT1GHGb2Hj61sMrS+dpHeiBGqwhK2cMvMtydTbiAackEgXrftYgWFIwoYKJM4WoGFJl7xxYEienjrCdJTU44jguISPY7cXk23W7M1snL9IIYNlmcnIcYke0CmEO33RoLTkxQJUacZV0Fj0rt96a14sHFjR4/3v5jGQnUVlwm4ZcevtBBoyPj1lERyqsiE3HSLhVDSRQCE5QyIH1t8S1a0lbNLQrrZK5oh33kWe0PtAmLxJM05ade7eooiidLwbgSON8/tEk7tidqg4tHvODFJuAk0SmgtltvG2O6gmXbF/0cJSZc0Acpoju77uhv2TAhJdlG1oPRku9BOwSB1sGW6MbBEP23RopKeBbKbQuwyFFx3fzoB5bswCBDRDouVmayhy0eX7UEgaVmqKXA/XHUF2LL1tPPEkGZh9IRH9BVtzlwLg2AwLJFti16fNF1wMiJCVvStp1tSO49FRsvBecdlnHDAZBJG6ibFx6cBdNWsT4on7kVx94AAjOnS+UKmuS+6uow3NajisPvJLk2ci0/Ob50YJ4IlkCyOcmfazZr9oFgco8fRh6PpVuqaztcW6BOd5qrHmMdgZZlL0dLz3rnONP124rApu5U4X1Td094zxiW39LTWLKXp58170NYgdz5Zy/CMdfol/y+8fTKfIv9iZb8DfHs2f7Hx3OCeIuY5YDHQ8DeVj4KZACsjiOe5tpfgVLKZIMO2T7upSOrzuQPVNUhbcAnJ8MT29MVa/VicbRguOjoIoBxM8UuLYx9ycUQsCR3nDMlk/JWT/zf3/8OIRTpolYas0rpjtGORDjM8P/x+gJWRlVOUohWjWMWNn6BEJU1WilKVpnRlKFNZylaOcpWnfBWoUEUqVom8QtKNrFySHxQnZZVVbRdv3rJ12/YdO3ft3nOVqMdsogJQGByBRKExWBxcPO8HzhAACoMjkCi0N4EyBIDC4AgkyusAzzuBjtxuiPcDpESKi8VHOe0gnMu9xyGNFAyBIhGocgMAAAA=") format("woff2"); }
@@ -15,16 +27,20 @@
   --dark: #04070a; --black: #262e31; --red: #a3161c; --green: #0e6d49; --yellow: #c99a1c;
   --pale: #f1efe4; --lit: #facc46; --blood: #c8222a; --machine: #566167;
   /* A cell of the lab on the screen is 1.5 by 1 of these: see [zoom] in stage.ml. */
-  --row: min(100vw / 19.5, 100vh / 22.5);
+  --row: min(100vw / 19.5, 100 * var(--vh) / 22.5);
   font: 16px/1.45 ui-monospace, Menlo, Consolas, "DejaVu Sans Mono", monospace;
 }
 * { box-sizing: border-box; margin: 0; }
+/* Nothing that browsers do with fingers, but to scroll what is too long. */
+* { touch-action: none; }
+.over, .over * { touch-action: pan-y; }
 html, body {
-  height: 100%; overflow: hidden; background: var(--dark); color: var(--pale);
+  position: fixed; inset: 0; width: 100%; height: 100%; overflow: hidden; background: var(--dark); color: var(--pale);
   overscroll-behavior: none; -webkit-user-select: none; user-select: none;
-  -webkit-tap-highlight-color: transparent;
+  -webkit-tap-highlight-color: transparent; -webkit-touch-callout: none;
+  -webkit-text-size-adjust: 100%; text-size-adjust: 100%;
 }
-#screen { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+#screen { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
 [hidden] { display: none !important; }
 
 /* All that is written is on strips of tape, cut by hand and stuck there. Everything is made of
@@ -55,8 +71,9 @@ html, body {
 .lines .tape {
   font-weight: 400; line-height: 24px; padding: 4px 10px 2px;
 }
-button { cursor: pointer; touch-action: manipulation; text-align: left; }
-button:hover { filter: brightness(1.25); }
+button { cursor: pointer; text-align: left; }
+/* Or else what was touched last would stay lit. */
+@media (hover: hover) { button:hover, label:hover .tape, #plan .tiles i:hover { filter: brightness(1.25); } }
 button:active { transform: translateY(var(--dot)); }
 button:focus-visible { outline: 0; --tape: var(--pale); --ink: #14181a; }
 .big { --dot: 4px; white-space: nowrap; }
@@ -70,7 +87,7 @@ button:focus-visible { outline: 0; --tape: var(--pale); --ink: #14181a; }
 #backdrop { position: fixed; inset: 0; overflow: hidden; }
 #backdrop img {
   position: absolute; top: 0; left: calc(50% - var(--wide) / 2); width: var(--wide); height: 100%;
-  object-fit: cover; object-position: 0 25%; image-rendering: pixelated;
+  object-fit: cover; object-position: 0 25%; image-rendering: pixelated; pointer-events: none;
 }
 @media (min-aspect-ratio: 179/100) {
   #backdrop img { -webkit-mask: linear-gradient(90deg, #0000, #000 6%, #000 94%, #0000); mask: linear-gradient(90deg, #0000, #000 6%, #000 94%, #0000); }
@@ -86,7 +103,7 @@ button:focus-visible { outline: 0; --tape: var(--pale); --ink: #14181a; }
 /* The menus, over them. */
 .over {
   position: fixed; top: 0; bottom: 0; left: calc(50% - var(--wide) / 2); width: var(--wide);
-  display: flex; flex-direction: column; align-items: flex-start; gap: 22px; overflow: auto;
+  display: flex; flex-direction: column; align-items: flex-start; gap: 22px; overflow: auto; overscroll-behavior: contain;
   padding: 0 max(16px, env(safe-area-inset-right)) max(20px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
 }
 .over > *, .stack > * { max-width: 100%; }
@@ -107,7 +124,6 @@ legend { font: 400 20px/24px Tape, ui-monospace, monospace; text-transform: uppe
 label { position: relative; cursor: pointer; }
 label input { position: absolute; inset: 0; z-index: 1; opacity: 0; cursor: pointer; }
 label .tape { display: block; }
-label:hover .tape { filter: brightness(1.25); }
 label input:checked + .tape { --tape: var(--yellow); --ink: #14181a; }
 label input:focus-visible + .tape { outline: 2px solid var(--pale); outline-offset: 2px; }
 
@@ -148,20 +164,18 @@ label input:focus-visible + .tape { outline: 2px solid var(--pale); outline-offs
 /* The generator they repair, up close. */
 #plan {
   position: absolute; right: max(24px, env(safe-area-inset-right)); bottom: max(76px, calc(env(safe-area-inset-bottom) + 64px));
-  pointer-events: auto; touch-action: none; cursor: pointer;
+  pointer-events: auto; cursor: pointer;
 }
 #plan svg { display: block; }
 #plan .tiles { display: grid; grid-template-columns: repeat(3, 56px); gap: 4px; padding: 8px 12px; margin: 6px 0; position: relative; width: max-content; }
 #plan .tiles i { position: relative; width: 56px; height: 56px; background: var(--black); }
-#plan .tiles i:hover { background: #333d41; }
 #plan .tiles i.on { background: var(--machine); }
 .inside #advice { display: none; }
 #plan .wire { fill: none; stroke: #97a19c; stroke-width: 12; }
 #plan .live .wire { stroke: var(--lit); }
-#plan .end { position: absolute; top: 50%; width: 12px; height: 16px; margin-top: -8px; background: var(--lit); }
-#plan .end.in { left: 0; }
-#plan .end.out { right: 0; background: var(--blood); }
-#plan.solved .end.out { background: var(--lit); }
+#plan .bulb { fill: #97a19c; }
+#plan .live .bulb { fill: var(--lit); }
+#plan .end { position: absolute; top: 50%; left: 0; width: 12px; height: 16px; margin-top: -8px; background: var(--lit); }
 #plan .machine { fill: var(--machine); }
 #plan .lamp { fill: var(--blood); }
 #plan .lamp.lit { fill: var(--lit); }
@@ -204,6 +218,15 @@ label input:focus-visible + .tape { outline: 2px solid var(--pale); outline-offs
   #status :nth-child(2):nth-last-child(3) { display: none; }
   #noise { --far: 8%; }
 }
+/* Phones held sideways. */
+@media (max-height: 500px) { .over, .stack { gap: 9px; } }
+/* A phone on its side: next to the choices rather than over them, for all to fit. */
+@media (max-height: 500px) {
+  legend { float: left; align-self: center; margin: 0; font-size: 16px; }
+  fieldset { gap: 4px; }
+  .over { gap: 10px; padding-bottom: 10px; }
+  #hud:has(#plan:not([hidden])) #lesson { left: 260px; }
+}
 @media (pointer: coarse) {
   button, label .tape { padding-top: calc(6 * var(--dot)); padding-bottom: calc(4 * var(--dot)); }
   #leave { padding: 6px 10px 2px; }
@@ -214,7 +237,7 @@ label input:focus-visible + .tape { outline: 2px solid var(--pale); outline-offs
   #act {
     --dot: 3px; display: block; position: fixed; right: max(16px, env(safe-area-inset-right));
     bottom: max(24px, calc(env(safe-area-inset-bottom) + 12px)); min-width: 128px; height: 92px;
-    padding: 9px 15px 3px; text-align: center; touch-action: none;
+    padding: 9px 15px 3px; text-align: center;
   }
   #act.useful { --tape: var(--yellow); --ink: #14181a; }
   #advice { left: 16px; right: 16px; width: max-content; max-width: calc(100vw - 32px); margin-left: auto;
@@ -227,7 +250,7 @@ label input:focus-visible + .tape { outline: 2px solid var(--pale); outline-offs
 <canvas id="screen" hidden></canvas>
 <picture id="backdrop">
   <source id="backdrop-tall" media="(max-aspect-ratio: 9/10)" srcset="art/title-tall.png">
-  <img id="backdrop-wide" src="art/title-wide.png" alt="">
+  <img id="backdrop-wide" src="art/title-wide.png" alt="" decoding="sync">
 </picture>
 
 <div id="hud" hidden>
@@ -316,6 +339,11 @@ label input:focus-visible + .tape { outline: 2px solid var(--pale); outline-offs
     <label><input type="radio" name="map" value="Maze"><span class="tape">Maze</span></label>
     <label><input type="radio" name="map" value="Cave"><span class="tape">Cave</span></label>
     <label><input type="radio" name="map" value="Warehouse"><span class="tape">Warehouse</span></label>
+  </fieldset>
+  <fieldset>
+    <legend>Repairs</legend>
+    <label><input type="radio" name="repair" value="wires" checked><span class="tape">Wires</span></label>
+    <label><input type="radio" name="repair" value="breakers"><span class="tape">Breakers</span></label>
   </fieldset>
   <div class="play">
     <button id="create" class="green big tilted">Create</button>

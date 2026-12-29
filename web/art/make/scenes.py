@@ -12,6 +12,7 @@ from concurrent.futures import ProcessPoolExecutor
 import numpy as np
 from PIL import Image
 import body
+import favicon
 
 here = os.path.dirname(os.path.abspath(__file__))
 frame_ms = 75
@@ -394,6 +395,18 @@ scenes = {
 }
 
 
+# The face of the zombie that comes close at the end of the title. Phones cut the edges off.
+def save_icons(directory):
+    scene = title_wide(130)
+    for size in (180, 192, 512):
+        dot = size // 90
+        side = -(-size // dot)
+        left, top = 102 - side // 2, 102 - side // 2
+        face = scene.crop((left, top, left + side, top + side))
+        icon = face.resize((dot * side,) * 2, Image.NEAREST).crop((0, 0, size, size))
+        icon.save(os.path.join(directory, f"icon-{size}.png"), optimize=True)
+
+
 def paint_wall(name):
     with tempfile.TemporaryDirectory() as there:
         path = os.path.join(there, "wall.png")
@@ -414,9 +427,14 @@ def draw(job):
 
 def save(name, frames, directory):
     still = os.path.join(directory, name + ".png")
-    frames[scenes[name][2]].save(still, optimize=True)
+    # It starts to move from the still picture, which is there first.
+    first = scenes[name][2]
+    frames = frames[first:] + frames[:first]
+    frames[0].save(still, optimize=True)
     moving = os.path.join(directory, name + ".webp")
-    more = dict(duration=frame_ms, loop=0, lossless=True, quality=80, method=4)
+    # With less, blood on dark walls becomes blurry. No frame but the first is a whole picture,
+    # as nobody jumps to the middle.
+    more = dict(duration=frame_ms, loop=0, quality=93, method=6, kmin=0, kmax=0)
     frames[0].save(moving, save_all=True, append_images=frames[1:], **more)
     print(name, os.path.getsize(still) // 1024, "KB,", os.path.getsize(moving) // 1024, "KB")
 
@@ -435,7 +453,9 @@ if __name__ == "__main__":
         for name in chosen:
             frames = pool.map(draw, [(name, f) for f in range(scenes[name][1])], chunksize=4)
             saving.append((name, frames))
-        for done in [
-            pool.submit(save, name, list(frames), directory) for name, frames in saving
-        ]:
+        jobs = [pool.submit(save, name, list(frames), directory) for name, frames in saving]
+        if "title-wide" in chosen:
+            jobs.append(pool.submit(save_icons, directory))
+            jobs.append(pool.submit(favicon.save, directory))
+        for done in jobs:
             done.result()

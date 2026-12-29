@@ -43,6 +43,7 @@ let view
   ?(countdown = 0)
   ?(under = View.Floor)
   ?scent
+  ?stairs
   ?noise
   ?task
   cells
@@ -55,6 +56,7 @@ let view
   View.Builder.set_elsewhere builder ~seed ~place;
   Option.iter (fun (dx, dy) -> View.Builder.set_moved builder ~dx ~dy) moved;
   Option.iter (fun (way, dx, dy) -> View.Builder.set_scent builder way ~dx ~dy) scent;
+  Option.iter (fun (x, y) -> View.Builder.set_stairs builder ~x ~y) stairs;
   Option.iter (fun (way, dx, dy) -> View.Builder.set_noise builder way ~dx ~dy) noise;
   (match (task : View.task option) with
    | None -> ()
@@ -110,7 +112,7 @@ end = struct
   type t =
     { width : int;
       height : int;
-      pixels : Theme.color array;
+      colors : Color.t array;  (** Two for each pixel. *)
       quarters : Color.t array;
       is_whole : bool
     }
@@ -124,12 +126,7 @@ end = struct
     let height = Picture.height picture in
     Display.clear display ~columns:width ~rows:(height / 2);
     Picture.show picture display;
-    let pixel i =
-      let color dx = Picture.get picture ~x:((2 * (i mod width)) + dx) ~y:(i / width) in
-      let left = color 0
-      and right = color 1 in
-      let mean channel = (channel left + channel right + 1) / 2 in
-      { Theme.r = mean Color.red; g = mean Color.green; b = mean Color.blue }
+    let color i = Picture.get picture ~x:(i mod (2 * width)) ~y:(i / (2 * width))
     and quarter i =
       let x = i mod (2 * width)
       and y = i / (2 * width) in
@@ -138,7 +135,7 @@ end = struct
     in
     { width;
       height;
-      pixels = Array.init (width * height) pixel;
+      colors = Array.init (2 * width * height) color;
       quarters = Array.init (4 * width * (height / 2)) quarter;
       is_whole = Picture.is_whole picture scene
     }
@@ -146,7 +143,13 @@ end = struct
 
   let width t = t.width
   let height t = t.height
-  let pixel t ~x ~y = t.pixels.((y * t.width) + x)
+
+  let pixel t ~x ~y =
+    let i = 2 * ((y * t.width) + x) in
+    let mean channel = (channel t.colors.(i) + channel t.colors.(i + 1) + 1) / 2 in
+    { Theme.r = mean Color.red; g = mean Color.green; b = mean Color.blue }
+  ;;
+
   let quarter t ~x ~y = t.quarters.((y * 2 * t.width) + x)
   let is_same a b = a = b
   let is_whole t = t.is_whole
@@ -190,9 +193,13 @@ let random_cells () =
   !cells
 ;;
 
-let test_nothing_is_hidden () =
+let test_nothing_is_hidden ~part () =
+  (* For each part to try others. *)
+  for _ = 1 to part * 1_000_000 do
+    ignore (Random.State.bits rng : int)
+  done;
   let least = Hashtbl.create 50 in
-  for _ = 1 to 700 do
+  for _ = 1 to 175 do
     let cells = random_cells () in
     let floor = int 50 in
     (* Even in the dark, among stains and red lights. *)
@@ -481,6 +488,45 @@ let test_scent () =
   List.iter try_size [ (80, 46); (200, 100); (60, 90) ]
 ;;
 
+(* The staircase to take glows, even in the dark: around it and nowhere else. *)
+let test_glowing_stairs () =
+  let zombie = [ ((0, 0), View.Zombie) ] and still = (0, 0) in
+  let width = 120 and height = 70 in
+  let draw ?age ?(time = 0.) scene = Shot.draw ?age ~time scene ~width ~height in
+  let without = Scene.of_view (view zombie) in
+  let dark = draw without in
+  let light ?(right = 0) picture (cell_x, cell_y) =
+    let x = ((width - 6) / 2) + (6 * cell_x) + 3 + right
+    and y = (height / 2) + (4 * cell_y) + 2 in
+    (Shot.pixel picture ~x ~y).b - (Shot.pixel dark ~x ~y).b
+  in
+  List.iter
+    (fun ((x, y) as place) ->
+      let comes = Scene.of_view ~before:without (view ~moved:still ~stairs:place zombie) in
+      let shines ?age ?time scene at = light (draw ?age ?time scene) at in
+      List.iter
+        (fun time ->
+          (* Around the steps more than on them. *)
+          let here = shines ~time comes place
+          and beside = light ~right:3 (draw ~time comes) place in
+          check (Printf.sprintf "it glows: %d %d" here beside) (here > 20 && beside > here + 30);
+          List.iter
+            (fun (dx, dy) -> check "only there" (shines ~time comes (x + dx, y + dy) = 0))
+            [ (3, 0); (-3, 0); (0, 3); (0, -3) ])
+        [ 0.; 0.4; 0.75; 1e6 ];
+      check "it breathes" (shines ~time:0.75 comes place > shines ~time:0. comes place + 20);
+      check "comes" (shines ~age:0. comes place = 0);
+      (* It stays where it is as they walk. *)
+      let next = (x - 1, y) in
+      let stays = Scene.of_view ~before:comes (view ~moved:(1, 0) ~stairs:next zombie) in
+      check "stays" (shines ~age:0. stays next = shines stays next && shines stays next > 30);
+      let goes = Scene.of_view ~before:stays (view ~moved:still zombie) in
+      check "goes" (shines ~age:0. goes next > 30 && shines goes next = 0);
+      let upstairs = Scene.of_view ~before:stays (view ~floor:1 ~moved:still zombie) in
+      check "not on another floor" (shines ~age:0. upstairs next = 0))
+    [ (4, 0); (-5, 3); (3, -4) ]
+;;
+
 (* The lab falls apart as time goes by, and its lights stay where they are. *)
 let test_lab () =
   let cells = List.init 441 (fun i -> (((i mod 21) - 10, (i / 21) - 10), View.Floor)) in
@@ -730,9 +776,14 @@ let test_usual_terminal () =
 ;;
 
 (* Where everyone came from, given who was seen before and now. *)
+(* Another game in the same lab, which takes long to draw. *)
+let lab = scene [ ((0, 0), Human) ]
+
 let origins ?(floor = 0) ~moved before now =
   let characters = List.map (fun (position, role) -> (position, (role : View.tile))) in
-  let before = scene (((0, 0), View.Human) :: characters before) in
+  let before =
+    Scene.of_view ~before:lab (view (((0, 0), View.Human) :: characters before))
+  in
   let now = view ~floor ~moved (((0, 0), Human) :: characters now) in
   Scene.characters (Scene.of_view ~before now)
   |> List.map (fun ({ x; y; from_x; from_y; _ } : Scene.character) ->
@@ -890,6 +941,105 @@ let test_fading () =
     (steps wall)
 ;;
 
+(* Where people can walk is lighter than what is in their way, seen or remembered. *)
+let test_ways () =
+  for floor = 0 to 7 do
+    let me = ((0, 0), View.Human) in
+    let row y tile = List.init 9 (fun i -> ((i - 4, y), tile)) in
+    let is_door (cell, _) = cell = (3, 2) in
+    let cells =
+      (me :: ((3, 2), View.Floor) :: List.filter (fun (cell, _) -> cell <> (0, 0)) (row 0 View.Floor))
+      @ row (-2) View.Wall
+      @ row (-1) View.Wall
+      @ row 1 View.Floor
+      @ List.filter (fun cell -> not (is_door cell)) (row 2 View.Wall)
+      @ row 3 View.Floor
+    in
+    let before = scene ~floor cells in
+    let after = Scene.of_view ~before (view ~floor ~moved:(0, 0) [ me ]) in
+    List.iter
+      (fun (what, scene) ->
+        let picture = draw scene in
+        let light (cell_x, cell_y) =
+          let left = ((width - 6) / 2) + (6 * cell_x)
+          and top = (height / 2) + (4 * cell_y) in
+          List.init 24 (fun i ->
+            let { Theme.r; g; b } = Shot.pixel picture ~x:(left + (i mod 6)) ~y:(top + (i / 6)) in
+            r + g + b)
+          |> List.fold_left ( + ) 0
+        in
+        let compare_ name cell other =
+          check
+            (Printf.sprintf "%s, %s, floor %d: %d for %d" name what floor (light cell) (light other))
+            (light cell * 10 < light other * 7)
+        in
+        List.iter
+          (fun x ->
+            compare_ "a wall in front" (x, -1) (x, 1);
+            compare_ "the top of one" (x, -2) (x, 1))
+          [ -2; -1; 1; 2 ];
+        check "a way through" (light (3, 2) * 10 > light (3, 1) * 8))
+      [ ("seen", before); ("remembered", after) ]
+  done
+;;
+
+(* A block in the middle of a room stands on the floor: it isn't a hole in it. And walls take
+   nothing from the cells next to them, even in the corners of rooms. *)
+let test_blocks () =
+  let me = ((0, 0), View.Human) in
+  let around f =
+    List.concat_map
+      (fun y -> List.filter_map (fun x -> if (x, y) = (0, 0) then None else Some ((x, y), f x y))
+                  [ -4; -3; -2; -1; 0; 1; 2; 3; 4 ])
+      [ -3; -2; -1; 0; 1; 2; 3 ]
+  in
+  let light_at picture ~cell:(cell_x, cell_y) dx dy =
+    let left = ((width - 6) / 2) + (6 * cell_x)
+    and top = (height / 2) + (4 * cell_y) in
+    let { Theme.r; g; b } = Shot.pixel picture ~x:(left + dx) ~y:(top + dy) in
+    r + g + b
+  in
+  for floor = 0 to 3 do
+    List.iter
+      (fun ((_, y) as cell) ->
+        let is_block x' y' = (x', y') = cell in
+        let cells = me :: around (fun x' y' -> if is_block x' y' then View.Wall else Floor) in
+        let seen = scene ~floor cells in
+        let later before = Scene.of_view ~before (view ~floor ~moved:(0, 0) [ me ]) in
+        let bare = scene ~floor (me :: around (fun _ _ -> View.Floor)) in
+        List.iter
+          (fun (scene, without) ->
+            let at = light_at (draw scene) ~cell in
+            (* From the top of it to the floor in front, in the middle. *)
+            let top = at 3 1
+            and rim = at 3 2
+            and front = at 3 3
+            and shadow = at 3 4
+            and ground = light_at (draw without) ~cell 3 4 in
+            let rises = Printf.sprintf "floor %d, %d: %d %d %d %d %d" floor y top rim front shadow ground in
+            check ("its edge catches the light, " ^ rises) (rim * 4 > top * 5);
+            check ("its front is dark, " ^ rises) (front * 10 < rim * 7);
+            check ("it has a shadow, " ^ rises) (shadow * 10 < ground * 8 && shadow > front))
+          [ (seen, bare); (later seen, later bare) ])
+      [ (2, 1); (-3, -1); (3, -2) ];
+    let room = me :: around (fun x y -> if abs x > 2 || abs y > 2 then View.Wall else Floor) in
+    let picture = draw (scene ~floor room) in
+    List.iter
+      (fun ((x, y) as cell) ->
+        let dark = ref 0 in
+        for dy = 0 to 3 do
+          for dx = 0 to 5 do
+            let here = light_at picture ~cell dx dy
+            and wall = light_at picture ~cell:(x + Int.compare x 0, y) 3 dy in
+            if here * 10 < wall * 13 then incr dark
+          done
+        done;
+        (* There is a shadow along the wall. *)
+        check (Printf.sprintf "the corner is floor: %d pixels are not" !dark) (!dark <= 8))
+      [ (-2, -2); (2, -2); (-2, 2); (2, 2) ]
+  done
+;;
+
 (* A walk through real games: what the scene remembers must be what was last seen in each
    place, found here with the positions that the client is never told. *)
 let test_memory () =
@@ -990,7 +1140,13 @@ let test_memory () =
              | Some (move, _, _) when id = 0 && int 3 = 0 -> Some move
              | Some _ | None -> Explorer.next ~rng scene)
         in
-        game := Game.step !game ~moves ~acts:(fun id -> int 5 = 0 || List.assoc id repairs = Some Pull) ~elapsed:0.;
+        let acts id = int 5 = 0 || List.assoc id repairs = Some Pull
+        and panels id =
+          match List.assoc id repairs with
+          | Some (Put panel) -> Some panel
+          | _ -> None
+        in
+        game := Game.step !game ~moves ~acts ~panels ~elapsed:0.;
         walk (count - 1)
     in
     walk 160
@@ -1058,10 +1214,44 @@ let test_news () =
   let out = view ~stage:Watching human in
   check "out" (has "escaped" (between (view human) out));
   check "someone else to watch" (between out out = None);
+  let panel = Panel.make rng `Wires in
+  let at task = view ~moved:(0, 0) ~task (cells Human ~around:[ ((0, 1), generator 2) ]) in
+  let board =
+    let there = Board.next Board.none (Some panel) ~now:0. in
+    fst (Board.obey there Act ~now:0.)
+  in
+  let leave board task =
+    News.between ~board (Some (Scene.of_view (at (Panel panel)))) (Scene.of_view (at task))
+  in
+  let turned = fst (Option.get (Board.press board 4 ~now:0.)) in
+  check "it scrambled" (has "scrambled" (leave turned No_task));
+  check "in front of them" (has "scrambled" (leave turned (Panel (Panel.another rng panel))));
+  check "still at it" (leave turned (Panel (Panel.press panel 4)) = None);
+  check "they only looked" (leave board No_task = None);
+  let solved =
+    List.fold_left
+      (fun board i -> fst (Option.get (Board.press board i ~now:0.)))
+      board
+      (Panel.solution panel)
+  in
+  check "they did it" (leave solved No_task = None);
   let advice ?under (role : View.tile) around = News.advice (Scene.of_view (view ?under (cells ~around role))) in
   let at_side (tile : View.tile) = [ ((0, 1), tile) ] in
   check "nothing on this side"
     (advice Human (at_side (generator 2)) = Some "Dark: below, left");
+  (* Panels come in pairs: they say which one is left, or both. *)
+  let left (sides : (Sides.side * Sides.lamp) list) =
+    let lamps = List.fold_left (fun t (side, lamp) -> Sides.set t side lamp) Sides.none sides in
+    advice Human (at_side (Generator { lamps }))
+  in
+  check "above" (left [ (Up, Dark); (Down, Lit) ] = Some "Fix the panel above");
+  check "below" (left [ (Up, Lit); (Down, Dark) ] = Some "Fix the panel below");
+  check "left" (left [ (Left, Dark); (Right, Lit) ] = Some "Fix the left panel");
+  check "right" (left [ (Left, Lit); (Right, Dark) ] = Some "Fix the right panel");
+  check
+    "both"
+    (left [ (Left, Dark); (Right, Dark) ] = Some "Fix left and right"
+     && left [ (Up, Dark); (Down, Dark) ] = Some "Fix above and below");
   check "repaired" (advice Human (at_side working) = None);
   check
     "no need to any more"
@@ -1162,40 +1352,54 @@ let test_news () =
     (line ~needed:0 ~countdown:4 ~under:Daylight Human [])
 ;;
 
-(* At the same time, as some take long. *)
-let in_parallel groups =
-  let start group =
-    match Unix.fork () with
-    | 0 ->
-      group ();
-      exit 0
-    | pid -> pid
+(* As they are on the page, out of the lab. *)
+let test_people () =
+  let picture role ~is_player =
+    let pixels = Hashtbl.create 64 in
+    Person.iter role ~is_player (fun ~x ~y color ->
+      check "inside" (x >= 0 && x < Person.width && y >= 0 && y < Person.height);
+      check "once" (not (Hashtbl.mem pixels (x, y)));
+      Hashtbl.add pixels (x, y) (Color.to_bits color));
+    check "someone" (Hashtbl.length pixels > 20);
+    pixels
   in
-  let is_ok pid = snd (Unix.waitpid [] pid) = Unix.WEXITED 0 in
-  check "all groups of tests" (List.for_all is_ok (List.map start groups))
+  let differ a b =
+    Hashtbl.fold
+      (fun place color n -> if Hashtbl.find_opt b place = Some color then n else n + 1)
+      a
+      0
+  in
+  let human = picture Human and zombie = picture Zombie in
+  check "zombies look different" (differ (human ~is_player:false) (zombie ~is_player:false) > 8);
+  check "the player stands out" (differ (human ~is_player:true) (human ~is_player:false) > 4);
+  check "as a zombie too" (differ (zombie ~is_player:true) (zombie ~is_player:false) > 2)
 ;;
 
 let () =
-  in_parallel
-    [ test_nothing_is_hidden;
-      (fun () ->
-        test_memory ();
-        test_news ();
-        test_moves ();
-        test_gliding ();
-        test_fading ();
-        test_see_through ();
-        test_in_front_of_stairs ());
-      (fun () ->
-        test_lamps ();
-        test_heartbeat ();
-        test_scent ();
-        test_lab ();
-        test_unseen_is_dark ();
-        test_any_size ();
-        test_crop ();
-        test_light_is_smooth ();
-        test_usual_terminal ())
-    ];
-  print_endline "picture: all checks passed"
+  let hidden part = (Printf.sprintf "nothing is hidden, %d" part, test_nothing_is_hidden ~part) in
+  (* The longest first, so that nothing waits for them at the end. *)
+  Parallel.run
+    "picture"
+    [ hidden 0; hidden 1; hidden 2; hidden 3;
+      ("memory", test_memory);
+      ("moves", test_moves);
+      ("usual_terminal", test_usual_terminal);
+      ("lab", test_lab);
+      ("heartbeat", test_heartbeat);
+      ("lamps", test_lamps);
+      ("news", test_news);
+      ("gliding", test_gliding);
+      ("fading", test_fading);
+      ("ways", test_ways);
+      ("blocks", test_blocks);
+      ("see_through", test_see_through);
+      ("in_front_of_stairs", test_in_front_of_stairs);
+      ("people", test_people);
+      ("scent", test_scent);
+      ("glowing_stairs", test_glowing_stairs);
+      ("unseen_is_dark", test_unseen_is_dark);
+      ("any_size", test_any_size);
+      ("crop", test_crop);
+      ("light_is_smooth", test_light_is_smooth)
+    ]
 ;;

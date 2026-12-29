@@ -4,9 +4,9 @@ type theme_name <ocaml from="Theme"> = abstract
    the first four styles. *)
 type map = [ Rooms | Maze | Cave | Warehouse | Open | Mixed ]
 
-(* What humans do to a generator: flip the breakers around it, or solve what is on its two
-   panels. *)
-type repair = [ Breakers | Wires ]
+(* What humans do to a generator: solve what is on its two panels, or flip the breakers around
+   it. *)
+type repair = [ Wires | Breakers ]
 
 type config =
   { human_view_radius : int;
@@ -16,12 +16,12 @@ type config =
     max_player_count : int;
     time_limit : int;
     tick_delta : float;
-    theme_name : theme_name;
+    ~theme_name <ocaml default="`Default"> : theme_name;
     ~map <ocaml default="`Mixed"> : map;
     staircases_per_floor : int;
     number_of_floor : int;
     window_probability : float;
-    ~repair <ocaml default="`Breakers"> : repair
+    ~repair <ocaml default="`Wires"> : repair
   }
 
 type lobby_info = {

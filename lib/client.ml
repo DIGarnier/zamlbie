@@ -234,9 +234,10 @@ open struct
         | Panel panel -> Some panel
         | No_task | Breaker _ -> None
       in
+      let news = News.between ~board:t.board before scene in
       t.board <- Board.next t.board panel ~now:(seconds now);
       let news =
-        match (News.between before scene, old_news) with
+        match (news, old_news) with
         | Some text, _ ->
           Option.map (fun until -> { text; until }) (Mtime.add_span now news_duration)
         | None, Some { until; _ } when Mtime.is_later now ~than:until -> None
@@ -315,10 +316,8 @@ open struct
         Printf.sprintf "%d %s" count (String.lowercase_ascii word)
       in
       [ Recap.title standing; String.concat ", " (List.map group (Recap.groups standing)) ]
-      @ Option.to_list (Recap.catches standing)
-      @ (match Recap.gain standing with
-         | Some gain -> [ ""; gain ]
-         | None -> [])
+      @ (* Practice has no points. *)
+      (if standing.next.here > 0 then [ ""; Recap.gain standing ] else [])
       @ Option.to_list (Recap.total standing)
       @ [ "";
           Waiting.next_game standing.next ~waited;

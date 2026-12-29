@@ -13,6 +13,12 @@ let degrees : View.arc -> float = function
   | Up_right -> 300.
 ;;
 
+(** The colour of the staircase to take. Red would be lost among the lights of the alarm. *)
+let light_of_stairs () = Light.rgb 40 226 255
+
+(** How far it goes around the middle of the cell, in pixels as wide as high. *)
+let radius_of_stairs = 14.
+
 open struct
   let cloud = Noise.cloud
   let rise k ~low ~high = Unboxed.to_float (Noise.rise k ~low ~high)
@@ -85,17 +91,40 @@ open struct
   ;;
 end
 
+open struct
+  (* From one that was there to one that is there now, as time goes by. *)
+  let between before now ~age draw =
+    let come = rise age ~low:0. ~high:fades in
+    match (before, now) with
+    | Some before, Some now when before = now -> draw ~strength:1. now
+    | before, now ->
+      Option.iter (draw ~strength:(1. -. come)) before;
+      Option.iter (draw ~strength:come) now
+  ;;
+end
+
 (** Where the scents of a scene come from and how strong they are, from 0 to 1, if there are
     any. There can be two when one replaces the other. [age] is for how many seconds the
     scene has been shown. *)
-let scents scene ~age draw =
-  let come = rise age ~low:0. ~high:fades in
-  match (Scene.scent_before scene, Scene.scent scene) with
-  | Some before, Some now when before = now -> draw ~strength:1. now
-  | before, now ->
-    Option.iter (draw ~strength:(1. -. come)) before;
-    Option.iter (draw ~strength:come) now
+let scents scene ~age draw = between (Scene.scent_before scene) (Scene.scent scene) ~age draw
+
+(** The same for the staircase that a lost zombie should take, in cells from the player. It
+    glows even where they have never been, and breathes. *)
+let stairs scene ~age ~time draw =
+  let breath = 0.5 -. (0.5 *. Float.cos (time *. 2. *. Float.pi /. 1.5)) in
+  between
+    (Scene.stairs_before scene)
+    (Scene.status scene).stairs
+    ~age
+    (fun ~strength place -> draw ~strength:(strength *. (0.45 +. (0.45 *. breath))) place)
 ;;
+
+(** What there is of it that far from the middle, from 0 to 1: it is all around the steps, for
+    them to show. *)
+let halo_of_stairs distance =
+  let distance = distance /. radius_of_stairs in
+  (0.3 +. (0.7 *. rise distance ~low:0.1 ~high:0.45))
+  *. (1. -. rise distance ~low:0.45 ~high:1.)
 
 (** How red the edges of the screen are when zombies are near, from 0 to 1, and how much they
     close in. *)

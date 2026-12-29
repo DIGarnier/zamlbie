@@ -124,6 +124,9 @@ let scent_lasts t = ticks t ~seconds:2.
 (** For how long zombies hear everywhere that a human pulled the wrong breaker. *)
 let racket t = ticks t ~seconds:2.
 
+(** The same for a generator that starts to work, or whose panel was left half done. *)
+let roar t = ticks t ~seconds:3.
+
 (** For how long breakers must be pulled. Zombies need time to come. *)
 let heavy t = ticks t ~seconds:2.
 
@@ -144,6 +147,6 @@ let default_config : Game_t.config =
     staircases_per_floor = 2;
     number_of_floor = 3;
     window_probability = 0.3;
-    repair = `Breakers
+    repair = `Wires
   }
 ;;

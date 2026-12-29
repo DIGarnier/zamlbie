@@ -11,8 +11,22 @@ let count = 1 lsl 27
 
 (** What is on a cell. *)
 type face =
-  | Straight  (** A wire from left to right, before it is turned. *)
-  | Bent  (** A wire from the top to the right, before it is turned. *)
+  | End
+  | Straight
+  | Bent
+  | Tee
+
+(** Where the wire of a cell goes, a bit for each direction: up, right, down, then left. *)
+let ends_of face ~quarters =
+  let ends =
+    match face with
+    | End -> 0b0001
+    | Straight -> 0b1010
+    | Bent -> 0b0011
+    | Tee -> 0b0111
+  in
+  ((ends lsl quarters) lor (ends lsr (4 - quarters))) land 0b1111
+;;
 
 type cell =
   { face : face;
@@ -29,8 +43,8 @@ module type S = sig
   (** The same for those who have never seen it, in a sentence or two. *)
   val how : string
 
-  (** Whether something comes in on the left, and must go out on the right. *)
-  val has_ends : bool
+  (** Whether something comes in on the left, in the middle. *)
+  val has_source : bool
 
   (** Not solved yet, but it can be. *)
   val make : Random.State.t -> t

@@ -146,7 +146,8 @@ include (struct
       if code event = "Space" then t.space <- None;
       Option.iter (release t) (move_of_key (code event)));
     (* It will never know when the keys were released. *)
-    on window "blur" (fun (_ : Dom_html.event Js.t) -> release_all t)
+    on window "blur" (fun (_ : Dom_html.event Js.t) -> release_all t);
+    on Dom_html.document "visibilitychange" (fun (_ : Dom_html.event Js.t) -> release_all t)
   ;;
 
   (* Wherever a finger lands is the middle of a joystick, which follows if it goes far. *)
@@ -163,7 +164,8 @@ include (struct
       Js.Opt.case t.joystick##.firstChild (fun () -> t.joystick) Js.Unsafe.coerce
     in
     on screen "pointerdown" (fun event ->
-      if t.is_on && Option.is_none t.finger
+      let is_main = Js.Unsafe.get event "button" = 0 in
+      if t.is_on && is_main && Option.is_none t.finger
       then (
         t.finger <- Some (event##.pointerId, x event, y event);
         place t.joystick ~x:(x event) ~y:(y event);
