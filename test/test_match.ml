@@ -134,7 +134,9 @@ let play_match clock =
   let rules = Result.get_ok (Rules.validate config) in
   let statuses = ref [] in
   let notify status = statuses := status :: !statuses in
-  let game_match = Match.create ~clock ~canvas:(Game.canvas ()) ~notify rules in
+  let lines = ref [] in
+  let log line = lines := line :: !lines in
+  let game_match = Match.create ~clock ~canvas:(Game.canvas ()) ~notify ~log rules in
   let ends = Array.make 6 None in
   let second_is_over, tell = Eio.Promise.create () in
   let join i ~rest () =
@@ -187,6 +189,14 @@ let play_match clock =
   let started = List.length (List.filter (( = ) Match.Started) !statuses) in
   check "three games" (started = 3 && List.hd !statuses = Ended);
   check "it is over" (Match.with_seat game_match (fun _ -> ()) = Error Finished);
+  let logged start =
+    List.length (List.filter (String.starts_with ~prefix:start) !lines)
+  in
+  check
+    "the log"
+    (List.map logged [ "player"; "round 1 started"; "round 3 over"; "round"; "closed" ]
+     = [ 6; 1; 1; 6; 1 ]
+     && List.hd !lines = "closed, rounds played: 3");
   let ends = Array.to_list ends |> List.map Option.get in
   check
     "how it ended for them"
@@ -199,7 +209,7 @@ let play_match clock =
 (* An hour can go by without anyone playing, but not here. *)
 let check_boredom clock =
   let rules = Result.get_ok (Rules.validate { config with max_player_count = 2 }) in
-  let game_match = Match.create ~clock ~canvas:(Game.canvas ()) ~notify:ignore rules in
+  let game_match = Match.create ~clock ~canvas:(Game.canvas ()) ~notify:ignore ~log:ignore rules in
   let start = Eio.Time.Mono.now clock in
   let ends = ref [] in
   let join () =
@@ -219,7 +229,7 @@ let check_boredom clock =
 (* Three come where there is room for five, and one or all of them don't want to wait. *)
 let check_hurry clock ~all =
   let rules = Result.get_ok (Rules.validate config) in
-  let game_match = Match.create ~clock ~canvas:(Game.canvas ()) ~notify:ignore rules in
+  let game_match = Match.create ~clock ~canvas:(Game.canvas ()) ~notify:ignore ~log:ignore rules in
   let start = Eio.Time.Mono.now clock in
   let seconds () =
     Mtime.Span.to_float_ns (Mtime.span start (Eio.Time.Mono.now clock)) /. 1e9

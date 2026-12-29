@@ -56,17 +56,86 @@ open struct
     then Fine
     else previous
   ;;
+
+  (* What is written to the log every so many seconds, and when the last match ends. *)
+  let summary_period = 300.
+
+  type summary =
+    { since : Mtime.t;
+      mutable matches : int;  (* At most, as the players. *)
+      mutable players : int;
+      mutable all_ticks : int;
+      mutable total : float;
+      mutable worst : float
+    }
+
+  let new_summary since =
+    { since; matches = 0; players = 0; all_ticks = 0; total = 0.; worst = 0. }
+  ;;
+
+  (* Of all the server, if the system tells. *)
+  let megabytes_used () =
+    match In_channel.with_open_bin "/proc/self/status" In_channel.input_all with
+    | exception Sys_error _ -> None
+    | status ->
+      List.find_map
+        (fun line ->
+          try Scanf.sscanf line "VmRSS: %d kB" (fun size -> Some (size / 1024)) with
+          | Scanf.Scan_failure _ | Failure _ | End_of_file -> None)
+        (String.split_on_char '\n' status)
+  ;;
+
+  let print_summary ~id ~seconds { matches; players; all_ticks; total; worst; since = _ } =
+    let memory =
+      match megabytes_used () with
+      | None -> ""
+      | Some size -> Printf.sprintf ", %d MB of memory" size
+    in
+    Log.info
+      "worker %d, last %.0f s: up to %d game(s) and %d player(s), %d ticks, late by %.1f ms \
+       on average and %.0f ms at most%s"
+      id
+      seconds
+      matches
+      players
+      all_ticks
+      (1000. *. total /. float all_ticks)
+      (1000. *. worst)
+      memory
+  ;;
 end
 
 (** Carries out [orders] until told to stop. It reports being idle after [linger] seconds
-    without a match. *)
-let run ~clock ~linger ~orders ~report =
+    without a match. [id] is for the log. *)
+let run ~clock ~linger ~id ~orders ~report =
   let matches : (int, Match.t) Hashtbl.t = Hashtbl.create 64 in
   let canvas = Game.canvas () in
   let pulse = { ticks = 0; lateness = 0. } in
+  let summary = ref (new_summary (Eio.Time.Mono.now clock)) in
   let on_tick ~late =
     pulse.ticks <- pulse.ticks + 1;
-    pulse.lateness <- pulse.lateness +. late
+    pulse.lateness <- pulse.lateness +. late;
+    let summary = !summary in
+    summary.all_ticks <- summary.all_ticks + 1;
+    summary.total <- summary.total +. late;
+    summary.worst <- Float.max summary.worst late
+  in
+  let summarize () =
+    let now = Eio.Time.Mono.now clock in
+    let { since; all_ticks; _ } = !summary in
+    let seconds = Mtime.Span.to_float_ns (Mtime.span since now) /. 1e9 in
+    let current = Hashtbl.length matches in
+    if all_ticks > 0 && (current = 0 || seconds >= summary_period)
+    then (
+      print_summary ~id ~seconds !summary;
+      summary := new_summary now)
+    (* It starts with the first tick. *)
+    else if all_ticks = 0
+    then summary := new_summary now;
+    let summary = !summary in
+    let players = Hashtbl.fold (fun _ t count -> count + Match.player_count t) matches 0 in
+    summary.matches <- Int.max summary.matches current;
+    summary.players <- Int.max summary.players players
   in
   let hosted = ref 0 in
   let watch () =
@@ -76,6 +145,7 @@ let run ~clock ~linger ~orders ~report =
       Eio.Time.Mono.sleep clock period;
       let now = take_health pulse health in
       if now <> health then report (Health now);
+      summarize ();
       let is_idle = Hashtbl.length matches = 0 && !hosted = hosted_before in
       let idle_for = if is_idle then idle_for + 1 else 0 in
       let is_enough = float idle_for *. period >= linger in
@@ -90,6 +160,8 @@ let run ~clock ~linger ~orders ~report =
       Fiber.fork_daemon ~sw (fun () ->
         (try job () with
          | Eio.Cancel.Cancelled _ as exn -> raise exn
+         (* The log already tells when it was a player. *)
+         | Session.Unresponsive -> ()
          | exn -> Log.crash what exn);
         `Stop_daemon)
     in
@@ -101,7 +173,8 @@ let run ~clock ~linger ~orders ~report =
          | Waiting _ | Started -> ());
         report (Game { game; status })
       in
-      let game_match = Match.create ~clock ~canvas ~notify rules in
+      let log = Log.info "game %d: %s" game in
+      let game_match = Match.create ~clock ~canvas ~notify ~log rules in
       Hashtbl.replace matches game game_match;
       start "match" (fun () -> Match.run ~clock ~on_tick game_match)
     in

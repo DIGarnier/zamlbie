@@ -389,6 +389,14 @@ The server supports the following environment variables:
 
 Priority for port configuration: `PORT` > `ZAMLBIE_SERVER_PORT` > default (7777)
 
+### Logs
+
+The server writes a line when a game is created, when a player joins or leaves (and why),
+when a round starts, and how it ended. While games run, it also tells every 5 minutes how
+many there are, how late their ticks were, and how much memory is used. On Render, they are
+in the *Logs* of the service, for 7 days on the free plan. Games and players are only numbers
+in there, which start over with the server.
+
 ### Connecting to Remote Server
 
 Connect your client to a remote server:

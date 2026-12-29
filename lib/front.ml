@@ -35,7 +35,7 @@ open struct
         match
           Eio.Domain_manager.run domain_mgr (fun () ->
             let report report = Mailbox.send news (id, Report report) in
-            Worker.run ~clock ~linger ~orders ~report)
+            Worker.run ~clock ~linger ~id ~orders ~report)
         with
         | () -> Finished
         | exception (Eio.Cancel.Cancelled _ as exn) -> raise exn
@@ -105,8 +105,29 @@ open struct
          Error (`Bad_request, "it takes at least 2 players to play online")
        | Ok rules ->
          (match ask t (Create_game rules) with
-          | Null -> Error (`Service_unavailable, "Too many games, try again later")
-          | This game -> Ok game))
+          | Null ->
+            Log.error "too many games to create another one";
+            Error (`Service_unavailable, "Too many games, try again later")
+          | This game ->
+            Log.info
+              "game %d: created for %d players, %s, %d by %d on %d floor(s), %s, %d s"
+              game
+              config.max_player_count
+              (match config.map with
+               | `Rooms -> "rooms"
+               | `Maze -> "maze"
+               | `Cave -> "cave"
+               | `Warehouse -> "warehouse"
+               | `Open -> "open"
+               | `Mixed -> "mixed")
+              config.width
+              config.height
+              config.number_of_floor
+              (match config.repair with
+               | `Wires -> "wires"
+               | `Breakers -> "breakers")
+              config.time_limit;
+            Ok game))
   ;;
 
   let handle_request t { Gluten.Reqd.reqd; upgrade = _ } =
@@ -119,9 +140,7 @@ open struct
          read_body reqd ~length:(Int64.to_int length) (fun body ->
            match create_game t body with
            | Error (status, reason) -> refuse status reason
-           | Ok game ->
-             Log.info "created game %d" game;
-             Http1.reply reqd `OK (`GameCreated game))
+           | Ok game -> Http1.reply reqd `OK (`GameCreated game))
        | `Fixed _ -> refuse `Payload_too_large "Request too large"
        | `Chunked | `Error _ -> refuse `Length_required "Content-Length is required")
     (* HEAD is how most uptime checkers ask. *)
@@ -194,8 +213,14 @@ open struct
          Mailbox.send
            (Iarray.get t.orders worker)
            (Player { game; socket = Socket.detach socket })
-       | Error No_such_game -> refuse `Not_found "Game not found!"
-       | Error Already_started -> refuse `Conflict "Game already started!")
+       | Error refusal ->
+         let status, reason =
+           match refusal with
+           | No_such_game -> (`Not_found, "Game not found!")
+           | Already_started -> (`Conflict, "Game already started!")
+         in
+         Log.info "game %d: turned someone away: %s" game reason;
+         refuse status reason)
   ;;
 end
 

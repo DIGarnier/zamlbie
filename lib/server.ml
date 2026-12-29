@@ -11,8 +11,12 @@ end
 (** Runs the server, forever. *)
 let run () =
   (* As process 1 of a container, the default action of these would be ignored. *)
+  let stop _ =
+    Log.info "Stopping, as asked";
+    Unix._exit 0
+  in
   List.iter
-    (fun signal -> Sys.Safe.set_signal signal (Signal_handle (fun _ -> Unix._exit 0)))
+    (fun signal -> Sys.Safe.set_signal signal (Signal_handle stop))
     [ Sys.sigterm; Sys.sigint ];
   let port = Config.get_server_port () in
   let interface = Config.get_server_interface () in
