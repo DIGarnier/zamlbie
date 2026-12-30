@@ -427,7 +427,7 @@ game must not let them.
 3. The 4 **exits** are at the edges of the ground floor. Once they are open, a human who walks
    into one is out, and watches the others. **Daylight** comes in, 2 steps far, then a
    step further every 10 seconds, up to 4: humans are safe in it, and zombies can't go
-   there. They can't just wait in front of the exits. Those it reaches can only leave it.
+   there. They can't just wait in front of the exits. Those it reaches walk out of it.
    Nor can humans stay there: after 5 seconds in the light, in all, they count as out.
    The last line of the screen counts down
 4. **Time runs against humans**: those who are still inside at the end have lost

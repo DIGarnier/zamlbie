@@ -183,5 +183,5 @@ let explain step ~(repair : Game_t.repair) ~has_fingers ~can_act ~is_open =
     "A zombie guards the exit. "
     ^ with_ ~keys:"SPACE throws your flare there" ~fingers:"FLARE throws your flare there"
   | Wait_for_light -> "Wait! Zombies in the orange go blind when it lights"
-  | Get_out -> "It is blind and can't catch you. Run for the daylight!"
+  | Get_out -> "Run for the daylight! Blind zombies can't catch you"
 ;;

@@ -31,6 +31,12 @@ end
     the screen. *)
 let duration = 2500
 
+(** Whether they have just been blinded, and don't choose where they go. *)
+let is_fleeing scene =
+  (Scene.player scene).is_blind
+  && float (Scene.status scene).countdown > Rules.(blind_for -. flees_for)
+;;
+
 (** [before] is the last scene, if there was one, and [board] the panel that was in front of
     them then. *)
 let between ?(board = Board.none) (before : Scene.t option) now =
@@ -58,6 +64,8 @@ let between ?(board = Board.none) (before : Scene.t option) now =
     then Some "You caught one!"
     else if (Scene.player now).is_blind && not (Scene.player before).is_blind
     then Some "Blinded!"
+    else if is_fleeing before && (Scene.player now).is_blind && not (is_fleeing now)
+    then Some "Walk again! No catching yet"
     else if (Scene.player before).is_blind && not (Scene.player now).is_blind
     then Some "You can see! Catch them"
     else if role = Human && status.flare = No_flare && was.flare <> No_flare
@@ -186,9 +194,7 @@ let advice scene =
   in
   match (stage, (Scene.player scene).role, action scene) with
   | Watching, _, _ -> None
-  | Playing, Zombie, _
-    when (Scene.player scene).is_blind && float countdown > Rules.(blind_for -. flees_for) ->
-    Some "You run from the light"
+  | Playing, Zombie, _ when is_fleeing scene -> Some "You run from the light"
   | Playing, Zombie, _ when Option.is_some (light scene) -> light scene
   | Playing, Zombie, _ when (Scene.player scene).is_blind ->
     Some (Printf.sprintf "You can't catch for %d s" countdown)
@@ -222,7 +228,7 @@ let advice scene =
         Some (Printf.sprintf "Exit shut: fix %d" needed)
       | (Some _ | None) when flare = Kept && sees_zombie scene ->
         Some
-          (if needed = 0 then "Flares need an open exit" else "Flares need a broken generator")
+          (if needed = 0 then "Flares need an exit in sight" else "Flares need a broken generator")
       | Some _ | None -> None)
 ;;
 

@@ -782,6 +782,20 @@ include (struct
       t.players
   ;;
 
+  (* Zombies whom the light of the day reaches walk out of it, even if nobody leads them. *)
+  let leave_day t player ~asked =
+    let leads_out direction =
+      let pos = Level.next_to player.pos direction in
+      Level.walkable (Level.tile t.level pos) && can_stand t player pos
+    in
+    match asked with
+    | Some direction when leads_out direction -> asked
+    | Some _ | None ->
+      (match List.find_opt leads_out [ `Up; `Down; `Left; `Right ] with
+       | None -> asked
+       | Some _ as direction -> direction)
+  ;;
+
   let step ?(acts = fun _ -> false) ?(panels = fun _ -> None) t ~moves ~elapsed =
     let before = t in
     (* Asking a second time could give another answer. *)
@@ -806,7 +820,11 @@ include (struct
     in
     let direction player =
       let asked = moves player.id in
-      if is_fleeing t player.id then flee t player else asked
+      if is_fleeing t player.id
+      then flee t player
+      else if player.role = Zombie && in_daylight t player.pos
+      then leave_day t player ~asked
+      else asked
     in
     let directions = List.map (fun player -> (player, direction player)) t.players in
     let plan (player, direction) =

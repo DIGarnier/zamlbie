@@ -1335,7 +1335,9 @@ let test_escape () =
   let countdown game = (status game 6).countdown in
   check "how long it takes" (countdown game = 5 && countdown (wait 1 game) = 4);
   check "only humans get out" ((status game 4).countdown = 0);
-  check "not for zombies" ((step game [ (4, `Left) ]).players = game.players);
+  let still_there = find (step game [ (4, `Left) ]) 4 in
+  let is_in (z : Game.player) = z.pos <> { x = 0; y = 0; z = 0 } in
+  check "not for zombies" (Option.fold still_there ~none:false ~some:is_in);
   check "upstairs, by no staircase" ((status game 7).noise = None);
   let game = step game [ (6, `Up) ] in
   check "still in" (find game 6 <> None && game.escaped = []);
@@ -1367,7 +1369,7 @@ let test_escape () =
   let coming = meet (2, 0) (3, 0) [ (4, `Left) ] in
   check "zombies don't come in" (role coming 1 = Human && place coming 4 = (3, 0));
   let deeper = meet (7, 7) (1, 1) [ (4, `Up) ] in
-  check "nor go further in" (place deeper 4 = (1, 1));
+  check "nor go further in, they walk out" (place deeper 4 = (1, 2));
   let leaving = meet (7, 7) (1, 1) [ (4, `Right) ] in
   check "but they can leave" (place leaving 4 = (2, 1));
   (* It goes a step further every 10 seconds. *)
@@ -1377,8 +1379,9 @@ let test_escape () =
   let lit_at = List.map (fun n -> how_far (wait n (meet (7, 7) (3, 0) []))) [ 0; 8; 9; 18; 19; 60 ] in
   check "it spreads" (lit_at = [ 2; 2; 3; 3; 4; 4 ]);
   let caught = wait 9 (meet (7, 7) (3, 0) []) in
-  check "no way further in" (place (step caught [ (4, `Left) ]) 4 = (3, 0));
-  check "nor to where it is as deep" (place (step (wait 10 caught) [ (4, `Down) ]) 4 = (3, 1));
+  check "there when it came" (place caught 4 = (3, 0));
+  check "they walk out by themselves" (place (step caught []) 4 = (3, 1));
+  check "whatever they want" (place (step caught [ (4, `Left) ]) 4 = (3, 1));
   let left = step caught [ (4, `Right) ] in
   check "out of it" (place left 4 = (4, 0));
   check "and not back" (place (step left [ (4, `Left) ]) 4 = (4, 0));
@@ -1987,7 +1990,7 @@ let test_flares () =
   let advice game id = News.advice (Scene.of_view (Option.get (Game.view game canvas id))) in
   check "why not" (advice game 1 = Some "Flares need a broken generator");
   let repaired = Game.make_unsafe rules (Level.init ~width:24 ~height:9 ~floors:2 (fun _ -> Empty)) in
-  check "or an exit" (advice (repaired [ far; camper ]) 1 = Some "Flares need an open exit");
+  check "or an exit" (advice (repaired [ far; camper ]) 1 = Some "Flares need an exit in sight");
   check "only when it matters" (advice (make [ far ]) 1 = None);
   check "not for one nobody sees" (advice (make [ far; camper_at 23 4 ]) 1 = None);
   check "nothing is thrown" ((step ~acts:[ 1 ] game []).flares = []);
@@ -2062,7 +2065,15 @@ let test_flares () =
       check "one towards the dark" ((not (Game.in_flare lit there)) || now <> there);
       flee ~move (n - 1) after)
   in
-  let fled = flee 10 lit in
+  let news game after =
+    let before = scene game 3 in
+    let view = Game.view ~last_seen_from:(place game 3) after canvas 3 in
+    News.between (Some before) (Scene.of_view ~before (Option.get view))
+  in
+  let nearly = flee 9 lit in
+  let fled = flee 1 nearly in
+  check "they are told" (news nearly fled = Some "Walk again! No catching yet");
+  check "once" (news fled (step fled []) = None && news (flee 8 lit) nearly = None);
   let there = place fled 3 in
   check "they are out" (not (Game.in_flare lit there));
   check "and further" (from_flare there > 6.);
@@ -2441,7 +2452,7 @@ let test_objectives () =
           then (
             if was_closed p.id p.pos
             then (
-              check "only those who were there" (was_closed p.id from && was_blind p.id);
+              check "only those who were there" (was_closed p.id from);
               let is_out q =
                 List.mem (Level.tile level q) [ Empty; Shelf ]
                 && not
@@ -2462,7 +2473,7 @@ let test_objectives () =
               let asked = Option.map (Level.next_to from) (moves p.id) in
               check
                 "as they want"
-                (p.pos = from || Option.map (Level.follow_stairs level) asked = Some p.pos);
+                (p.pos = from || was_day from || Option.map (Level.follow_stairs level) asked = Some p.pos);
               if p.pos <> from then incr wandered;
               if p.pos = from
                  && Option.fold asked ~none:false ~some:(fun q ->
@@ -2561,6 +2572,12 @@ let test_objectives () =
               "not into the light"
               (pos = p.pos || (not (was_day p.pos)) || is_by_stairs
                || (was_day pos && to_dark p.pos < to_dark pos));
+            check
+              "they don't stay in it"
+              (p.pos <> pos
+               || (not (was_day pos))
+               || steps_to (fun q -> is_walkable q && not (was_day q)) pos = max_int
+               || List.exists (fun q -> is_blocked q || was_closed p.id q) (pos :: sides pos));
             if pos = p.pos && moves p.id <> None && not (was_blind p.id) then incr refused
           | Some { role = Human; _ }, Zombie when were_open ->
             check "safe in the light" (not (was_day p.pos))
