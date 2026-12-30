@@ -1185,7 +1185,13 @@ let test_lesson () =
          | Repair, None -> failwith "nothing to repair"
          | Drop_shelf, _ when drops && News.action scene = Some Drop_shelf ->
            Practice.obey practice Act
-         | (Walk | Go_to_generator | Drop_shelf | Go_down | Get_out), _ -> explore ());
+         | Throw_flare, _ ->
+           check "at once" (News.action scene = Some Throw_flare);
+           Practice.obey practice Act
+         | Wait_for_light, _ -> ()
+         | (Walk | Go_to_generator | Drop_shelf | Go_down | Get_out), _ ->
+           check "not before" (News.action scene <> Some Throw_flare);
+           explore ());
         Practice.tick practice;
         go ()
     in

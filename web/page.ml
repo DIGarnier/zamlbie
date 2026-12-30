@@ -467,7 +467,7 @@ let show_learned ~escaped ~goes_on =
   write
     (find "learned-text")
     "Zombies hear repairs, and the edges beat red when one is near. If it catches you, you \
-     turn! You get one flare: throw it at a generator or an exit to drive them away";
+     turn! A flare clears generators too, but you only get one per game";
   write (find "go-on") (if goes_on then "Play" else "Menu");
   go_to Learned
 ;;

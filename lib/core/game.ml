@@ -308,6 +308,13 @@ include (struct
     { t with players = List.filter (fun player -> player.id <> id) t.players }
   ;;
 
+  let give_flare t id =
+    let is_human player = player.id = id && player.role = Human in
+    if List.exists is_human t.players && not (List.mem id t.with_flare)
+    then { t with with_flare = id :: t.with_flare }
+    else t
+  ;;
+
   (* Whether they are at a side with something to do, and which one. *)
   let is_at generator side player =
     player.role = Human
@@ -873,6 +880,9 @@ sig
   val start : ?first_zombies:int list -> rng:Random.State.t -> Rules.t -> int list -> t
 
   val remove_player : t -> int -> t
+
+  (** If they are a human, and don't have one. *)
+  val give_flare : t -> int -> t
 
   (** One tick, [elapsed] seconds after the start: every player makes their move, if they
       have one. A staircase takes those who walk onto it to the other end, where they stand

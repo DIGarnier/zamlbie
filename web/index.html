@@ -223,7 +223,10 @@ label input:focus-visible + .tape { outline: 2px solid var(--pale); outline-offs
   #status .tape { font-weight: 400; padding: 6px 6px 2px; }
   #status { gap: 4px; }
   /* There is no room for all, and they can see who they are. */
-  #status :nth-child(2):nth-last-child(3) { display: none; }
+  #status :nth-child(2):nth-last-child(n + 3) { display: none; }
+  #status :nth-child(5) { margin-left: auto; }
+  /* The lesson tells when to throw the flare. */
+  #hud:has(#lesson:not([hidden])) #status :nth-child(5) { display: none; }
   #noise { --far: 8%; }
 }
 /* Phones held sideways. */
