@@ -58,6 +58,8 @@ let between ?(board = Board.none) (before : Scene.t option) now =
     then Some "You caught one!"
     else if (Scene.player now).is_blind && not (Scene.player before).is_blind
     then Some "Blinded!"
+    else if (Scene.player before).is_blind && not (Scene.player now).is_blind
+    then Some "You can see! Catch them"
     else if role = Human && status.flare = No_flare && was.flare <> No_flare
     then Some "Flare! It lights in 3 s"
     else if role = Zombie && sees_fuse now && not (sees_fuse before)
@@ -184,9 +186,12 @@ let advice scene =
   in
   match (stage, (Scene.player scene).role, action scene) with
   | Watching, _, _ -> None
-  | Playing, Zombie, _ when (Scene.player scene).is_blind ->
-    Some (Printf.sprintf "Blinded for %d s" countdown)
+  | Playing, Zombie, _
+    when (Scene.player scene).is_blind && float countdown > Rules.(blind_for -. flees_for) ->
+    Some "You run from the light"
   | Playing, Zombie, _ when Option.is_some (light scene) -> light scene
+  | Playing, Zombie, _ when (Scene.player scene).is_blind ->
+    Some (Printf.sprintf "You can't catch for %d s" countdown)
   | Playing, Zombie, action ->
     (match scent with
      | _ when is_near scene sides ~what:is_barricade -> Some "Breaking it"

@@ -324,7 +324,8 @@ let show_status scene =
      let place = Printf.sprintf "--side:%d;--x:%.1f;--y:%.1f" x at_x at_y in
      noise##setAttribute (Js.string "style") (Js.string place);
      show noise);
-  (if (Scene.player scene).is_blind then add_class else remove_class) (find "hud") "blind";
+  let blindness = Printf.sprintf "--blindness:%.2f" (Glow.blindness scene) in
+  (find "hud")##setAttribute (Js.string "style") (Js.string blindness);
   let action = News.action scene in
   outside
   := (match action with

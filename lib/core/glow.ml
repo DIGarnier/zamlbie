@@ -148,9 +148,18 @@ let flicker ~time = Noise.noise (9. *. time) 3.5 0.5
 (** How strongly the floor blinks before a flare lights. *)
 let blink ~time = 0.5 -. (0.5 *. Float.cos (time *. 2. *. Float.pi *. 2.5))
 
-(** The eyes of a blind zombie are still full of light. *)
-let draw_blindness canvas (scene : Scene.t) ~time =
+(** How full of light the eyes of a blind zombie still are, from 0 to 1. *)
+let blindness scene =
   if (Scene.player scene).is_blind
+  then (
+    let left = float (Scene.status scene).countdown /. (Rules.blind_for -. Rules.flees_for) in
+    if left > 1. then 1. else 0.75 *. left)
+  else 0.
+;;
+
+let draw_blindness canvas (scene : Scene.t) ~time =
+  let strength = blindness scene in
+  if strength > 0.
   then
     cover
       canvas
@@ -160,7 +169,7 @@ let draw_blindness canvas (scene : Scene.t) ~time =
         let near_edge =
           rise (Float.hypot x y +. (0.3 *. (thick -. 0.5))) ~low:0.05 ~high:0.75
         in
-        0.85 *. near_edge)
+        0.85 *. strength *. near_edge)
 ;;
 
 (** The scent of someone, that a zombie follows. *)

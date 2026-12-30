@@ -98,6 +98,16 @@ include (struct
     else far
   ;;
 
+  let places_at t distances steps =
+    let place i =
+      { x = i mod t.width; y = i / t.width mod t.height; z = i / (t.width * t.height) }
+    in
+    String.to_seqi distances
+    |> Seq.filter (fun (_, other) -> Char.code other = steps)
+    |> Seq.map (fun (i, _) -> place i)
+    |> List.of_seq
+  ;;
+
   (* Two bytes per cell, in the same order: the steps, or [no_way]. *)
   type ways = string
 
@@ -203,6 +213,9 @@ sig
   [@@zero_alloc]
 
   val far : int
+
+  (** Those that are that many steps away. *)
+  val places_at : t -> distances -> int -> pos list
 
   (** The way from each cell to the nearest of some, staircases included. *)
   type ways

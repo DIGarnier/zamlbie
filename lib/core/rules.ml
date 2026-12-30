@@ -102,10 +102,16 @@ let exits = 4
     or else they would only have to wait in front of the exits. *)
 let daylight = 2
 
+(** It goes a step further each time [dawn] goes by, as far as [most_daylight]: guarding an
+    exit only works for a while. *)
+let most_daylight = 4
+
 (** How many ticks something that takes so many [seconds] lasts. *)
 let ticks t ~seconds =
   Int.max 1 (Float.to_int (Float.ceil (seconds /. (config t).tick_delta)))
 ;;
+
+let dawn t = ticks t ~seconds:10.
 
 (** How long humans can stay in it in all, before they count as out: nobody should have to
     wait for those who are safe already. *)
@@ -124,6 +130,9 @@ let hearing = 7
 (** After how long with nobody as close as they can see, and no noise, a zombie is lost and
     smells the nearest human. It comes back as often. *)
 let scent_after t = ticks t ~seconds:15.
+
+(** The same once the exits are open: they have better to do than to guard one. *)
+let scent_after_opening t = ticks t ~seconds:6.
 
 (** For how long they smell it. *)
 let scent_lasts t = ticks t ~seconds:2.
@@ -155,10 +164,18 @@ let fuse t = ticks t ~seconds:3.
 (** For how long it then keeps zombies out. *)
 let flare_lasts t = ticks t ~seconds:10.
 
-(** For how long those who were too close wander, without seeing or catching anyone. *)
-let blindness t = ticks t ~seconds:20.
+(** For how many seconds those who were too close catch nobody, and can't come back where it
+    shone. *)
+let blind_for = 20.
 
-(** How far they still see. *)
+let blindness t = ticks t ~seconds:blind_for
+
+(** For how many of them, at first, they run away from it whatever the player wants. *)
+let flees_for = 5.
+
+let flight t = ticks t ~seconds:flees_for
+
+(** How far they see then. Their sight comes back little by little. *)
 let blind_view_radius = 1
 
 (** When the player asks for nothing else. *)

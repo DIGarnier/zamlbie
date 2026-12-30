@@ -1345,7 +1345,7 @@ let test_escape () =
   let come_in = step (all_repair ~players:[ a; b; c; d; zombie; near_exit ]) [] in
   let twice = step (wait 2 come_in) [ (6, `Down) ] in
   check "back in the dark" ((status twice 6).under = Floor && (status twice 6).countdown = 0);
-  let again = step (wait 9 twice) [ (6, `Up) ] in
+  let again = step (wait 3 twice) [ (6, `Up) ] in
   check "not yet" ((status again 6).under = Daylight && (status again 6).countdown = 1);
   let out = step again [] in
   check "out of the light" (find out 6 = None && out.escaped = [ 6 ]);
@@ -1370,6 +1370,18 @@ let test_escape () =
   check "nor go further in" (place deeper 4 = (1, 1));
   let leaving = meet (7, 7) (1, 1) [ (4, `Right) ] in
   check "but they can leave" (place leaving 4 = (2, 1));
+  (* It goes a step further every 10 seconds. *)
+  let how_far game =
+    List.length (List.filter (fun x -> Game.in_daylight game { x = x + 1; y = 0; z = 0 }) (List.init 11 Fun.id))
+  in
+  let lit_at = List.map (fun n -> how_far (wait n (meet (7, 7) (3, 0) []))) [ 0; 8; 9; 18; 19; 60 ] in
+  check "it spreads" (lit_at = [ 2; 2; 3; 3; 4; 4 ]);
+  let caught = wait 9 (meet (7, 7) (3, 0) []) in
+  check "no way further in" (place (step caught [ (4, `Left) ]) 4 = (3, 0));
+  check "nor to where it is as deep" (place (step (wait 10 caught) [ (4, `Down) ]) 4 = (3, 1));
+  let left = step caught [ (4, `Right) ] in
+  check "out of it" (place left 4 = (4, 0));
+  check "and not back" (place (step left [ (4, `Left) ]) 4 = (4, 0));
   let outside = meet (3, 0) (4, 0) [ (4, `Left) ] in
   check "no light, no safety" (role outside 1 = Zombie);
   check "the others are still in" (not (Game.is_over game));
@@ -1678,6 +1690,7 @@ let test_scent () =
       | 2, 10, (0 | 1) -> Stairs_up
       | 2, 10, _ | 17, 10, 1 -> Stairs_down
       | 8, 10, 0 -> Wall
+      | 19, 0, 2 -> Generator
       | _ -> Empty)
   in
   let at id (role : Game.role) x y z = { Game.id; role; pos = { x; y; z } } in
@@ -1686,7 +1699,7 @@ let test_scent () =
   let stairs game id = (View.status (Option.get (Game.view game canvas id))).stairs in
   let zombie = at 1 Zombie 10 10 0 in
   (* What each tick brings to who doesn't move. *)
-  let wait ?(until = 40) players =
+  let wait ?(level = level) ?(until = 40) players =
     let rec go game tick =
       if tick > until
       then []
@@ -1698,12 +1711,16 @@ let test_scent () =
     go (Game.make_unsafe rules level players) 1
   in
   let smelled scents = List.sort_uniq compare (List.filter_map Fun.id scents) in
-  let far = wait [ zombie; at 2 Human 19 11 0 ] in
-  let when_ =
-    List.concat (List.mapi (fun i s -> if Option.is_some s then [ i + 1 ] else []) far)
+  let far = [ zombie; at 2 Human 19 11 0 ] in
+  let when_ scents =
+    List.concat (List.mapi (fun i s -> if Option.is_some s then [ i + 1 ] else []) scents)
   in
   (* The first tick is when they had not started. *)
-  check "for 2 s every 15 s" (when_ = [ 16; 17; 31; 32 ]);
+  check "for 2 s every 15 s" (when_ (wait far) = [ 16; 17; 31; 32 ]);
+  let all_works = Level.init ~width:20 ~height:20 ~floors:1 (fun _ -> Empty) in
+  check
+    "every 6 s once the exits are open"
+    (when_ (wait ~level:all_works ~until:20 far) = [ 7; 8; 13; 14; 19; 20 ]);
   let arcs =
     [ (19, 11, View.Right); (10, 1, Up_right); (15, 1, Up_right); (5, 1, Up_left);
       (1, 9, Left); (1, 18, Down_left); (12, 19, Down_right); (19, 3, Right); (19, 2, Up_right); (19, 19, Down_right)
@@ -2026,22 +2043,74 @@ let test_flares () =
   let alone = wait 5 (step ~acts:[ 1 ] (make [ close ]) [ (1, `Right) ]) in
   let is_in game = (status game 1).under = Flare_light in
   check "humans go in" ((not (is_in alone)) && is_in (step alone [ (1, `Left) ]));
-  check "for 10 seconds" ((wait 19 lit).flares <> [] && (wait 20 lit).flares = []);
+  let was_there = place lit 3 in
+  let is_lit game = Game.in_flare game was_there in
+  check "for 10 seconds" (is_lit (wait 19 lit) && not (is_lit (wait 20 lit)));
   check "then they come back" ((place (step (wait 20 lit) [ (2, `Left) ]) 2).x = 15);
   check "for 20 seconds" (Game.is_blind (wait 39 lit) 3 && not (Game.is_blind (wait 40 lit) 3));
-  (* They wander, wherever they want to go, and harm nobody. *)
-  let rec wander n game =
-    if n > 0
-    then (
+  (* At first they run away, wherever they want to go, by the shortest way. *)
+  let from_flare { Level.x; y; _ } = Float.hypot (float (x - 10)) (float (y - 4)) in
+  let rec flee ?move n game =
+    if n = 0
+    then game
+    else (
       let there = place game 3 in
-      let after = step ~acts:[ 3 ] game [ (3, `Left) ] in
+      let move = Option.value move ~default:(if there.x < 10 then `Right else `Left) in
+      let after = step ~acts:[ 3 ] game [ (3, move) ] in
       let now = place after 3 in
       check "a step at most" (abs (now.x - there.x) + abs (now.y - there.y) <= 1);
-      wander (n - 1) after)
-    else game
+      check "one towards the dark" ((not (Game.in_flare lit there)) || now <> there);
+      flee ~move (n - 1) after)
   in
-  let there = place (wander 39 lit) 3 in
-  check "not far to the left" (there.x > 0);
+  let fled = flee 10 lit in
+  let there = place fled 3 in
+  check "they are out" (not (Game.in_flare lit there));
+  check "and further" (from_flare there > 6.);
+  List.iter
+    (fun move -> check "the player has no say" (place (flee ~move 10 lit) 3 = there))
+    [ `Up; `Down; `Left; `Right ];
+  (* Then they go where they want, but not back there, even once it is dark. *)
+  let rec go_back n game =
+    if n = 0
+    then game
+    else (
+      let { Level.x; y; _ } = place game 3 in
+      let move = if x < 10 then `Right else if x > 10 then `Left else if y < 4 then `Down else `Up in
+      let after = step ~acts:[ 3 ] game [ (3, move) ] in
+      check "kept out all along" (not (Game.in_flare lit (place after 3)));
+      go_back (n - 1) after)
+  in
+  let back = go_back 29 fled in
+  let beside_it = place back 3 in
+  check "they went" (beside_it <> there && from_flare beside_it < from_flare there);
+  let sees_light game id =
+    let found = ref false in
+    View.iter (Option.get (Game.view game canvas id)) ~f:(fun ~x:_ ~y:_ tile ->
+      if tile = Flare_light then found := true);
+    !found
+  in
+  let dark = go_back 12 fled in
+  check "only they see why" (sees_light dark 3 && not (sees_light dark 2 || sees_light dark 4));
+  check "in words"
+    (advice dark 3 = Some "The flare keeps you out" && advice dark 4 = Some "SPACE lunges");
+  check "or for how long" (advice back 3 <> None && advice fled 3 = Some "You can't catch for 15 s");
+  let again = step (go_back 1 back) [ (3, `Right) ] in
+  check "then they can" (Game.in_flare lit (place again 3) && not (Game.is_blind again 3));
+  (* Their sight comes back little by little. *)
+  let reach game =
+    let most = ref 0 in
+    View.iter (Option.get (Game.view game canvas 3)) ~f:(fun ~x ~y tile ->
+      if tile = Floor then most := max !most (max (abs x) (abs y)));
+    !most
+  in
+  let reaches = List.init 41 (fun n -> reach (wait n lit)) in
+  check "blind at first" (List.for_all (( >= ) 1) (List.filteri (fun i _ -> i < 10) reaches));
+  check "more and more" (List.sort compare reaches = reaches && List.nth reaches 25 = 2);
+  check "then all of it" (List.nth reaches 40 = 4 && List.nth reaches 34 = 3);
+  (* The next one doesn't have to wait for them. *)
+  let two = make [ close; player 5 Human 14 3; camper; beside ] in
+  let lit_twice n = step ~acts:[ 5 ] (wait n (wait 5 (step ~acts:[ 1 ] two []))) [] in
+  check "not both at once" (not (List.mem 5 (lit_twice 25).with_flare) && List.mem 5 (lit_twice 19).with_flare);
   let game = make (close :: [ player 3 Zombie 9 1; player 9 Human 13 1 ]) in
   let lit = wait 5 (step ~acts:[ 1 ] game []) in
   check "who is there" (Game.is_blind lit 3);
@@ -2086,6 +2155,9 @@ let test_objectives () =
   and scrambled = ref 0
   and thrown = ref 0
   and wandered = ref 0
+  and fled = ref 0
+  and shut_out = ref 0
+  and spread = ref 0
   and kept_out = ref 0
   and lunged = ref 0 in
   let canvas = Game.canvas () in
@@ -2163,6 +2235,39 @@ let test_objectives () =
     let has_flare = Array.init 9 (fun id -> (Option.get (find !game id)).role = Human) in
     (* When each sees again. *)
     let blind_until = Array.make 9 0 in
+    let opened_at = ref 0 in
+    let sides q = List.map (Level.next_to q) [ `Up; `Down; `Left; `Right ] in
+    let is_walkable q = Level.walkable (Level.tile level q) in
+    (* How many steps it is to somewhere that [is_goal], through others. *)
+    let steps_to is_goal q =
+      let rec go n seen cells =
+        if List.exists is_goal cells
+        then n
+        else if cells = [] || n = 40
+        then max_int
+        else (
+          let is_new q = is_walkable q && not (List.mem q seen) in
+          let next = List.sort_uniq compare (List.filter is_new (List.concat_map sides cells)) in
+          go (n + 1) (next @ seen) next)
+      in
+      go 0 [ q ] [ q ]
+    in
+    (* How deep in the light of the day: 1 next to an exit, 2 a step further. *)
+    let depths = Hashtbl.create 100 in
+    let rec shine n cells =
+      if n <= 5
+      then (
+        let is_new q = is_walkable q && not (Hashtbl.mem depths q) in
+        let next = List.sort_uniq compare (List.filter is_new (List.concat_map sides cells)) in
+        List.iter (fun q -> Hashtbl.add depths q n) next;
+        shine (n + 1) next)
+    in
+    shine 1 (Iarray.to_list (Level.find_all level Exit));
+    let is_day ~at q =
+      match Hashtbl.find_opt depths q with
+      | None -> false
+      | Some depth -> depth <= min 4 (2 + ((at - !opened_at) / 10))
+    in
     let lit_by (target : Level.pos) =
       let rec spread cells steps =
         if steps = 0
@@ -2187,6 +2292,14 @@ let test_objectives () =
         !flares
     and is_near_fuse ~at q =
       List.exists (fun (_, cells, from, _) -> at < from && List.mem q cells) !flares
+    in
+    (* Those who were blinded by one, [until] a tick, stay out for that long. *)
+    let is_closed ~at ~until q =
+      is_under_flare ~at q
+      || List.exists
+           (fun (_, cells, from, _) ->
+             from <= at && at < until && until = from + 20 && List.mem q cells)
+           !flares
     in
     let look game = Array.init 9 (Game.view game canvas) in
     let views = ref (look !game) in
@@ -2263,6 +2376,14 @@ let test_objectives () =
         let until = Array.copy blind_until in
         fun id -> until.(id) >= !ticks
       in
+      let was_closed =
+        let until = Array.copy blind_until in
+        fun id q -> is_closed ~at:(!ticks - 1) ~until:until.(id) q
+      and was_fleeing =
+        let until = Array.copy blind_until in
+        fun id -> until.(id) - (!ticks - 1) > 15
+      in
+      let was_day q = were_open && is_day ~at:(!ticks - 1) q in
       let is_blind id = blind_until.(id) > !ticks in
       let was_lit = is_under_flare ~at:(!ticks - 1) in
       let has_flare_before = Array.copy has_flare in
@@ -2318,12 +2439,35 @@ let test_objectives () =
           let from = (Option.get (find before p.id)).pos in
           if p.role = Zombie
           then (
-            if is_under_flare ~at:(!ticks - 1) p.pos
-            then check "only those who were there" (was_lit from && was_blind p.id);
-            if was_blind p.id
+            if was_closed p.id p.pos
+            then (
+              check "only those who were there" (was_closed p.id from && was_blind p.id);
+              let is_out q =
+                List.mem (Level.tile level q) [ Empty; Shelf ]
+                && not
+                     (List.exists
+                        (fun (_, cells, from, _) -> from < !ticks && !ticks <= from + 20 && List.mem q cells)
+                        !flares)
+              in
+              let to_out = steps_to is_out in
+              check
+                "only towards the way out"
+                (p.pos = from || to_out p.pos < to_out from || to_out from = max_int));
+            if was_fleeing p.id
             then (
               check "a step" (abs (p.pos.x - from.x) + abs (p.pos.y - from.y) <= 1 && p.pos.z = from.z);
-              if p.pos <> from then incr wandered)
+              if p.pos <> from then incr fled)
+            else if was_blind p.id
+            then (
+              let asked = Option.map (Level.next_to from) (moves p.id) in
+              check
+                "as they want"
+                (p.pos = from || Option.map (Level.follow_stairs level) asked = Some p.pos);
+              if p.pos <> from then incr wandered;
+              if p.pos = from
+                 && Option.fold asked ~none:false ~some:(fun q ->
+                      was_closed p.id q && not (was_lit q))
+              then incr shut_out)
             else (
               match moves p.id with
               | Some move when was_lit (Level.next_to from move) && p.pos = from -> incr kept_out
@@ -2353,22 +2497,6 @@ let test_objectives () =
             || (before.pos <> z.pos
                 && abs (h.pos.x - before.pos.x) + abs (h.pos.y - before.pos.y) <= 1))
       in
-      (* How deep in the light: 1 next to an exit, 2 a step further. *)
-      let depth (q : Level.pos) =
-        let sides (q : Level.pos) =
-          [ { q with x = q.x + 1 }; { q with x = q.x - 1 }; { q with y = q.y + 1 };
-            { q with y = q.y - 1 } ]
-        in
-        let is_exit q = Level.tile level q = Exit in
-        let is_walkable q = Level.walkable (Level.tile level q) in
-        if List.exists is_exit (sides q)
-        then 1
-        else if List.exists
-                  (fun side -> is_walkable side && List.exists is_exit (sides side))
-                  (sides q)
-        then 2
-        else 3
-      in
       List.iter
         (fun (after : Game.player) ->
           let from = Option.get (find before after.id) in
@@ -2385,7 +2513,7 @@ let test_objectives () =
             check "rested" (ready.(after.id) <= !ticks);
             List.iter
               (fun (h : Game.player) ->
-                if h.role = Human then check "nobody is left on the way" (h.pos <> through || depth h.pos <= 2 && were_open))
+                if h.role = Human then check "nobody is left on the way" (h.pos <> through || was_day h.pos))
               !game.players;
             incr lunged;
             ready.(after.id) <- !ticks + 5)
@@ -2427,11 +2555,15 @@ let test_objectives () =
         (fun (p : Game.player) ->
           match (find before p.id, p.role) with
           | Some { role = Zombie; pos; _ }, _ when were_open ->
-            let deep = depth p.pos in
-            check "not into the light" (pos = p.pos || deep > 2 || deep > depth pos);
+            let is_by_stairs = List.mem (Level.tile level p.pos) [ Stairs_up; Stairs_down ] in
+            let to_dark = steps_to (fun q -> is_walkable q && not (was_day q)) in
+            check
+              "not into the light"
+              (pos = p.pos || (not (was_day p.pos)) || is_by_stairs
+               || (was_day pos && to_dark p.pos < to_dark pos));
             if pos = p.pos && moves p.id <> None && not (was_blind p.id) then incr refused
           | Some { role = Human; _ }, Zombie when were_open ->
-            check "safe in the light" (depth p.pos > 2)
+            check "safe in the light" (not (was_day p.pos))
           | _ -> ())
         !game.players;
       List.iter
@@ -2453,7 +2585,7 @@ let test_objectives () =
              check "to the other end" (Level.follow_stairs level after.pos = { after.pos with z = p.pos.z })
            | Some _ | None -> ());
           match find !game p.id with
-          | Some { role = Human; pos; _ } when were_open && depth pos <= 2 ->
+          | Some { role = Human; pos; _ } when was_day pos ->
             in_light.(p.id) <- in_light.(p.id) + 1;
             check "only for a while" (in_light.(p.id) < 5)
           | None ->
@@ -2602,7 +2734,9 @@ let test_objectives () =
         generators;
       let repaired = List.length (List.filter works generators) in
       check "needed" (!game.still_needed = max 0 (min 4 (List.length generators) - repaired));
-      if !game.still_needed = 0 && not were_open then incr opened;
+      if !game.still_needed = 0 && not were_open then (
+        incr opened;
+        opened_at := !ticks);
       if List.length !game.escaped > List.length before.escaped
       then (
         incr escaped;
@@ -2616,8 +2750,9 @@ let test_objectives () =
           let is_open = !game.still_needed = 0 in
           View.iter view ~f:(fun ~x ~y tile ->
             let q = { p.pos with x = p.pos.x + x; y = p.pos.y + y } in
-            let is_lit = is_open && Level.tile level q = Empty && depth q <= 2 in
-            let is_flared = Level.tile level q = Empty && is_under_flare ~at:!ticks q
+            let is_lit = is_open && Level.tile level q = Empty && is_day ~at:!ticks q in
+            let is_flared =
+              Level.tile level q = Empty && is_closed ~at:!ticks ~until:blind_until.(p.id) q
             and is_fused = Level.tile level q = Empty && is_near_fuse ~at:!ticks q in
             match tile with
             | Flare_light -> check "flare" (is_flared && not is_lit)
@@ -2635,6 +2770,7 @@ let test_objectives () =
                    zombies)
             | Daylight ->
               incr lit;
+              if Hashtbl.find depths q > 2 then incr spread;
               check "light" is_lit
             | Shelf ->
               check "standing" (List.mem q shelves && not (Hashtbl.mem fallen q))
@@ -2667,7 +2803,7 @@ let test_objectives () =
               !game.players
           in
           let danger =
-            if p.role = Zombie || closest > 8. || (is_open && depth p.pos <= 2)
+            if p.role = Zombie || closest > 8. || (is_open && is_day ~at:!ticks p.pos)
             then 0
             else if closest > 5.
             then 1
@@ -2754,7 +2890,8 @@ let test_objectives () =
        !broken
        !tracked
        !rested)
-    (List.for_all (fun count -> !count > 50) [ opened; escaped; refused; drops; climbed; lunged; thrown; wandered ]
+    (List.for_all (fun count -> !count > 50) [ opened; escaped; refused; drops; climbed; lunged; thrown; wandered; fled; spread ]
+     && !shut_out > 0
      && !broken > 0
      && !kept_out > 5
      && !rested > 5

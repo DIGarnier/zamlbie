@@ -425,8 +425,9 @@ game must not let them.
    those that are stay so. How they light them is chosen when the game is created, see
    [below](#repairs)
 3. The 4 **exits** are at the edges of the ground floor. Once they are open, a human who walks
-   into one is out, and watches the others. **Daylight** comes in, 2 steps far: humans are
-   safe in it, and zombies can't go there. They can't just wait in front of the exits.
+   into one is out, and watches the others. **Daylight** comes in, 2 steps far, then a
+   step further every 10 seconds, up to 4: humans are safe in it, and zombies can't go
+   there. They can't just wait in front of the exits. Those it reaches can only leave it.
    Nor can humans stay there: after 5 seconds in the light, in all, they count as out.
    The last line of the screen counts down
 4. **Time runs against humans**: those who are still inside at the end have lost
@@ -451,13 +452,16 @@ game must not let them.
     and as often as long as that lasts, red smoke drifts in from the edge of the screen for 2
     seconds. It comes from one of six arcs, so it only tells roughly where to look, and the last line says
     if it is upstairs or downstairs. The arc is then towards the staircase, which glows
-    for as long as they are lost, even where they have never been, if it is within 10 cells
+    for as long as they are lost, even where they have never been, if it is within 10 cells.
+    Once the exits are open it takes only 6 seconds, for zombies to hunt rather than guard
 12. Each human has one **flare**, to drive away the zombies who guard a generator, or an exit
     once they are open. It can only be thrown onto one of those, from where they see it. The
     floor blinks orange for 3 seconds, as far as 5 cells around it but not behind walls, then
-    the flare shines for 10 seconds. Zombies who are still there are **blind** for 20 seconds:
-    they stagger anywhere, see nothing and can't infect anyone. Those who ran out in time see
-    well, but can't come back in while it shines
+    the flare shines for 10 seconds. Zombies who are still there are **blind** for 20 seconds,
+    in which they can't infect anyone. For the first 5 they run away from it, wherever the
+    player wants to go. Then the player leads them again, and sees a little further each
+    time, but can't go back to where it shone. Those who ran out in time see well, and are
+    only kept out while it shines
 
 ![A human throws a flare onto a guarded generator, the floor blinks, then it shines](img/flare.png)
 
@@ -493,7 +497,7 @@ players, and two fifths with 2 or 3.
 
 Others showed later that zombies who only guard generators won nearly always in large games:
 one human in seven got out with 8 to 12 players. With flares and more generators to choose
-from, it is about two in three, and half when zombies hunt. These players know where
+from, it is about three in five, and half when zombies hunt. These players know where
 everything is and waste no flare, so people get out less often.
 
 ### Repairs
