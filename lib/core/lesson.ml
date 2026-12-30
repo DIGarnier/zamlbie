@@ -97,13 +97,6 @@ open struct
   ;;
 end
 
-(** They only get their flare on their way to the zombie it is for. *)
-let help (game : Game.t) =
-  match place game player with
-  | Some { z; _ } when z = start.z && game.still_needed = 0 -> Game.give_flare game player
-  | Some _ | None -> game
-;;
-
 (** Where zombies go. The first one stays as close as the glass lets it. *)
 let zombie_moves game id : Game.move option =
   match (place game player, place game id) with
@@ -153,6 +146,9 @@ let step (game : Game.t) =
   else Walk
 ;;
 
+(** They only get their flare on their way to the zombie it is for. *)
+let help game = if step game = Go_down then Game.give_flare game player else game
+
 (** What to tell the player, whether they have a keyboard or only their fingers. [can_act] is
     whether the space bar would do something, and [is_open] whether they are at a panel. *)
 let explain step ~(repair : Game_t.repair) ~has_fingers ~can_act ~is_open =
@@ -171,9 +167,10 @@ let explain step ~(repair : Game_t.repair) ~has_fingers ~can_act ~is_open =
      | #Panel.kind -> "It has a panel above and one below. Stand right there")
   | Repair ->
     Repair.explain repair ~has_fingers ~is_open
+  | Drop_shelf when not can_act -> "Stand right beside the green shelf"
   | Drop_shelf ->
     with_ ~keys:"SPACE" ~fingers:"DROP"
-    ^ " by the shelf makes it fall. It stops zombies, but not you"
+    ^ " makes this shelf fall. It stops zombies, but not you"
   | Go_down -> "The exits are on floor 1: walk onto the stairs"
   | Throw_flare when not can_act -> "A zombie guards the exit. Go closer to the exit"
   | Throw_flare ->

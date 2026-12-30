@@ -1965,6 +1965,11 @@ let test_flares () =
   and outside = player 4 Zombie 4 4 in
   let game = make [ far; camper ] in
   check "too far" ((status game 1).flare = Kept && action game 1 = None);
+  let advice game id = News.advice (Scene.of_view (Option.get (Game.view game canvas id))) in
+  check "why not" (advice game 1 = Some "Flares need a generator");
+  let repaired = Game.make_unsafe rules (Level.init ~width:24 ~height:9 ~floors:2 (fun _ -> Empty)) in
+  check "or an exit" (advice (repaired [ far; camper ]) 1 = Some "Flares need an exit");
+  check "only when it matters" (advice (make [ far ]) 1 = None);
   check "nothing is thrown" ((step ~acts:[ 1 ] game []).flares = []);
   check "never for zombies" ((status game 2).flare = No_flare);
   let game = make [ close; camper; beside; outside ] in

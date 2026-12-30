@@ -158,7 +158,9 @@ let advice scene =
     | Barricade _ -> true
     | _ -> false
   in
-  let { View.stage; needed; under; countdown; scent; task; _ } = Scene.status scene in
+  let { View.stage; needed; under; countdown; scent; task; flare; danger; _ } =
+    Scene.status scene
+  in
   let light scene =
     if is_near scene ((0, 0) :: sides) ~what:(( = ) Scene.Fuse_light)
     then Some "Get out of the flare"
@@ -197,6 +199,8 @@ let advice scene =
       | Some (lamps, _) when needed > 0 -> Some (what_is_left lamps)
       | None when is_near scene sides ~what:(( = ) Scene.Exit_closed) ->
         Some (Printf.sprintf "Exit shut: fix %d" needed)
+      | (Some _ | None) when flare = Kept && danger > 0 ->
+        Some (if needed = 0 then "Flares need an exit" else "Flares need a generator")
       | Some _ | None -> None)
 ;;
 
@@ -224,7 +228,11 @@ let labels scene =
     [ time; (Plain, "Human"); floor;
       (if needed = 0 then (Way_out, "Get out") else (Plain, Printf.sprintf "Fix %d" needed))
     ]
-    @ if flare = No_flare then [] else [ (Notice, "1 flare") ]
+    @
+      (match flare with
+       | No_flare -> []
+       | Kept -> [ (Plain, "1 flare") ]
+       | In_range -> [ (Notice, "1 flare") ])
   | Playing, Zombie ->
     [ time; (Danger, "Zombie"); floor;
       (if needed = 0 then (Danger, "Exits open") else (Plain, Printf.sprintf "%d to fix" needed))
