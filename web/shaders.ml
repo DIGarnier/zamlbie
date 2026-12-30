@@ -234,7 +234,7 @@ void main() {
 |}
 ;;
 
-(* A round light on the screen, see {!Glow.stairs}. *)
+(* The sign of a staircase on the screen, see {!Glow.stairs}. *)
 let around_a_place =
   precision
   ^ {|
@@ -249,7 +249,7 @@ void main() {
 |}
 ;;
 
-let light_around =
+let sign_of_stairs =
   precision
   ^ {|
 in vec2 at;
@@ -257,8 +257,11 @@ uniform float strength;
 uniform vec3 color;
 out vec4 result;
 void main() {
-  float far = length(at);
-  float k = strength * (0.3 + 0.7 * smoothstep(0.1, 0.45, far)) * (1. - smoothstep(0.45, 1., far));
+  float far = length(at), size = 0.33;
+  float ring = (0.12 + 0.88 * smoothstep(0.5, 0.68, far)) * (1. - smoothstep(0.7, 1., far));
+  float top = size - (floor(3. * (at.x + size) / (2. * size)) + 1.) * 2. * size / 3.;
+  bool is_step = abs(at.x) < size && at.y < size && at.y > top;
+  float k = strength * (is_step ? 1. : ring);
   result = vec4(color * k, k);
 }
 |}

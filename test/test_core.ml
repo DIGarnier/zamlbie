@@ -2883,7 +2883,7 @@ let test_objectives () =
       (fun (r : Game.result) ->
         check
           "everyone is counted"
-          (count First_zombie = 1
+          (count First_zombie = 2
            && r.escaped = count Escaped
            && r.infected = count Infected
            && r.left_behind = count Left_behind
@@ -2926,7 +2926,8 @@ let test_lifecycle () =
   and rounds = ref 0
   and left_out = ref 0
   and hurried = ref 0
-  and turns = ref 0 in
+  and turns = ref 0
+  and pairs = ref 0 in
   for _ = 1 to 3000 do
     (* The smallest map: they take the longest to make, and don't matter here. *)
     let config =
@@ -2935,7 +2936,7 @@ let test_lifecycle () =
         height = 8;
         number_of_floor = 1;
         map = `Open;
-        max_player_count = 2 + int 3;
+        max_player_count = (if int 4 = 0 then 6 + int 2 else 2 + int 3);
         time_limit = 6
       }
     in
@@ -2979,12 +2980,19 @@ let test_lifecycle () =
             incr rounds;
             check "next round" (next.round = t.round + 1);
             check "starts" (List.length here >= 2 && List.length game.players = List.length here);
-            check "one zombie" (List.length game.first_zombies = 1);
-            check "another one" (game.first_zombies <> last);
+            let first = game.first_zombies in
+            let count = if List.length here < 6 then 1 else 2 in
+            check "how many" (List.length first = count);
+            if count = 2 then incr pairs;
+            check "each once" (List.length (List.sort_uniq compare first) = count);
             (* Nobody gets a second turn before everyone had their first. *)
-            let first = List.hd game.first_zombies in
             let waiting = List.filter (fun id -> not (List.mem id t.were_first)) here in
-            check "in turn" (waiting = [] || List.mem first waiting);
+            let is_waiting id = List.mem id waiting in
+            check
+              "in turn"
+              (List.for_all is_waiting first
+               || List.for_all (fun id -> List.mem id first) waiting);
+            check "others" (List.for_all (fun id -> is_waiting id || not (List.mem id last)) first);
             if waiting = [] then incr turns;
             go next ~last:game.first_zombies (steps - 1)
           | End (game, ({ phase = Lobby { ready; resting; _ }; _ } as next)) ->
@@ -3052,7 +3060,7 @@ let test_lifecycle () =
     go (Lifecycle.create (rules config)) ~last:[] 100
   done;
   check
-    (Printf.sprintf "explored: %d %d %d %d %d" !abandoned !rounds !left_out !hurried !turns)
+    (Printf.sprintf "explored: %d %d %d %d %d %d" !abandoned !rounds !left_out !hurried !turns !pairs)
     (List.for_all (fun count -> !count > 100) [ abandoned; rounds; left_out; hurried; turns ])
 ;;
 

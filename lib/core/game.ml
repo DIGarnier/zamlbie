@@ -289,7 +289,7 @@ include (struct
     }
   ;;
 
-  (* The best place for the zombie among those that are left: not next to a human. *)
+  (* The best place for a zombie among those that are left: not next to someone. *)
   let far_from humans places =
     let distance (a : Level.pos) (b : Level.pos) = abs (a.x - b.x) + abs (a.y - b.y) in
     let nearest place =
@@ -306,21 +306,29 @@ include (struct
 
   let start ?(first_zombies = []) ~rng rules ids =
     let rules = Rules.for_players rules (List.length ids) in
-    let candidates = List.filter (fun id -> List.mem id ids) first_zombies in
-    let candidates = if candidates = [] then ids else candidates in
     let level = Building.generate ~rng rules in
     let count = List.length ids in
-    (* Someone who plays alone is there to practise. *)
     let zombies =
-      if count < 2
-      then []
-      else [ List.nth candidates (Random.State.int rng (List.length candidates)) ]
+      let wanted = List.filter (fun id -> List.mem id ids) first_zombies in
+      let others = List.filter (fun id -> not (List.mem id wanted)) ids in
+      let others = List.map (fun id -> (Random.State.bits rng, id)) others in
+      let others = List.map snd (List.sort compare others) in
+      List.filteri (fun i _ -> i < Rules.first_zombies rules) (wanted @ others)
     in
     let humans = List.filter (fun id -> not (List.mem id zombies)) ids in
-    (* The rules guarantee a spawn per player. The zombie gets a choice. *)
+    (* The rules guarantee a spawn per player. Zombies get a choice. *)
     let spawns = Level.spawns ~rng level (count + 8) in
     let taken = List.filteri (fun i _ -> i < List.length humans) spawns
     and others = List.filteri (fun i _ -> i >= List.length humans) spawns in
+    (* Zombies don't start together either. *)
+    let places =
+      List.fold_left
+        (fun places _ ->
+          let is_free place = not (List.mem place places) in
+          far_from (places @ taken) (List.filter is_free others) :: places)
+        []
+        zombies
+    in
     make_unsafe
       ~seed:(Random.State.int rng 65536)
       ~shift:(Random.State.int rng (View.pattern_width * View.pattern_depth))
@@ -328,7 +336,7 @@ include (struct
       rules
       level
       (List.map2 (fun id pos -> { id; role = Human; pos }) humans taken
-       @ List.map (fun id -> { id; role = Zombie; pos = far_from taken others }) zombies)
+       @ List.map2 (fun id pos -> { id; role = Zombie; pos }) zombies places)
   ;;
 
   let remove_player t id =
@@ -1037,7 +1045,8 @@ sig
     }
 
   (** Generates a level, puts the players on it and picks the first zombie, among
-      [first_zombies] if any of them plays. One player alone is a human. *)
+      [first_zombies], the first ones first, for as many as there are. One player alone
+      is a human. *)
   val start : ?first_zombies:int list -> rng:Random.State.t -> Rules.t -> int list -> t
 
   val remove_player : t -> int -> t

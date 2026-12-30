@@ -13,7 +13,7 @@ include (struct
       cells : Gl.Program.t;
       glow : Gl.Program.t;
       glow_on_screen : Gl.Program.t;
-      light_around : Gl.Program.t;
+      sign_of_stairs : Gl.Program.t;
       pictures : Gl.Pictures.t;
       colors : Gl.Texture.t;
       finishes : Gl.Texture.t;
@@ -117,8 +117,8 @@ include (struct
           Gl.Program.create gl ~corners:Shaders.everywhere ~pixels:Shaders.glow
         and glow_on_screen =
           Gl.Program.create gl ~corners:Shaders.everywhere ~pixels:Shaders.glow_on_screen
-        and light_around =
-          Gl.Program.create gl ~corners:Shaders.around_a_place ~pixels:Shaders.light_around
+        and sign_of_stairs =
+          Gl.Program.create gl ~corners:Shaders.around_a_place ~pixels:Shaders.sign_of_stairs
         in
         Gl.Program.use cells;
         List.iteri
@@ -127,7 +127,7 @@ include (struct
         Gl.Program.use glow_on_screen;
         Gl.Program.set_texture glow_on_screen "glow" ~slot:4;
         let pictures = Gl.Pictures.create gl ~numbers:numbers_of_picture ~most:most_pictures in
-        { gl; cells; glow; glow_on_screen; light_around; pictures;
+        { gl; cells; glow; glow_on_screen; sign_of_stairs; pictures;
           colors; finishes; lights; sights; smoke })
       (Gl.of_canvas canvas)
   ;;
@@ -442,23 +442,23 @@ include (struct
   ;;
 
   (* On the staircase that a lost zombie should take. The camera and the screen are in cells. *)
-  let draw_stairs { gl; light_around; _ } { scene; since; _ } ~now ~camera:#(x, y) ~wide ~high =
+  let draw_stairs { gl; sign_of_stairs; _ } { scene; since; _ } ~now ~camera:#(x, y) ~wide ~high =
     Glow.stairs scene ~age:(now -. since) ~time:now (fun ~strength (at_x, at_y) ->
       let on_screen cells size = 2. *. cells /. size in
-      Gl.Program.use light_around;
+      Gl.Program.use sign_of_stairs;
       Gl.Program.set_pair
-        light_around
+        sign_of_stairs
         "middle"
         (on_screen (float at_x +. 0.5 -. x) wide)
         (on_screen (float at_y +. 0.5 -. y) high);
       (* A pixel is twice as high as wide. *)
       Gl.Program.set_pair
-        light_around
+        sign_of_stairs
         "radius"
         (on_screen (Glow.radius_of_stairs /. float Cells.width) wide)
         (on_screen (Glow.radius_of_stairs /. (2. *. float Cells.height)) high);
-      Gl.Program.set light_around "strength" strength;
-      Gl.Program.set_color light_around "color" (Glow.light_of_stairs ());
+      Gl.Program.set sign_of_stairs "strength" strength;
+      Gl.Program.set_color sign_of_stairs "color" (Glow.light_of_stairs ());
       Gl.draw_everywhere gl)
   ;;
 

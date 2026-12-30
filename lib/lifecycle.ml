@@ -33,7 +33,8 @@ include (struct
     { rules : Rules.t;
       phase : 'state phase;
       round : int;
-      were_first : int list
+      were_first : int list;
+      last_first : int list
     }
 
   type _ next =
@@ -46,7 +47,8 @@ include (struct
     { rules;
       phase = Lobby { ready = []; resting = [] };
       round = 0;
-      were_first = []
+      were_first = [];
+      last_first = []
     }
   ;;
 
@@ -62,17 +64,21 @@ include (struct
 
   let start ~rng t players =
     (* Everybody gets their turn. *)
-    let waiting_for_turn been = List.filter (fun id -> not (List.mem id been)) players in
-    let were_first, first_zombies =
-      match (waiting_for_turn t.were_first, t.were_first) with
-      | [], last :: _ -> ([ last ], waiting_for_turn [ last ])
-      | turn, been -> (been, turn)
+    let turn id =
+      if not (List.mem id t.were_first) then 0 else if List.mem id t.last_first then 2 else 1
     in
-    let game = Game.start ~first_zombies ~rng t.rules players in
+    let by_turn = List.map (fun id -> (turn id, Random.State.bits rng, id)) players in
+    let by_turn = List.map (fun (_, _, id) -> id) (List.sort compare by_turn) in
+    let game = Game.start ~first_zombies:by_turn ~rng t.rules players in
+    let first = game.first_zombies in
+    let had_theirs = List.exists (fun id -> turn id > 0) first in
+    (* Once there aren't enough left, everyone waits for another turn. *)
+    let before = if had_theirs then t.last_first else t.were_first in
     { t with
       phase = Running { game; here = players };
       round = t.round + 1;
-      were_first = game.first_zombies @ were_first
+      were_first = first @ List.filter (fun id -> not (List.mem id first)) before;
+      last_first = first
     }
   ;;
 
@@ -162,9 +168,10 @@ sig
     { rules : Rules.t;
       phase : 'state phase;
       round : int;  (** How many games were started. *)
-      were_first : int list
-          (** Who has already been the first zombie, the last one first. When everybody has,
-              it starts over. *)
+      were_first : int list;
+          (** Who has already been a zombie from the start. When too few haven't, it starts
+              over with those of the last game. *)
+      last_first : int list  (** Who was one in the last game. *)
     }
 
   (** What can come after a state. *)

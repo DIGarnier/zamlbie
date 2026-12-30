@@ -335,19 +335,20 @@ include (struct
   ;;
 
   let draw_stairs t scene ~age ~time =
-    Glow.stairs scene ~age ~time (fun ~strength (x, y) ->
+    Glow.stairs scene ~age ~time (fun ~strength (at_x, at_y) ->
       let reach = Float.to_int Glow.radius_of_stairs in
       (* Pixels are half as wide as high. *)
       for down = -(reach / 2) to reach / 2 do
         for across = -reach to reach do
-          let distance = Float.hypot (float across +. 0.5) (2. *. (float down +. 0.5)) in
-          let opacity = strength *. Glow.halo_of_stairs distance in
+          let x = float across +. 0.5
+          and y = 2. *. (float down +. 0.5) in
+          let opacity = strength *. Glow.sign_of_stairs ~x ~y in
           if opacity > 0.004
           then
             paint
               t
-              ~x
-              ~y
+              ~x:at_x
+              ~y:at_y
               ~dx:((cell_width / 2) + across)
               ~dy:((cell_height / 2) + down)
               ~opacity

@@ -17,7 +17,7 @@ let degrees : View.arc -> float = function
 let light_of_stairs () = Light.rgb 40 226 255
 
 (** How far it goes around the middle of the cell, in pixels as wide as high. *)
-let radius_of_stairs = 14.
+let radius_of_stairs = 20.
 
 open struct
   let cloud = Noise.cloud
@@ -119,12 +119,19 @@ let stairs scene ~age ~time draw =
     (fun ~strength place -> draw ~strength:(strength *. (0.45 +. (0.45 *. breath))) place)
 ;;
 
-(** What there is of it that far from the middle, from 0 to 1: it is all around the steps, for
-    them to show. *)
-let halo_of_stairs distance =
-  let distance = distance /. radius_of_stairs in
-  (0.3 +. (0.7 *. rise distance ~low:0.1 ~high:0.45))
-  *. (1. -. rise distance ~low:0.45 ~high:1.)
+(** What there is of it at a place, from 0 to 1, in pixels from the middle: a staircase inside
+    a ring, for those who don't see the real one to know what is there. *)
+let sign_of_stairs ~x ~y =
+  let x = x /. radius_of_stairs
+  and y = y /. radius_of_stairs in
+  let half = 0.33 in
+  let step = Float.of_int (Float.to_int (3. *. (x +. half) /. (2. *. half))) +. 1. in
+  if Float.abs x < half && y < half && y > half -. (step *. 2. *. half /. 3.)
+  then 1.
+  else (
+    let distance = Float.hypot x y in
+    (0.12 +. (0.88 *. rise distance ~low:0.5 ~high:0.68))
+    *. (1. -. rise distance ~low:0.7 ~high:1.))
 
 (** How red the edges of the screen are when zombies are near, from 0 to 1, and how much they
     close in. *)

@@ -416,11 +416,11 @@ dune exec client -- join 123
 ![The same room at the start, later on, and once the exits are open: generator, shelves, stairs, a zombie coming](img/objectives.png)
 
 Everyone wins or loses for themselves: humans must get out, and the zombie that starts the
-game must not let them.
+game must not let them. There are two of them from 6 players on.
 
 1. Two **generators** must be repaired to open the exits, three from 3 players on, and four
-   from 8 on. There are 4 of them in the building, 6 and 8, for zombies not to be able to
-   guard them all
+   from 8 on. There are more in the building, for zombies not to be able to guard them
+   all: 2 more, 3 from 3 players on, and 6 from 6 on
 2. Humans **repair** a generator from next to it. It works once its lamps are all lit, and
    those that are stay so. How they light them is chosen when the game is created, see
    [below](#repairs)
@@ -451,7 +451,7 @@ game must not let them.
 11. **Lost** zombies smell the nearest human: after 15 seconds without noise or anyone close,
     and as often as long as that lasts, red smoke drifts in from the edge of the screen for 2
     seconds. It comes from one of six arcs, so it only tells roughly where to look, and the last line says
-    if it is upstairs or downstairs. The arc is then towards the staircase, which glows
+    if it is upstairs or downstairs. The arc is then towards the staircase, which a sign shows
     for as long as they are lost, even where they have never been, if it is within 10 cells.
     Once the exits are open it takes only 6 seconds, for zombies to hunt rather than guard
 12. Each human has one **flare**, to drive away the zombies who guard a generator, or an exit
@@ -497,7 +497,7 @@ players, and two fifths with 2 or 3.
 
 Others showed later that zombies who only guard generators won nearly always in large games:
 one human in seven got out with 8 to 12 players. With flares and more generators to choose
-from, it is about three in five, and half when zombies hunt. These players know where
+from, it is about half, and two in five when zombies hunt. These players know where
 everything is and waste no flare, so people get out less often.
 
 ### Repairs
@@ -532,8 +532,8 @@ seconds later, for others to have a chance to come, or at once if they all ask.
 
 After a game everyone stays together, and those who left can come back, or others, with the
 same `join` command. The next game starts when everyone has pressed ENTER, or 20 seconds
-after two players have. It is on a new map, and someone else is the first zombie: everyone
-gets their turn.
+after two players have. It is on a new map, and others start as zombies: everyone gets
+their turn.
 
 Zombies win if nobody gets out, those who were infected too. Escaping is worth two points, and
 each human caught one, for anyone. Points add up from game to game, and players read what they

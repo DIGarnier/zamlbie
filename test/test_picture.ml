@@ -505,10 +505,13 @@ let test_glowing_stairs () =
       let shines ?age ?time scene at = light (draw ?age ?time scene) at in
       List.iter
         (fun time ->
-          (* Around the steps more than on them. *)
+          (* Steps, and a ring around them. *)
           let here = shines ~time comes place
-          and beside = light ~right:3 (draw ~time comes) place in
-          check (Printf.sprintf "it glows: %d %d" here beside) (here > 20 && beside > here + 30);
+          and between = light ~right:4 (draw ~time comes) place
+          and ring = light ~right:7 (draw ~time comes) place in
+          check
+            (Printf.sprintf "it glows: %d %d %d" here between ring)
+            (here > between + 30 && ring > between + 30);
           List.iter
             (fun (dx, dy) -> check "only there" (shines ~time comes (x + dx, y + dy) = 0))
             [ (3, 0); (-3, 0); (0, 3); (0, -3) ])
