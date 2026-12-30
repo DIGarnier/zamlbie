@@ -345,6 +345,7 @@ let random_message () =
                escaped = count ();
                infected = count ();
                left_behind = count ();
+               first_zombies = count ();
                catches = count ()
              };
            round = count ();

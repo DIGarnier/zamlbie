@@ -192,7 +192,7 @@ Every message is a byte telling what it is, followed by its content
 | `R` text | rejected, with the reason: the game started or ended while the player was connecting. Those who come later get an HTTP error, 409 or 404, instead of a websocket |
 | `U` view | what the player sees and knows, [packed](#views) in about 30 bytes |
 | `W` waiting | what the first game waits for, in 9 bytes: whether the player is ready (`R` or `-`), then 4 numbers of 16 bits: how many are there, for how many seats, how many are ready, and in how many seconds the game starts (65535 if it waits for someone). Sent again when any of it changes. A `U` means that it has started |
-| `G` standing | game over: what became of the player (`E`scaped, `I`nfected, `L`eft behind, or first `Z`ombie), then 7 numbers of 16 bits: how many escaped, were infected and were left behind, how many humans the player caught, the games played, their points, and the most points anyone has. Then what the next game waits for, as in `W` |
+| `G` standing | game over: what became of the player (`E`scaped, `I`nfected, `L`eft behind, or first `Z`ombie), then 8 numbers of 16 bits: how many escaped, were infected, were left behind and were zombies from the start, how many humans the player caught, the games played, their points, and the most points anyone has. Then what the next game waits for, as in `W` |
 
 The client sends `u`, `d`, `l` or `r` to move, `b` to pull a breaker, drop a
 shelf or lunge, `w` and a number to say how the panel in front of them is now, `p` to
@@ -531,8 +531,9 @@ same `join` command. The next game starts when everyone has pressed ENTER, or 20
 after two players have. It is on a new map, and someone else is the first zombie: everyone
 gets their turn.
 
-Escaping is worth two points, and each human caught one, for those who were infected too.
-Points add up from game to game, and players read what they got theirs for.
+Zombies win if nobody gets out, those who were infected too. Escaping is worth two points, and
+each human caught one, for anyone. Points add up from game to game, and players read what they
+got theirs for.
 
 ### Maps
 

@@ -27,6 +27,7 @@ type result =
     escaped : int;
     infected : int;
     left_behind : int;
+    first_zombies : int;
     catches : int  (** How many humans this player infected. *)
   }
 
@@ -989,7 +990,7 @@ let is_over t =
 let result t id =
   let humans = List.filter is_human t.players in
   let is_first player = List.mem player.id t.first_zombies in
-  let infected = List.filter (fun p -> is_zombie p && not (is_first p)) t.players in
+  let first, infected = List.partition is_first (List.filter is_zombie t.players) in
   let is_in players = List.exists (fun player -> player.id = id) players in
   let free = zombies_gave_up t in
   { fate =
@@ -1003,6 +1004,7 @@ let result t id =
     escaped = (List.length t.escaped + if free then List.length humans else 0);
     infected = List.length infected;
     left_behind = (if free then 0 else List.length humans);
+    first_zombies = List.length first;
     catches = List.length (List.filter (( = ) id) t.catchers)
   }
 ;;

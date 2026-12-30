@@ -319,7 +319,8 @@ let () =
                 (count First_zombie = 1
                  && result.escaped = count Escaped
                  && result.infected = count Infected
-                 && result.left_behind = count Left_behind);
+                 && result.left_behind = count Left_behind
+                 && result.first_zombies = 1);
               check "best" (best' = best || round = 3);
               check "here" (here = List.length there || round = 3))
             there;

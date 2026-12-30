@@ -218,7 +218,7 @@ label input:focus-visible + .tape { outline: 2px solid var(--pale); outline-offs
   .over, .stack { gap: 14px; }
   .people svg { width: 24px; height: 36px; }
   #groups { gap: 10px 14px; }
-  #groups:has(svg:nth-child(5)) svg { width: 16px; height: 24px; }
+  #groups:has(svg:nth-child(5), > :nth-child(3)) svg { width: 16px; height: 24px; }
   #groups:has(svg:nth-child(5)) .people { gap: 4px; }
   #status .tape { font-weight: 400; padding: 6px 6px 2px; }
   #status { gap: 4px; }
@@ -230,7 +230,11 @@ label input:focus-visible + .tape { outline: 2px solid var(--pale); outline-offs
   #noise { --far: 8%; }
 }
 /* Phones held sideways. */
-@media (max-height: 500px) { .over, .stack { gap: 9px; } }
+@media (max-height: 500px) {
+  .over, .stack { gap: 9px; }
+  #groups:has(> :nth-child(4)) { gap: 2px 14px; }
+  #groups:has(> :nth-child(4)) > div { display: flex; align-items: center; }
+}
 /* A phone on its side: next to the choices rather than over them, for all to fit. */
 @media (max-height: 500px) {
   legend { float: left; align-self: center; margin: 0; font-size: 16px; }

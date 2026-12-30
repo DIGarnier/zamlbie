@@ -623,13 +623,13 @@ let test_game () =
   check "over in time" (Game.is_over late);
   check "zombies don't infect neighbours" (role late 2 = Human);
   let points fate catches =
-    Game.points { fate; escaped = 9; infected = 9; left_behind = 9; catches }
+    Game.points { fate; escaped = 9; infected = 9; left_behind = 9; first_zombies = 9; catches }
   in
   check "two points to escape" (points Escaped 0 = 2);
   check "one for each catch" (points Infected 3 = 3 && points First_zombie 4 = 4);
   check "none for the others" (points Left_behind 0 = 0);
-  let result ?(catches = 0) fate escaped infected left_behind =
-    { Game.fate; escaped; infected; left_behind; catches }
+  let result ?(catches = 0) ?(first_zombies = 1) fate escaped infected left_behind =
+    { Game.fate; escaped; infected; left_behind; first_zombies; catches }
   in
   check "too late" (Game.result late 2 = result Left_behind 0 0 1);
   let moved = step game [ (1, `Right) ] in
@@ -645,7 +645,7 @@ let test_game () =
   check "a game is immutable" (role game 2 = Human);
   let alone = Game.remove_player game 1 in
   check "over if no zombie is left" (Game.is_over alone);
-  check "free" (Game.result alone 2 = result Escaped 1 0 0);
+  check "free" (Game.result alone 2 = result Escaped 1 0 0 ~first_zombies:0);
   let against_edge = step game [ (1, `Up); (2, `Up) ] in
   check "the map has an edge" (against_edge.players = game.players);
   let started = Game.start ~rng rules [ 5; 6; 7 ] in
@@ -1376,7 +1376,7 @@ let test_escape () =
   check "someone to watch" (Option.is_some (Game.to_watch game));
   let end_ = step game [] ~elapsed:(float default.time_limit) in
   check "over" (Game.is_over end_);
-  let result fate = { Game.fate; escaped = 1; infected = 0; left_behind = 5; catches = 0 } in
+  let result fate = { Game.fate; escaped = 1; infected = 0; left_behind = 5; first_zombies = 1; catches = 0 } in
   check "each their own result"
     (Game.result end_ 6 = result Escaped
      && Game.result end_ 1 = result Left_behind
@@ -2729,7 +2729,8 @@ let test_objectives () =
           (count First_zombie = 1
            && r.escaped = count Escaped
            && r.infected = count Infected
-           && r.left_behind = count Left_behind))
+           && r.left_behind = count Left_behind
+           && r.first_zombies = count First_zombie))
       results
   done;
   check
@@ -2909,7 +2910,7 @@ let test_protocol () =
     check "decoded as encoded" (decode phase (encode event) = Ok event)
   in
   let result =
-    { Game.fate = Escaped; escaped = 0; infected = 999; left_behind = 256; catches = 3 }
+    { Game.fate = Escaped; escaped = 0; infected = 999; left_behind = 256; first_zombies = 2; catches = 3 }
   in
   let waiting =
     { Waiting.here = 1000; seats = 1001; ready = 999; is_ready = true; starts_in = Some 0 }
@@ -3165,6 +3166,7 @@ let test_recap () =
         escaped = some (fate = Escaped);
         infected = some (fate = Infected);
         left_behind = some (fate = Left_behind);
+        first_zombies = some (fate = First_zombie);
         catches = (if fate = Escaped || fate = Left_behind then 0 else int 3)
       }
     in
@@ -3177,34 +3179,37 @@ let test_recap () =
     in
     let groups = Recap.groups standing in
     let sum = List.fold_left (fun sum { Recap.count; _ } -> sum + count) 0 in
-    check "every human is somewhere" (sum groups = result.escaped + result.infected + result.left_behind);
+    check
+      "everyone is somewhere"
+      (sum groups
+       = result.escaped + result.infected + result.left_behind + result.first_zombies);
     check "only those who are" (List.for_all (fun { Recap.count; _ } -> count > 0) groups);
     check "out" (sum (List.filter (fun { Recap.is_out; _ } -> is_out) groups) = result.escaped);
     check
       "zombies"
-      (sum (List.filter (fun { Recap.role; _ } -> role = Zombie) groups) = result.infected);
+      (sum (List.filter (fun { Recap.role; _ } -> role = Zombie) groups)
+       = result.infected + result.first_zombies);
     let yours = List.filter (fun { Recap.is_yours; _ } -> is_yours) groups in
-    check "the player is in one" (List.length yours = if fate = First_zombie then 0 else 1);
+    check "the player is in one" (List.length yours = 1);
     check
       "good news"
       (Recap.is_won standing
-       = if fate = First_zombie
+       = if fate = First_zombie || fate = Infected
          then result.escaped = 0
-         else if fate = Infected
-         then result.catches > 0 && result.escaped = 0
          else List.for_all (fun { Recap.is_out; _ } -> is_out) yours);
     check
       "all the same end"
-      ((Recap.title standing = "None got out!")
-       = (result.escaped = 0 && (fate = First_zombie || (fate = Infected && result.catches > 0))));
+      ((Recap.title standing = "Zombies win!")
+       = (result.escaped = 0 && (fate = First_zombie || fate = Infected)));
     check
       "caught, and nothing else"
-      ((Recap.title standing = "They got you!") = (fate = Infected && result.catches = 0));
+      ((Recap.title standing = "They got you!") = 
+         (fate = Infected && result.catches = 0 && result.escaped > 0));
     let gained = Game.points result
     and gain = Recap.gain standing in
     check "gained" (String.starts_with gain ~prefix:(Printf.sprintf "+%d: " gained));
-    check "what for" (contains gain "you caught" = (result.catches > 0));
-    check "or what to do" (gained > 0 || contains gain "catch");
+    check "what for" (contains gain "caught" = (fate = Infected || fate = First_zombie));
+    check "or why not" ((gained = 0) = (contains gain "nobody" || contains gain "never"));
     match Recap.total standing with
     | None ->
       check "nothing to add" (standing.best = 0 || (standing.round = 1 && points = standing.best))

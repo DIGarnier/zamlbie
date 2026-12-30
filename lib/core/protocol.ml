@@ -9,7 +9,7 @@
 
 (** Changes when a client and a server of before and after can't play together. So must the
     one in servers.json, which tells old clients. *)
-let version = 7
+let version = 8
 
 type joining = private Joining_phase
 type playing = private Playing_phase
@@ -66,8 +66,8 @@ open struct
     | _ -> None
   ;;
 
-  (* What became of the player and 7 numbers, then what the next game waits for. *)
-  let result_length = 15
+  (* What became of the player and 8 numbers, then what the next game waits for. *)
+  let result_length = 17
 
   let string_of_standing { Standing.result; round; points; best; next } =
     let fate =
@@ -82,6 +82,7 @@ open struct
       [ result.escaped;
         result.infected;
         result.left_behind;
+        result.first_zombies;
         result.catches;
         round;
         points;
@@ -97,11 +98,12 @@ open struct
             escaped = number s 0;
             infected = number s 1;
             left_behind = number s 2;
-            catches = number s 3
+            first_zombies = number s 3;
+            catches = number s 4
           };
-        round = number s 4;
-        points = number s 5;
-        best = number s 6;
+        round = number s 5;
+        points = number s 6;
+        best = number s 7;
         next
       }
     in

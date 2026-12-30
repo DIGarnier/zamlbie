@@ -504,7 +504,7 @@ let show_recap (standing : Standing.t) =
   let title = find "recap-title" in
   write title (Recap.title standing);
   set_tape title (if is_won then Way_out else Danger);
-  (* What humans see: the first zombie won if they are caught. *)
+  (* What humans see: zombies won if they are caught. *)
   Backdrop.show
     (if standing.result.escaped > 0 && (is_won || standing.result.fate = First_zombie)
      then Escaped
