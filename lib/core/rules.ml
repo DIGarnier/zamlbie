@@ -70,7 +70,10 @@ let load t =
 (* These were chosen when humans were still told where to go, by letting simulated players
    play thousands of games, with zombies who chase, or follow tracks, and others who wait at
    the exits: when humans hesitate a quarter of the time they see a zombie, about a third of
-   them escape. It is a quarter with 8 to 12 players, and two fifths with 2 or 3. *)
+   them escape. It is a quarter with 8 to 12 players, and two fifths with 2 or 3.
+
+   The spare generators and the flares came later, against zombies who guard generators: only
+   one human in seven got out with 8 players or more. *)
 
 (** How many generators must work for the exits to open. *)
 let generators_needed t =
@@ -78,8 +81,12 @@ let generators_needed t =
   if count < 3 then 2 else if count < 8 then 3 else 4
 ;;
 
-(** There are more, or else zombies would only have to guard the last ones. *)
-let generators t = generators_needed t + 2
+(** There are more, or else zombies would only have to guard the last ones. The more players
+    there are, the more zombies there can be to do so. *)
+let generators t =
+  let count = (config t).max_player_count in
+  generators_needed t + if count < 3 then 2 else if count < 8 then 3 else 4
+;;
 
 (** How many shelves there are on a floor. A human can make each of them fall once, for it
     to be in the way of zombies until they have broken it. *)
@@ -132,6 +139,27 @@ let heavy t = ticks t ~seconds:2.
 
 (** The work to break a barricade, in ticks for one zombie. *)
 let barricade_work t = ticks t ~seconds:4.
+
+(** Each human has a flare, to throw onto a generator or an exit, from that many cells away
+    at most, and never further than they see. *)
+let flare_range = 7
+
+(** How far it shines, in cells, and how many steps that can take around the walls. *)
+let flare_radius = 5
+
+let flare_steps = 7
+
+(** It only starts after a while, for zombies to run away from it. *)
+let fuse t = ticks t ~seconds:3.
+
+(** For how long it then keeps zombies out. *)
+let flare_lasts t = ticks t ~seconds:10.
+
+(** For how long those who were too close wander, without seeing or catching anyone. *)
+let blindness t = ticks t ~seconds:20.
+
+(** How far they still see. *)
+let blind_view_radius = 1
 
 (** When the player asks for nothing else. *)
 let default_config : Game_t.config =

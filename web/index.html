@@ -153,6 +153,12 @@ label input:focus-visible + .tape { outline: 2px solid var(--pale); outline-offs
   width: max-content; max-width: 92vw; text-align: center; opacity: 0; transition: opacity .35s, transform .35s;
 }
 #news.on { opacity: 1; transform: translate(-50%, 0) rotate(-1deg); transition-duration: .08s; }
+/* The light of a flare stays in the eyes of zombies. */
+#hud::before {
+  content: ""; position: absolute; inset: 0; opacity: 0; transition: opacity 1.2s;
+  background: radial-gradient(circle, #e2ecf466 0, #e2ecf4e6 38%, #e2ecf4 70%);
+}
+#hud.blind::before { opacity: 1; transition-duration: .1s; }
 /* Next to the player, who is in the middle. */
 #noise {
   --far: 30%;

@@ -209,13 +209,13 @@ writing and reading. In order:
   lights and stains, and the seed of the game.
 - What players know besides what they see: whether they play or watch, the generators to
   repair, how close danger is, the seconds left, how many humans they caught, in how many
-  seconds the daylight gets them out, which way noise and a scent come from, how far the
+  seconds the daylight gets them out, whether they have a flare to throw, which way noise and a scent come from, how far the
   staircase to take is, for a lost zombie, and the breaker or panel in front of them. Most
   take a bit when there is nothing to tell.
 - The 21 by 21 cells around the player, row by row. Each is guessed from the one before it
   and two of those above, as walls and what is hidden have straight edges. All there is to
   say is how many guesses in a row are good, then what comes instead, and so on.
-- The players in sight, each with a cell. They hide nothing.
+- The players in sight, each with a cell, and whether zombies are blind. They hide nothing.
 
 A view is complete, so a client that is late can miss some. As it must never be told where
 things are, everything is relative to the player: danger is only a number from 0 to 3, noise
@@ -295,8 +295,9 @@ opam install js_of_ocaml js_of_ocaml-ppx
 
 ### Game Controls
 - Use arrow keys to move your character, or WASD in a browser
-- Press SPACE to drop the shelf next to you, behind you if you are clever. As a zombie, to
-  lunge
+- Press SPACE to open the panel in front of you, or drop the shelf next to you, behind you if
+  you are clever. When there is neither, it throws your flare onto the generator or the open
+  exit you see nearby. As a zombie, press it to lunge
 - Press ENTER to start without waiting for a full game, and after a game to play again
 - Press ESC or Ctrl-C to exit the game at any time
 
@@ -417,7 +418,8 @@ Everyone wins or loses for themselves: humans must get out, and the zombie that 
 game must not let them.
 
 1. Two **generators** must be repaired to open the exits, three from 3 players on, and four
-   from 8 on. There are always two more than that in the building
+   from 8 on. There are 4 of them in the building, 6 and 8, for zombies not to be able to
+   guard them all
 2. Humans **repair** a generator from next to it. It works once its lamps are all lit, and
    those that are stay so. How they light them is chosen when the game is created, see
    [below](#repairs)
@@ -449,6 +451,14 @@ game must not let them.
     seconds. It comes from one of six arcs, so it only tells roughly where to look, and the last line says
     if it is upstairs or downstairs. The arc is then towards the staircase, which glows
     for as long as they are lost, even where they have never been, if it is within 10 cells
+12. Each human has one **flare**, to drive away the zombies who guard a generator, or an exit
+    once they are open. It can only be thrown onto one of those, from where they see it. The
+    floor blinks orange for 3 seconds, as far as 5 cells around it but not behind walls, then
+    the flare shines for 10 seconds. Zombies who are still there are **blind** for 20 seconds:
+    they stagger anywhere, see nothing and can't infect anyone. Those who ran out in time see
+    well, but can't come back in while it shines
+
+![A human throws a flare onto a guarded generator, the floor blinks, then it shines](img/flare.png)
 
 Nobody tells humans where to go: looking for generators and exits is their game, with what
 they remember of the lab. An exit that is shut has a red frame, and a green one once it is open.
@@ -479,6 +489,11 @@ How many generators there are is in `Rules`. Simulated players chose the number,
 took 8 seconds and humans were told the way, some with zombies that wait near the exits: when humans hesitate a quarter of
 the time they see a zombie, about a third of them escape. It is a quarter with 8 to 12
 players, and two fifths with 2 or 3.
+
+Others showed later that zombies who only guard generators won nearly always in large games:
+one human in seven got out with 8 to 12 players. With flares and more generators to choose
+from, it is about two in three, and half when zombies hunt. These players know where
+everything is and waste no flare, so people get out less often.
 
 ### Repairs
 There are two ways, to try them out:

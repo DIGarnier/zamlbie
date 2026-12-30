@@ -110,10 +110,14 @@ let test_people_and_tracks () =
   let looks =
     List.map
       (fun column -> slot sheet ~column ~row:Sheet.rows)
-      ([ Sheet.person Human ~is_player:false;
-         Sheet.person Human ~is_player:true;
-         Sheet.person Zombie ~is_player:false;
-         Sheet.person Zombie ~is_player:true
+      ([ Sheet.person Human ~is_blind:false ~is_player:false;
+         Sheet.person Human ~is_blind:false ~is_player:true;
+         Sheet.person Zombie ~is_blind:false ~is_player:false;
+         Sheet.person Zombie ~is_blind:false ~is_player:true;
+         Sheet.person Zombie ~is_blind:true ~is_player:false;
+         Sheet.person Zombie ~is_blind:true ~is_player:true;
+         Sheet.fuse_light;
+         Sheet.flare_light
        ]
        @ List.init View.freshest (fun i -> Sheet.tracks ~freshness:(i + 1)))
   in

@@ -26,7 +26,7 @@ let things_height = behind + Cells.height + 4
 let slot_height = ground_height + things_height
 let width = columns * slot_width
 
-(** The last row is for people and tracks, see {!person} and {!tracks}. *)
+(** The last row is for people, tracks and the light of flares, see {!person}. *)
 let height = (rows + 1) * slot_height
 
 let bytes_of_color = 4
@@ -39,7 +39,7 @@ open struct
   (* All that the shape of a cell can depend on in its neighbours, in 3 bits. *)
   let kind : Scene.ground option -> int = function
     | None -> 0
-    | Some (Floor | Tracks _) -> 1
+    | Some (Floor | Tracks _ | Fuse_light | Flare_light) -> 1
     | Some Wall -> 2
     | Some Glass -> 3
     | Some (Exit_closed | Exit_open) -> 4
@@ -47,9 +47,10 @@ open struct
     | Some (Stairs_up | Stairs_down | Generator _ | Daylight | Barricade _) -> 6
   ;;
 
-  (* And in itself, in 7 bits: it all fits in the 31 of a browser. Tracks are drawn apart. *)
+  (* And in itself, in 7 bits: it all fits in the 31 of a browser. Tracks and the light of
+     flares are drawn apart. *)
   let details : Scene.ground -> int = function
-    | Floor | Tracks _ -> 0
+    | Floor | Tracks _ | Fuse_light | Flare_light -> 0
     | Wall -> 1
     | Glass -> 2
     | Stairs_up -> 3
@@ -122,15 +123,19 @@ include (struct
   let paint_ground t ~column ~row pixel = paint t ~column ~row ~first:0 pixel
   let paint_things t ~column ~row pixel = paint t ~column ~row ~first:(ground_height + behind) pixel
 
-  let person (role : Game.role) ~is_player =
-    match (role, is_player) with
-    | Human, false -> 0
-    | Human, true -> 1
-    | Zombie, false -> 2
-    | Zombie, true -> 3
+  let person (role : Game.role) ~is_blind ~is_player =
+    let who =
+      match role with
+      | Human -> 0
+      | Zombie -> if is_blind then 2 else 1
+    in
+    (2 * who) + Bool.to_int is_player
   ;;
 
-  let tracks ~freshness = 3 + freshness
+  let people = 6
+  let tracks ~freshness = people - 1 + freshness
+  let fuse_light = people + View.freshest
+  let flare_light = fuse_light + 1
 
   let create () =
     let bytes size = Bigarray.(Array1.create int8_unsigned c_layout (size * width * height)) in
@@ -148,11 +153,16 @@ include (struct
     Bigarray.Array1.fill t.finishes 0;
     let row = rows in
     List.iter
-      (fun (role, is_player) ->
-        let column = person role ~is_player in
-        Person.draw_marker ~is_player (paint_ground t ~column ~row);
-        Person.draw role ~is_player (paint_things t ~column ~row))
-      [ (Game.Human, false); (Human, true); (Zombie, false); (Zombie, true) ];
+      (fun (role, is_blind) ->
+        List.iter
+          (fun is_player ->
+            let column = person role ~is_blind ~is_player in
+            Person.draw_marker ~is_player (paint_ground t ~column ~row);
+            Person.draw role ~is_blind ~is_player (paint_things t ~column ~row))
+          [ false; true ])
+      [ (Game.Human, false); (Zombie, false); (Zombie, true) ];
+    Tile.draw_fuse_light (paint_ground t ~column:fuse_light ~row);
+    Tile.draw_flare_light (paint_ground t ~column:flare_light ~row);
     for freshness = 1 to View.freshest do
       Tile.draw_tracks (paint_ground t ~column:(tracks ~freshness) ~row) ~freshness
     done;
@@ -248,7 +258,9 @@ sig
   val row_of_place : int -> int
 
   (** The columns in the last row. The marker of a person is their ground. *)
-  val person : Game.role -> is_player:bool -> int
+  val person : Game.role -> is_blind:bool -> is_player:bool -> int
 
   val tracks : freshness:int -> int
+  val fuse_light : int
+  val flare_light : int
 end)

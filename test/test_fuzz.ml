@@ -85,16 +85,18 @@ let update_of_view view =
     | Floor -> 1
     | Wall -> 2
     | Glass -> 3
-    | Stairs_up -> 4
-    | Stairs_down -> 5
-    | Exit_closed -> 6
-    | Exit_open -> 7
-    | Daylight -> 8
-    | Shelf -> 9
-    | Barricade { planks } -> 9 + planks
-    | Tracks { freshness } -> 12 + freshness
-    | Generator { lamps } -> 16 + Sides.to_int lamps
-    | Human | Zombie -> failwith "not a ground"
+    | Flare_light -> 4
+    | Fuse_light -> 5
+    | Daylight -> 6
+    | Stairs_up -> 7
+    | Stairs_down -> 8
+    | Exit_closed -> 9
+    | Exit_open -> 10
+    | Shelf -> 11
+    | Barricade { planks } -> 11 + planks
+    | Tracks { freshness } -> 14 + freshness
+    | Generator { lamps } -> 18 + Sides.to_int lamps
+    | Human | Zombie | Blind_zombie -> failwith "not a ground"
   in
   let grounds = Hashtbl.create 100
   and people = Buffer.create 100 in
@@ -105,7 +107,8 @@ let update_of_view view =
   View.iter view ~f:(fun ~x ~y tile ->
     match tile with
     | Human -> someone x y "0"
-    | Zombie -> someone x y "1"
+    | Zombie -> someone x y "10"
+    | Blind_zombie -> someone x y "11"
     | tile -> Hashtbl.replace grounds (x, y) (kind tile));
   let at x y = Option.value (Hashtbl.find_opt grounds (x, y)) ~default:0 in
   let guess x y =
@@ -150,6 +153,11 @@ let update_of_view view =
         bits 16 status.seconds_left;
         number status.catches;
         number status.countdown;
+        number
+          (match status.flare with
+           | No_flare -> 0
+           | Kept -> 1
+           | In_range -> 2);
         number noise;
         number scent;
         stairs;
@@ -214,12 +222,13 @@ let random_view () =
   let tiles =
     [| View.Floor; Wall; Glass; Stairs_up; Stairs_down; Exit_closed; Exit_open; Daylight;
        Generator { lamps = Option.get (Sides.of_int (int 81)) }; Shelf;
-       Barricade { planks = 1 + int 3 }; Tracks { freshness = 1 + int 3 }
+       Barricade { planks = 1 + int 3 }; Tracks { freshness = 1 + int 3 }; Fuse_light;
+       Flare_light
     |]
   in
   (* From nothing to all that can be seen, and from mostly floor to anything. *)
   let seen = int 442
-  and strange = 1 + int 12 in
+  and strange = 1 + int 14 in
   let all = List.init 441 (fun i -> ((i mod 21) - 10, (i / 21) - 10)) in
   let grounds =
     List.filter_map
@@ -231,7 +240,7 @@ let random_view () =
       (if int 50 = 0 then 441 else int 6)
       (fun i ->
         let x, y = if i = 0 then (0, 0) else (int 21 - 10, int 21 - 10) in
-        (x, y, if int 2 = 0 then View.Human else Zombie))
+        (x, y, [| View.Human; Zombie; Blind_zombie |].(int 3)))
   in
   let floor = if int 10 = 0 then int 65_536 else int 50 in
   View.Builder.start builder ~floor;
@@ -254,8 +263,10 @@ let random_view () =
   and seconds_left = int 65_536
   and catches = int (if int 2 = 0 then 2 else 65_536)
   and countdown = int 256
-  and under = tiles.(int 12) in
+  and under = tiles.(int 14) in
   View.Builder.set_status builder stage ~needed ~danger ~seconds_left ~catches ~countdown;
+  let flare = [| View.No_flare; Kept; In_range |].(int 3) in
+  View.Builder.set_flare builder flare;
   let noise =
     let way = [| View.Straight; By_stairs_up; By_stairs_down |].(int 3) in
     match (int 3 - 1, int 3 - 1) with
@@ -305,7 +316,7 @@ let random_view () =
   if List.rev !read <> grounds @ people || View.floor view <> floor || View.motion view <> motion
      || View.status view
         <> { stage; needed; danger; noise; scent; stairs; seconds_left; under; catches;
-             countdown; task }
+             countdown; flare; task }
   then failwith "view changed";
   if int 4 = 0 && update_of_view view <> "U" ^ View.to_string view then failwith "not the format";
   view

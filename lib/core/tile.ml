@@ -9,7 +9,7 @@
 let is_solid = function
   | Some (Scene.Wall | Glass) -> true
   | Some (Floor | Stairs_up | Stairs_down | Generator _ | Exit_closed | Exit_open
-        | Daylight | Shelf | Barricade _ | Tracks _)
+        | Daylight | Fuse_light | Flare_light | Shelf | Barricade _ | Tracks _)
   | None -> false
 ;;
 
@@ -34,6 +34,8 @@ open struct
   let lamp_off () = Light.rgb 34 32 42
   let lamp_dark () = Light.rgb 206 30 34
   let sunlight () = Light.rgb 255 232 150
+  let burning () = Light.rgb 255 122 20
+  let blinding () = Light.rgb 236 246 255
   let spilled () = Light.rgb 60 200 120
   let bloody () = Light.rgb 236 36 40
   let dried_blood () = Light.rgb 104 8 14
@@ -144,13 +146,14 @@ open struct
 
   let is_open = function
     | Some (Scene.Floor | Stairs_up | Stairs_down | Generator _ | Exit_closed | Exit_open
-          | Daylight | Shelf | Barricade _ | Tracks _) -> true
+          | Daylight | Fuse_light | Flare_light | Shelf | Barricade _ | Tracks _) -> true
     | Some (Wall | Glass) | None -> false
   ;;
 
   let is_exit = function
     | Some (Scene.Exit_closed | Exit_open) -> true
-    | Some (Floor | Stairs_up | Stairs_down | Generator _ | Daylight | Shelf | Barricade _
+    | Some (Floor | Stairs_up | Stairs_down | Generator _ | Daylight | Fuse_light
+          | Flare_light | Shelf | Barricade _
           | Tracks _ | Wall | Glass)
     | None -> false
   ;;
@@ -197,7 +200,7 @@ let height_of_thing = function
   | Some (Generator _) -> Array.length generator
   | Some Shelf -> Array.length shelf
   | Some (Exit_closed | Exit_open) -> Array.length open_door
-  | Some (Floor | Daylight | Wall | Glass) | None -> 0
+  | Some (Floor | Daylight | Fuse_light | Flare_light | Wall | Glass) | None -> 0
 ;;
 
 (** Whether people only let it through when they stand on it. Those in front of stairs would
@@ -541,6 +544,24 @@ include (struct
     done
   ;;
 
+  (* Stripes, so that nobody takes it for the light of the day. *)
+  let draw_fuse_light (paint @ local) =
+    for dy = 0 to cell_height - 1 do
+      for dx = 0 to cell_width - 1 do
+        let opacity = if ((dx / 2) + dy) mod 3 = 0 then #0.75 else #0.3 in
+        paint #{ dx; dy; plan = whole; least = 0; opacity; color = burning () }
+      done
+    done
+  ;;
+
+  let draw_flare_light (paint @ local) =
+    for dy = 0 to cell_height - 1 do
+      for dx = 0 to cell_width - 1 do
+        paint #{ dx; dy; plan = whole; least = 0; opacity = #0.6; color = blinding () }
+      done
+    done
+  ;;
+
   let draw_tracks (paint @ local) ~freshness =
     let foot x y =
       for dy = y to y + 1 do
@@ -639,6 +660,12 @@ include (struct
     | Daylight ->
       draw_floor lab ~x ~y paint;
       draw_daylight paint
+    | Fuse_light ->
+      draw_floor lab ~x ~y paint;
+      draw_fuse_light paint
+    | Flare_light ->
+      draw_floor lab ~x ~y paint;
+      draw_flare_light paint
     | Stairs_down ->
       draw_floor lab ~x ~y paint;
       draw_pattern paint ~least:75 stairs_down
@@ -654,12 +681,15 @@ include (struct
     | Exit_closed -> draw_exit lab ~x ~y paint ~leads_out:false
     | Exit_open -> draw_exit lab ~x ~y paint ~leads_out:true
     | Barricade { planks } -> draw_barricade paint ~planks
-    | Floor | Stairs_down | Daylight | Tracks _ -> ()
+    | Floor | Stairs_down | Daylight | Fuse_light | Flare_light | Tracks _ -> ()
   ;;
 end :
 sig
   (** On their own, for who draws them over the ground. *)
   val draw_tracks : paint @ local -> freshness:int -> unit
+
+  val draw_fuse_light : paint @ local -> unit
+  val draw_flare_light : paint @ local -> unit
 
   (** The ground, which hides nothing. *)
   val draw_low : lab -> Scene.ground -> x:int -> y:int -> paint @ local -> unit

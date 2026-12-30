@@ -313,12 +313,14 @@ let show_status scene =
      let place = Printf.sprintf "--side:%d;--x:%.1f;--y:%.1f" x at_x at_y in
      noise##setAttribute (Js.string "style") (Js.string place);
      show noise);
+  (if (Scene.player scene).is_blind then add_class else remove_class) (find "hud") "blind";
   let action = News.action scene in
   outside
   := (match action with
       | Some Pull_breaker -> "Pull"
       | Some Open_panel -> "Open"
       | Some Drop_shelf -> "Drop"
+      | Some Throw_flare -> "Flare"
       | Some Lunge -> "Lunge"
       | None -> "Act");
   if not (is_inside ()) then write act !outside;
@@ -465,7 +467,7 @@ let show_learned ~escaped ~goes_on =
   write
     (find "learned-text")
     "Zombies hear repairs, and the edges beat red when one is near. If it catches you, you \
-     turn!";
+     turn! You get one flare: throw it at a generator or an exit to drive them away";
   write (find "go-on") (if goes_on then "Play" else "Menu");
   go_to Learned
 ;;

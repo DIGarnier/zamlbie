@@ -8,6 +8,7 @@ type tile =
   | Stairs_down
   | Human
   | Zombie
+  | Blind_zombie  (** One who was too close to a flare: they harm nobody for now. *)
   | Generator of { lamps : Sides.t }  (** It works when all of them are lit. *)
   | Exit_closed
   | Exit_open
@@ -16,6 +17,8 @@ type tile =
   (** A shelf that fell, which only humans can climb. It has from 1 to [View.planks] left,
       until zombies have broken it. *)
   | Daylight  (** The floor near an open exit, where humans are safe. *)
+  | Fuse_light  (** Where a flare is about to shine. *)
+  | Flare_light  (** Where one does. Zombies can't come in. *)
   | Tracks of { freshness : int }
   (** The floor where a human walked, which only zombies can tell. From 1 to
       [View.freshest]. *)
@@ -65,6 +68,12 @@ type task = Repair.task =
   | Breaker of Repair.pull
   | Panel of Panel.t
 
+(** The one that each human starts with. *)
+type flare =
+  | No_flare
+  | Kept
+  | In_range  (** There is something to throw it onto. *)
+
 (** What the player knows besides what they see. *)
 type status =
   { stage : stage;
@@ -84,7 +93,8 @@ type status =
     catches : int;  (** How many humans they have infected in this game. *)
     countdown : int;
     (** For a human in the daylight, how many seconds before they count as out. For a zombie,
-        how many before they can lunge again. 0 for the others. *)
+        how many before they see again or can lunge again. 0 for the others. *)
+    flare : flare;
     task : task
   }
 
@@ -147,7 +157,7 @@ include (struct
   let floor = 1
   let wall = 2
   let rare = 3
-  let shelf = 9
+  let shelf = 11
   let tracks = shelf + planks
   let generator = tracks + freshest + 1
 
@@ -156,27 +166,31 @@ include (struct
     | Floor -> floor
     | Wall -> wall
     | Glass -> rare
-    | Stairs_up -> 4
-    | Stairs_down -> 5
-    | Exit_closed -> 6
-    | Exit_open -> 7
-    | Daylight -> 8
+    | Flare_light -> 4
+    | Fuse_light -> 5
+    | Daylight -> 6
+    | Stairs_up -> 7
+    | Stairs_down -> 8
+    | Exit_closed -> 9
+    | Exit_open -> 10
     | Shelf -> shelf
     | Barricade { planks } -> shelf + planks
     | Tracks { freshness } -> tracks + freshness
     | Generator { lamps } -> generator + Sides.to_int lamps
-    | Human | Zombie -> invalid_arg "View.int_of_tile"
+    | Human | Zombie | Blind_zombie -> invalid_arg "View.int_of_tile"
   ;;
 
   let tile_of_int = function
     | 1 -> Some Floor
     | 2 -> Some Wall
     | 3 -> Some Glass
-    | 4 -> Some Stairs_up
-    | 5 -> Some Stairs_down
-    | 6 -> Some Exit_closed
-    | 7 -> Some Exit_open
-    | 8 -> Some Daylight
+    | 4 -> Some Flare_light
+    | 5 -> Some Fuse_light
+    | 6 -> Some Daylight
+    | 7 -> Some Stairs_up
+    | 8 -> Some Stairs_down
+    | 9 -> Some Exit_closed
+    | 10 -> Some Exit_open
     | i when i = shelf -> Some Shelf
     | i when i > shelf && i <= shelf + planks -> Some (Barricade { planks = i - shelf })
     | i when i > tracks && i <= tracks + freshest -> Some (Tracks { freshness = i - tracks })
@@ -235,6 +249,19 @@ include (struct
     List.nth_opt (None :: all)
   ;;
 
+  let[@zero_alloc] int_of_flare = function
+    | No_flare -> 0
+    | Kept -> 1
+    | In_range -> 2
+  ;;
+
+  let flare_of_int = List.nth_opt [ No_flare; Kept; In_range ]
+
+  (* Of someone. A zombie has the first bit, and a blind one both. *)
+  let human = 0
+  let zombie = 1
+  let blind_zombie = 3
+
   (* A view while it is made or read. *)
   type draft =
     { mutable on_floor : int;
@@ -248,6 +275,7 @@ include (struct
       mutable seconds_left : int;
       mutable catches : int;
       mutable countdown : int;
+      mutable flare : int;
       mutable noise : int;
       mutable scent : int;
       (* The cell where they are. In the middle, there are none. *)
@@ -255,7 +283,7 @@ include (struct
       mutable task : int;
       (* The tile of each cell, row by row, after [margin] that are never seen. *)
       ground : Bytes.t;
-      (* The cell of each, times 2, and 1 more for zombies. *)
+      (* The cell of each, times 4, and who they are. *)
       people : Bytes.t;
       mutable count : int
     }
@@ -314,6 +342,7 @@ include (struct
       draft.seconds_left <- Bits.bits bits ~count:16 draft.seconds_left;
       draft.catches <- Bits.number bits draft.catches;
       draft.countdown <- Bits.number bits draft.countdown;
+      draft.flare <- Bits.number bits draft.flare;
       draft.noise <- Bits.number bits draft.noise;
       draft.scent <- Bits.number bits draft.scent;
       draft.stairs
@@ -392,13 +421,19 @@ include (struct
       if Bits.bool bits (i < draft.count)
       then (
         let known = if i < draft.count then Bytes.get_uint16_ne draft.people (2 * i) else 0 in
-        let is_zombie = Bits.bool bits (known land 1 = 1) in
+        let who =
+          if not (Bits.bool bits (known land 1 = 1))
+          then human
+          else if Bits.bool bits (known land 2 = 2)
+          then blind_zombie
+          else zombie
+        in
         let cell =
-          if Bits.bool bits (known / 2 <> middle)
-          then Bits.bits bits ~count:9 (known / 2)
+          if Bits.bool bits (known / 4 <> middle)
+          then Bits.bits bits ~count:9 (known / 4)
           else middle
         in
-        Bytes.set_uint16_ne draft.people (2 * i) ((2 * cell) + Bool.to_int is_zombie);
+        Bytes.set_uint16_ne draft.people (2 * i) ((4 * cell) + who);
         draft.count <- Int.max draft.count (i + 1);
         people bits draft (i + 1))
     ;;
@@ -452,15 +487,20 @@ include (struct
       then Some tiles
       else (
         let someone = Bytes.get_uint16_ne draft.people (2 * i) in
-        let* () = is_cell (someone / 2) in
-        let tile = if someone land 1 = 1 then Zombie else Human in
-        people (i - 1) ((x_of_cell (someone / 2), y_of_cell (someone / 2), tile) :: tiles))
+        let cell = someone / 4
+        and who = someone mod 4 in
+        let* () = is_cell cell in
+        let tile =
+          if who = human then Human else if who = zombie then Zombie else Blind_zombie
+        in
+        people (i - 1) ((x_of_cell cell, y_of_cell cell, tile) :: tiles))
     in
     let* people = people (draft.count - 1) [] in
     let* tiles = grounds (cells - 1) people in
     let* under = tile_of_int (get draft middle) in
     let* noise = noise_of_int draft.noise in
     let* scent = scent_of_int draft.scent in
+    let* flare = flare_of_int draft.flare in
     let* task = Repair.decode_task draft.task in
     let* () = is_cell draft.stairs in
     let* () = if draft.danger <= max_danger then Some () else None in
@@ -485,6 +525,7 @@ include (struct
         under;
         catches = draft.catches;
         countdown = draft.countdown;
+        flare;
         task
       }
     in
@@ -514,6 +555,7 @@ include (struct
       draft.seconds_left <- 0;
       draft.catches <- 0;
       draft.countdown <- 0;
+      draft.flare <- 0;
       draft.noise <- 0;
       draft.scent <- 0;
       draft.stairs <- middle;
@@ -527,8 +569,8 @@ include (struct
       let bytes = Bytes.create (headroom + max_length) in
       let draft =
         { on_floor = 0; is_elsewhere = true; first = 0; second = 0; is_watching = false;
-          needed = 0; danger = 0; seconds_left = 0; catches = 0; countdown = 0; noise = 0;
-          scent = 0; stairs = middle; task = 0; ground = Bytes.create (margin + cells);
+          needed = 0; danger = 0; seconds_left = 0; catches = 0; countdown = 0; flare = 0;
+          noise = 0; scent = 0; stairs = middle; task = 0; ground = Bytes.create (margin + cells);
           people = Bytes.create (2 * cells); count = 0
         }
       in
@@ -573,6 +615,7 @@ include (struct
       t.draft.stairs <- cell ~x ~y
     ;;
 
+    let[@zero_alloc] set_flare t flare = t.draft.flare <- int_of_flare flare
     let[@zero_alloc] set_task t i = t.draft.task <- i
 
     let[@zero_alloc] set_elsewhere t ~seed ~place =
@@ -596,19 +639,20 @@ include (struct
       set t.draft (cell ~x ~y) tile
     ;;
 
-    let[@zero_alloc] add_someone t ~x ~y ~is_zombie =
+    let[@zero_alloc] add_someone t ~x ~y who =
       let draft = t.draft in
       if not (is_near ~x ~y && draft.count < cells) then invalid_arg "View.Builder.add";
       Bytes.set_uint16_ne
         draft.people
         (2 * draft.count)
-        ((2 * cell ~x ~y) + Bool.to_int is_zombie);
+        ((4 * cell ~x ~y) + who);
       draft.count <- draft.count + 1
     ;;
 
     let[@zero_alloc] add t ~x ~y = function
-      | Human -> add_someone t ~x ~y ~is_zombie:false
-      | Zombie -> add_someone t ~x ~y ~is_zombie:true
+      | Human -> add_someone t ~x ~y human
+      | Zombie -> add_someone t ~x ~y zombie
+      | Blind_zombie -> add_someone t ~x ~y blind_zombie
       | tile -> add_ground t ~x ~y (int_of_tile tile)
     ;;
 
@@ -680,7 +724,8 @@ sig
     val create : unit -> t
 
     (** Unless set, the motion is [Elsewhere] with only zeros, the status is to play on the
-        floor with no time left, and there is no noise, no scent, no stairs and no task. *)
+        floor with no time left, and there is no flare, no noise, no scent, no stairs and no
+        task. *)
     val start : t -> floor:int -> unit [@@zero_alloc]
 
     val set_elsewhere : t -> seed:int -> place:int -> unit [@@zero_alloc]
@@ -697,6 +742,7 @@ sig
       -> unit
     [@@zero_alloc]
 
+    val set_flare : t -> flare -> unit [@@zero_alloc]
     val set_noise : t -> way -> dx:int -> dy:int -> unit [@@zero_alloc]
 
     (** From how many cells away it comes. *)

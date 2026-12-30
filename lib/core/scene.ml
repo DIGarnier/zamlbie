@@ -15,6 +15,8 @@ type ground =
   | Exit_closed
   | Exit_open
   | Daylight
+  | Fuse_light
+  | Flare_light
   | Shelf
   | Barricade of { planks : int }
   | Tracks of { freshness : int }
@@ -22,6 +24,7 @@ type ground =
 (** Positions are relative to the player, where they are now. *)
 type character =
   { role : Game.role;
+    is_blind : bool;  (** Only zombies are. *)
     x : int;
     y : int;
     (* Where they were in the scene before. The same as [x] and [y] if they did not move,
@@ -104,7 +107,7 @@ include (struct
      character at most. *)
   let trace ~(old : (int * int, Game.role) Hashtbl.t) characters =
     let taken_by = Hashtbl.create 16 in
-    let origins { x; y; role; _ } =
+    let origins ({ x; y; role; _ } : character) =
       let was who from = Hashtbl.find_opt old from = Some who in
       (* Nobody is ever cured. *)
       let could_be_there from = was role from || was Game.Human from in
@@ -145,7 +148,7 @@ include (struct
 
   (* People are not part of the ground. *)
   let ground_of_tile : View.tile -> ground = function
-    | Floor | Human | Zombie -> Floor
+    | Floor | Human | Zombie | Blind_zombie -> Floor
     | Wall -> Wall
     | Glass -> Glass
     | Stairs_up -> Stairs_up
@@ -154,6 +157,8 @@ include (struct
     | Exit_closed -> Exit_closed
     | Exit_open -> Exit_open
     | Daylight -> Daylight
+    | Fuse_light -> Fuse_light
+    | Flare_light -> Flare_light
     | Shelf -> Shelf
     | Barricade { planks } -> Barricade { planks }
     | Tracks { freshness } -> Tracks { freshness }
@@ -172,7 +177,7 @@ include (struct
     every_ground grounds ~f:(fun ~x ~y ground ->
       let ground =
         match ground with
-        | Tracks _ -> Floor
+        | Tracks _ | Fuse_light | Flare_light -> Floor
         | ground -> ground
       in
       memory := Memory.add (Spot.make ~floor ~x:(at_x + x) ~y:(at_y + y)) ground !memory);
@@ -189,8 +194,9 @@ include (struct
       then (
         let i = index ~x ~y in
         match tile with
-        | Human -> people.(i) <- Some Game.Human
-        | Zombie -> people.(i) <- Some Zombie
+        | Human -> people.(i) <- Some (Game.Human, false)
+        | Zombie -> people.(i) <- Some (Zombie, false)
+        | Blind_zombie -> people.(i) <- Some (Zombie, true)
         | tile -> grounds.(i) <- Some (ground_of_tile tile)));
     grounds.(index ~x:0 ~y:0) <- Some (ground_of_tile (View.status view).under);
     let grounds = Iarray.of_array grounds in
@@ -203,7 +209,8 @@ include (struct
                 let x = column - reach
                 and y = row - reach in
                 match people.(index ~x ~y) with
-                | Some role -> [ { role; x; y; from_x = x; from_y = y } ]
+                | Some (role, is_blind) ->
+                  [ { role; is_blind; x; y; from_x = x; from_y = y } ]
                 | None -> []))))
     in
     let characters =
@@ -326,7 +333,7 @@ include (struct
     match List.find_opt (fun { x; y; _ } -> x = 0 && y = 0) t.characters with
     | Some player -> player
     (* Every view has its player, but it comes from the network. *)
-    | None -> { role = Human; x = 0; y = 0; from_x = 0; from_y = 0 }
+    | None -> { role = Human; is_blind = false; x = 0; y = 0; from_x = 0; from_y = 0 }
   ;;
 end :
 sig

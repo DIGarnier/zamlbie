@@ -78,6 +78,7 @@ let player = 0
 let game repair () =
   Game.make_unsafe
     ~seed:7
+    ~have_flares:false
     (rules repair)
     level
     [ { id = player; role = Human; pos = start };

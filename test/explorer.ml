@@ -14,7 +14,7 @@ let next ~rng scene : Game.move option =
   let around (x, y) = List.map (fun (move, dx, dy) -> (move, (x + dx, y + dy))) steps in
   let is_free cell =
     match known cell with
-    | Some (Scene.Floor | Daylight | Shelf | Barricade _ | Tracks _) -> true
+    | Some (Scene.Floor | Daylight | Fuse_light | Flare_light | Shelf | Barricade _ | Tracks _) -> true
     | Some (Exit_open | Stairs_up | Stairs_down | Wall | Glass | Generator _ | Exit_closed)
     | None -> false
   in

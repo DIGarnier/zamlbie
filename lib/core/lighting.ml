@@ -114,9 +114,8 @@ include (struct
     done
   ;;
 
-  let add_glows t scene =
-    let glow ~channel ~strength ~x ~y =
-      let fades = 0.09 in
+  let add_glows t scene ~time =
+    let glow ~fades ~channel ~strength ~x ~y =
       spread t ~channel ~x:(float x) ~y:(float y) ~reach:(strength /. fades) (fun ~dx ~dy ->
         let far = Float.hypot (Unboxed.to_float dx) (Unboxed.to_float dy) in
         Unboxed.float (strength -. (fades *. far)))
@@ -125,8 +124,14 @@ include (struct
       for x = -Scene.reach to Scene.reach do
         match Scene.ground scene ~x ~y with
         | Some (Generator { lamps }) when Sides.works lamps ->
-          glow ~channel:1 ~strength:0.3 ~x ~y
-        | Some Exit_open -> glow ~channel:2 ~strength:0.15 ~x ~y
+          glow ~fades:0.09 ~channel:1 ~strength:0.3 ~x ~y
+        | Some Exit_open -> glow ~fades:0.09 ~channel:2 ~strength:0.15 ~x ~y
+        | Some Fuse_light ->
+          glow ~fades:0.2 ~channel:1 ~strength:(0.1 +. (0.25 *. Glow.blink ~time)) ~x ~y
+        | Some Flare_light ->
+          let flicker = Glow.flicker ~time in
+          glow ~fades:0.3 ~channel:0 ~strength:(1.1 +. (0.3 *. flicker)) ~x ~y;
+          glow ~fades:0.2 ~channel:2 ~strength:(0.3 +. (0.15 *. flicker)) ~x ~y
         | Some _ | None -> ()
       done
     done
@@ -150,7 +155,7 @@ include (struct
   let update t scene ~time ~player =
     start t ~player;
     add_tubes t scene ~time;
-    add_glows t scene;
+    add_glows t scene ~time;
     turn_alarm t scene ~time
   ;;
 

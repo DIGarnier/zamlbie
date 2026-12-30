@@ -297,7 +297,7 @@ include (struct
     shows y ~height:from_front || shows (y + 1) ~height:(from_front + cell_height)
   ;;
 
-  let draw_character t ~progress ({ role; x; y; _ } as character : Scene.character) =
+  let draw_character t ~progress ({ role; is_blind; x; y; _ } as character : Scene.character) =
     let is_player = x = 0 && y = 0 in
     let #(at_x, at_y) = on_the_way ~progress character in
     let left = pixels_across at_x
@@ -331,7 +331,7 @@ include (struct
         (Light.scale brightness color) [@nontail]
     in
     Person.draw_marker ~is_player (fun pixel -> paint ~is_solid:true pixel);
-    Person.draw role ~is_player (fun pixel -> paint ~is_solid:false pixel) [@nontail]
+    Person.draw role ~is_blind ~is_player (fun pixel -> paint ~is_solid:false pixel) [@nontail]
   ;;
 
   let draw_stairs t scene ~age ~time =
@@ -396,6 +396,7 @@ include (struct
         characters
     done;
     draw_stairs t scene ~age ~time;
+    Glow.draw_blindness t.canvas scene ~time;
     Glow.draw_heartbeat t.canvas scene ~age ~time;
     Glow.draw_scents t.canvas scene ~age ~time
   ;;

@@ -1074,9 +1074,9 @@ let test_memory () =
       View.iter view ~f:(fun ~x ~y tile ->
         let key = (px + x, py + y, z) in
         match tile with
-        | (Human | Zombie) when (x, y) = (0, 0) ->
+        | (Human | Zombie | Blind_zombie) when (x, y) = (0, 0) ->
           Hashtbl.replace known key (View.status view).under
-        | Human | Zombie -> ()
+        | Human | Zombie | Blind_zombie -> ()
         | Tracks _ -> Hashtbl.replace known key Floor
         | tile -> Hashtbl.replace known key tile);
       for y = -30 to 30 do
@@ -1084,7 +1084,9 @@ let test_memory () =
           let expected : Scene.ground option =
             match Hashtbl.find_opt known (px + x, py + y, z) with
             | None -> None
-            | Some (Floor | Human | Zombie | Tracks _) -> Some Floor
+            | Some
+                (Floor | Human | Zombie | Blind_zombie | Tracks _ | Fuse_light | Flare_light)
+              -> Some Floor
             | Some Wall -> Some Wall
             | Some Glass -> Some Glass
             | Some Stairs_up -> Some Stairs_up
