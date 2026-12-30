@@ -1947,7 +1947,8 @@ let test_flares () =
   in
   let canvas = Game.canvas () in
   let status game id = View.status (Option.get (Game.view game canvas id)) in
-  let action game id = News.action (Scene.of_view (Option.get (Game.view game canvas id))) in
+  let scene game id = Scene.of_view (Option.get (Game.view game canvas id)) in
+  let action game id = News.action (scene game id) in
   let place game id = (Option.get (find game id)).pos in
   let step ?(acts = []) game moves =
     Game.step
@@ -1976,6 +1977,8 @@ let test_flares () =
   check "never for zombies" ((status game 2).flare = No_flare);
   let game = make [ close; camper; beside; outside ] in
   check "in range" ((status game 1).flare = Urgent && action game 1 = Some Throw_flare);
+  let stands_out game id = List.mem (News.Notice, "1 flare") (News.labels (scene game id)) in
+  check "it stands out" (stands_out game 1);
   check "not from upstairs"
     ((status (make [ { close with pos = { close.pos with z = 1 } } ]) 1).flare = Kept);
   check "not through glass" ((status (make [ player 1 Human 12 8 ]) 1).flare = Kept);
@@ -1989,6 +1992,7 @@ let test_flares () =
     (fun id ->
       let is_there = (status by_panel id).task <> No_task in
       check "the panel first" (action by_panel id = Some (if is_there then Open_panel else Throw_flare));
+      check "it only stands out then" (stands_out by_panel id <> is_there);
       check "nor both" ((step ~acts:[ id ] by_panel []).flares = [] = is_there);
       (* Unless a zombie comes. *)
       let { Level.x; y; _ } = place by_panel id in

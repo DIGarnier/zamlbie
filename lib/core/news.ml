@@ -194,6 +194,8 @@ let advice scene =
      | Some (By_stairs_up, _) -> Some "You smell a human upstairs"
      | Some (By_stairs_down, _) -> Some "You smell a human downstairs"
      | None when Option.is_none action -> Some (Printf.sprintf "Lunge in %d s" countdown)
+     | None when is_near scene sides ~what:(( = ) Scene.Daylight) ->
+       Some "Daylight keeps you out"
      | None -> Some "SPACE lunges")
   | Playing, Human, Some Pull_breaker ->
     Some
@@ -202,7 +204,7 @@ let advice scene =
        | Breaker (Theirs _) -> "Someone else is pulling it"
        | Breaker Idle | Panel _ | No_task -> "SPACE pulls the breaker")
   | Playing, Human, Some Open_panel -> Some "SPACE opens the panel"
-  | Playing, Human, Some (Drop_shelf | Lunge) -> Some "SPACE drops shelf"
+  | Playing, Human, Some (Drop_shelf | Lunge) -> Some "SPACE blocks zombies"
   | Playing, Human, Some Throw_flare when needed = 0 -> Some "SPACE lights up the exit"
   | Playing, Human, Some Throw_flare -> Some "SPACE throws your flare"
   | Playing, Human, None ->
@@ -246,8 +248,10 @@ let labels scene =
     @
       (match flare with
        | No_flare -> []
-       | Kept -> [ (Plain, "1 flare") ]
-       | In_range | Urgent -> [ (Notice, "1 flare") ])
+       | Kept | In_range | Urgent ->
+         (* It stands out when the space bar is for it. *)
+         let tone = if action scene = Some Throw_flare then Notice else Plain in
+         [ (tone, "1 flare") ])
   | Playing, Zombie ->
     [ time; (Danger, "Zombie"); floor;
       (if needed = 0 then (Danger, "Exits open") else (Plain, Printf.sprintf "%d to fix" needed))

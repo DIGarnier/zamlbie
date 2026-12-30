@@ -69,14 +69,28 @@ open struct
     |]
   ;;
 
-  (* A rack of jars, as high. *)
-  let shelf =
+  (* A rack of jars that leaves the way open: from the side when it stands by a doorway that
+     goes up and down, and against the wall behind for the others. *)
+  let shelf_from_the_side = [| "wwwww"; "wojJw"; "wojJw"; "wwwww"; "wocCw"; "wocCw"; "DDDDD" |]
+
+  (* As high as the other, it would hide more than a wall. *)
+  let low_shelf_behind = [| "wwwwwwwwwwww"; "wojJocCojJow"; "DDDDDDDDDDDD" |]
+
+  let shelf_behind =
     [| "wwwwwwwwwwww";
        "wojJocCojJow";
        "wojJocCojJow";
        "wwwwwwwwwwww";
        "wocCojJocCow";
-       "wocCojJocCow"
+       "DDDDDDDDDDDD"
+    |]
+  ;;
+
+  (* Once it has fallen, right across. There is less and less of it as zombies break it. *)
+  let fallen_shelf =
+    [| [| "ww....j..Cww"; "DwwC.wwJ.wwD"; "DDDDDwwDDDDD" |];
+       [| "www......jww"; "wojwww.wwwCw"; "wwwwocCwojww"; "DDDwwwwwwDDD" |];
+       [| "wwww........"; "wojJwwww...."; "wwwwocCowwww"; "wcCowwwojJow"; "DwwwwocCwwww"; "DDDDDwwwwwDD" |]
     |]
   ;;
 
@@ -195,10 +209,12 @@ let most_in_front = 3
 (** How high are the things that nobody should hide, in pixels from the front of their
     cell. *)
 let height_of_thing = function
-  | Some (Scene.Stairs_down | Barricade _ | Tracks _) -> cell_height
+  | Some (Scene.Stairs_down | Tracks _) -> cell_height
+  | Some (Barricade { planks }) ->
+    Int.max cell_height (Array.length fallen_shelf.(planks - 1))
   | Some Stairs_up -> Array.length stairs_up
   | Some (Generator _) -> Array.length generator
-  | Some Shelf -> Array.length shelf
+  | Some Shelf -> Array.length shelf_behind + cell_height - 1
   | Some (Exit_closed | Exit_open) -> Array.length open_door
   | Some (Floor | Daylight | Fuse_light | Flare_light | Wall | Glass) | None -> 0
 ;;
@@ -608,37 +624,33 @@ include (struct
     done
   ;;
 
-  (* Against the side, as one can walk past it. Racks side by side are a single one. *)
   let draw_shelf { known; _ } ~x ~y (paint @ local) =
-    let is_shelf dx = Cells.get known ~x:(x + dx) ~y = Some Scene.Shelf in
-    let left = is_shelf (-1)
-    and right = is_shelf 1
-    and rows = Array.length shelf in
-    for row = 0 to rows - 1 do
-      for dx = 0 to cell_width - 1 do
-        let is_joined = (dx = 0 && left) || (dx = cell_width - 1 && right) in
-        let color = ink shelf.(row).[if is_joined then 1 else dx] in
-        let dy = cell_height - rows + row in
-        paint #{ dx; dy; plan = whole; least = 55; opacity = #1.; color }
-      done
-    done
+    let left = is_solid (Cells.get known ~x:(x - 1) ~y)
+    and right = is_solid (Cells.get known ~x:(x + 1) ~y)
+    and has_wall_behind = Cells.get known ~x ~y:(y - 1) = Some Scene.Wall in
+    let rack, first, last_row =
+      if left || right
+      then (
+        let wide = String.length shelf_from_the_side.(0) in
+        (shelf_from_the_side, (if left then 0 else cell_width - wide), cell_height - 1))
+      else ((if has_wall_behind then shelf_behind else low_shelf_behind), 0, 0)
+    in
+    draw_pattern
+      (fun #{ dx; dy; plan; least; opacity; color } ->
+        paint #{ dx = first + dx; dy = dy - (cell_height - 1) + last_row; plan; least; opacity; color })
+      ~least:55
+      rack [@nontail]
   ;;
 
-  (* One row for each plank that is left, over what was in the jars. *)
+  (* Over what was in the jars. *)
   let draw_barricade (paint @ local) ~planks =
     for dy = 0 to cell_height - 1 do
       for dx = 0 to cell_width - 1 do
-        let least = 75 in
-        if dy < planks
-        then (
-          let shade = if ((dx / 2) + dy) mod 3 = 0 then 0.6 else 1. in
-          let color = Light.scale shade (steel ()) in
-          paint #{ dx; dy; plan = whole; least; opacity = #1.; color })
-        else (
-          let color = Light.scale 0.7 (spilled ()) in
-          paint #{ dx; dy; plan = whole; least; opacity = #0.8; color })
+        let color = Light.scale 0.7 (spilled ()) in
+        paint #{ dx; dy; plan = whole; least = 75; opacity = #0.8; color }
       done
-    done
+    done;
+    draw_pattern paint ~least:75 fallen_shelf.(planks - 1)
   ;;
 
   let draw_exit { known; _ } ~x ~y (paint @ local) ~leads_out =

@@ -141,9 +141,11 @@ include (struct
     has_flare
   ;;
 
-  (* It hardly shows in the light of a flare. *)
+  (* It hardly shows in the light of a flare, and gives way when the edges of the screen are red
+     too: those tell how near zombies are. *)
   let turn_alarm t scene ~time ~has_flare =
-    let strength = if has_flare then 0.25 else 1. in
+    let calm = 1. -. (0.2 *. float (Scene.status scene).danger) in
+    let strength = if has_flare then 0.25 else calm in
     let #(at_x, _) = Scene.place scene ~x:0 ~y:0 in
     for i = 0 to side - 1 do
       Unboxed.Small_array.set

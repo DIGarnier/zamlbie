@@ -175,7 +175,7 @@ let explain step ~(repair : Game_t.repair) ~has_fingers ~can_act ~is_open =
     Repair.explain repair ~has_fingers ~is_open
   | Drop_shelf when not can_act -> "Stand right beside the green shelf"
   | Drop_shelf ->
-    with_ ~keys:"SPACE" ~fingers:"DROP"
+    with_ ~keys:"SPACE" ~fingers:"BLOCK"
     ^ " makes this shelf fall. It stops zombies, but not you"
   | Go_down -> "The exits are on floor 1: walk onto the stairs"
   | Throw_flare when not can_act -> "A zombie guards the exit. Go closer to the exit"

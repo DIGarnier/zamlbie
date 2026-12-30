@@ -331,6 +331,12 @@ open struct
   (* The button is for fingers: they only need it to get in and out. *)
   let act t = press t (if Board.is_open t.board then Quit else Act)
 
+  (* Even from inside a panel. *)
+  let throw t =
+    if Board.is_open t.board then press t Quit;
+    obey t Act
+  ;;
+
   (* Players lean where they are about to go, as the server only moves them once in a while:
      they see at once that they were heard. *)
   let leans t =
@@ -395,6 +401,7 @@ open struct
       Page.on_leave (fun () -> go_home t);
       Page.on_ready (fun () -> obey t Ready);
       Page.on_act (fun () -> act t);
+      Page.on_throw (fun () -> throw t);
       Page.on_plan ~pull:(fun () -> press t Act) ~press:(touch t);
       Page.on_lesson ~learn:(fun () -> learn t) ~go_on:(fun () -> go_on t);
       Page.on_copy ();

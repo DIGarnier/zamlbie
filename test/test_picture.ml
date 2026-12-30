@@ -254,7 +254,7 @@ let test_see_through () =
   (* How many of its pixels make a difference, at least. *)
   let things =
     [ (generator 0, 32); (working, 32); (Stairs_up, 20); (Stairs_down, 20);
-      (Shelf, 32); (Barricade { planks = View.planks }, 20)
+      (Shelf, 20); (Barricade { planks = View.planks }, 20)
     ]
   in
   List.iter
@@ -1322,6 +1322,7 @@ let test_news () =
   check "smell downstairs" (smell By_stairs_down = Some "You smell a human downstairs");
   check "breaking" (has "Breaking" (advice Zombie barricade) && advice Human barricade = None);
   check "light" (has "Safe" (advice ~under:Daylight Human []));
+  check "not for zombies" (has "keeps you out" (advice Zombie (at_side Daylight)));
   let zombie = cells ~around:[] View.Zombie in
   let noise way = News.noise (Scene.of_view (view ~noise:way zombie)) in
   check "what they heard" (noise (Straight, -1, 0) = Some ("Noise ←", (-1, 0)));
@@ -1346,7 +1347,7 @@ let test_news () =
   in
   is
     "human"
-    "12:34 HUMAN, floor 1 | Repair 4 generators | SPACE drops shelf"
+    "12:34 HUMAN, floor 1 | Repair 4 generators | SPACE blocks zombies"
     (line Human (at_side Shelf));
   is
     "zombie"

@@ -193,6 +193,17 @@ let on_act f =
     Js._false)
 ;;
 
+(** They touch the label of their flare, when there is a use for it. *)
+let on_throw f =
+  (find "status")##.onpointerdown
+  := Dom_html.handler (fun event ->
+    let is_flare (label : Dom_html.element Js.t) =
+      label##.className = Js.string (tape Notice)
+    in
+    if Js.Opt.case event##.target (fun () -> false) is_flare then f ();
+    Js._false)
+;;
+
 let show_home ?(notice = "") () =
   Backdrop.show Title;
   go_to Home;
@@ -319,7 +330,7 @@ let show_status scene =
   := (match action with
       | Some Pull_breaker -> "Pull"
       | Some Open_panel -> "Open"
-      | Some Drop_shelf -> "Drop"
+      | Some Drop_shelf -> "Block"
       | Some Throw_flare -> "Flare"
       | Some Lunge -> "Lunge"
       | None -> "Act");
@@ -373,7 +384,7 @@ open struct
     in
     Printf.sprintf
       {|<p class="lines"><span class="tape">%s</span></p><div class="tiles">%s%s</div><p class="lines"><span class="tape yellow">%s</span></p>|}
-      (if Panel.is_solved panel then "It works!" else Panel.title panel)
+      (if Panel.is_solved panel then "This side works!" else Panel.title panel)
       (String.concat "" (List.init Puzzle.cells cell))
       (if Panel.has_source panel then {|<span class="end"></span>|} else "")
       (if has_fingers () then "Tap, or walk away" else "Hold SPACE to get out")

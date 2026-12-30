@@ -67,7 +67,7 @@ open struct
   ;;
 
   let draw_panel display ~left ~top { Board.panel; cursor } =
-    write display ~x:(left + 1) ~y:top ~ink:light ~paper:steel (if Panel.is_solved panel then "It works!" else Panel.title panel);
+    write display ~x:(left + 1) ~y:top ~ink:light ~paper:steel (if Panel.is_solved panel then "This side works!" else Panel.title panel);
     for i = 0 to Puzzle.cells - 1 do
       draw_cell
         display
