@@ -6,9 +6,16 @@ open struct
      four pixels that are in the same one have more. Zombies raise their arms. *)
   let human = [| "..hhhh.."; "..ssss.."; ".tttttt."; "tttTTttt"; "..bbbb.."; "..b..b.." |]
   let zombie = [| "..gggg.."; "g.egge.g"; "g.gggg.g"; "ttqqqqtt"; ".tqqqqt."; "..d..d.." |]
-  let pattern : Game.role -> string array = function
+
+  (* With their arms over their eyes. *)
+  let blind_zombie =
+    [| "..gggg.."; ".wwwwww."; ".gggggg."; "..qqqq.."; ".tqqqqt."; "..d..d.." |]
+  ;;
+
+  let pattern (role : Game.role) ~is_blind =
+    match role with
     | Human -> human
-    | Zombie -> zombie
+    | Zombie -> if is_blind then blind_zombie else zombie
   ;;
 
   let gold () = Light.rgb 250 206 70
@@ -35,6 +42,7 @@ open struct
     | 'g' -> Light.rgb 158 196 122
     | 'q' -> Light.rgb 170 14 20
     | 'e' -> Light.rgb 255 40 30
+    | 'w' -> Light.rgb 214 232 190
     | _ -> Light.rgb 38 34 38
   ;;
 end
@@ -61,8 +69,8 @@ let draw_marker ~is_player (paint @ local) =
   done
 ;;
 
-let draw role ~is_player (paint @ local) =
-  let pattern = pattern role in
+let draw role ~is_blind ~is_player (paint @ local) =
+  let pattern = pattern role ~is_blind in
   for row = 0 to Array.length pattern - 1 do
     let line = pattern.(row) in
     for column = 0 to String.length line - 1 do
@@ -88,7 +96,7 @@ let iter role ~is_player f =
         (fun x letter ->
           if letter <> '.' then f ~x ~y (Light.to_color (ink role ~is_player letter)))
         line)
-    (pattern role)
+    (pattern role ~is_blind:false)
 ;;
 
 (** For {!iter}, in pixels. *)

@@ -357,11 +357,11 @@ include (struct
     for y = -rows to rows do
       every_cell y (fun ground ~x ~column ~row ->
         if not (Tile.is_solid (Some ground)) then add Shaders.ground ~x ~y ~column ~row;
+        let add_light column = add Shaders.tracks ~x ~y ~column ~row:Sheet.rows in
         match Scene.ground scene ~x ~y with
-        | Some (Tracks { freshness }) ->
-          let column = Sheet.tracks ~freshness
-          and row = Sheet.rows in
-          add Shaders.tracks ~x ~y ~column ~row
+        | Some (Tracks { freshness }) -> add_light (Sheet.tracks ~freshness)
+        | Some Fuse_light -> add_light Sheet.fuse_light
+        | Some Flare_light -> add_light Sheet.flare_light
         | Some _ | None -> ())
     done;
     for y = -around_rows to around_rows do
@@ -372,7 +372,7 @@ include (struct
           | Wall | Glass -> add Shaders.solid_things ~x ~y ~column ~row
           | Generator _ | Shelf | Barricade _ | Exit_closed | Exit_open | Stairs_up ->
             add Shaders.things ~x ~y ~column ~row
-          | Floor | Stairs_down | Daylight | Tracks _ -> ());
+          | Floor | Stairs_down | Daylight | Fuse_light | Flare_light | Tracks _ -> ());
       row_ends.(y + around_rows) <- !count
     done;
     t.arrangement.wide <- wide;
@@ -408,7 +408,7 @@ include (struct
       let is_player = character.x = 0 && character.y = 0 in
       let x = float character.x +. late_x
       and shown = if is_new then Motion.progress motion ~now ~over:0.2 else 1.
-      and column = Sheet.person character.role ~is_player in
+      and column = Sheet.person character.role ~is_blind:character.is_blind ~is_player in
       add Shaders.marker ~x ~y:feet ~column ~shown;
       let x = if is_player then x +. t.lean_x else x
       and y = if is_player then feet +. t.lean_y else feet in

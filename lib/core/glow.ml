@@ -24,10 +24,10 @@ open struct
   let rise k ~low ~high = Unboxed.to_float (Noise.rise k ~low ~high)
   let blood () = Light.rgb 200 16 24
 
-  (* Covers the picture with red, as much as [amount] tells from 0 to 1. It is given where a
+  (* Covers the picture with a colour, as much as [amount] tells from 0 to 1. It is given where a
      place is, from -1 to 1 on both axes, and is the same for the two pixels that are side by
      side in a character: it is too blurred to tell. *)
-  let redden canvas (amount @ local) =
+  let cover canvas ~color (amount @ local) =
     let columns = Canvas.width canvas / 2
     and height = Canvas.height canvas in
     for y = 0 to height - 1 do
@@ -38,8 +38,8 @@ open struct
         if amount > 0.004
         then (
           let opacity = Float.min 0.95 amount in
-          Canvas.paint canvas ~x:(2 * column) ~y ~opacity (blood ());
-          Canvas.paint canvas ~x:((2 * column) + 1) ~y ~opacity (blood ()))
+          Canvas.paint canvas ~x:(2 * column) ~y ~opacity (color ());
+          Canvas.paint canvas ~x:((2 * column) + 1) ~y ~opacity (color ()))
       done
     done
   ;;
@@ -52,7 +52,7 @@ open struct
     and height = float (Canvas.height canvas) in
     if strength > 0.
     then
-      redden canvas (fun ~x ~y ->
+      cover canvas ~color:blood (fun ~x ~y ->
         let from_middle = Float.hypot x y in
         if from_middle <= 0.6
         then 0.
@@ -142,6 +142,27 @@ let heartbeat scene ~age ~time =
   #(strength, squeeze)
 ;;
 
+(** The light that a flare leaves in the eyes, or that burns before it, from 0 to 1. *)
+let flicker ~time = Noise.noise (9. *. time) 3.5 0.5
+
+(** How strongly the floor blinks before a flare lights. *)
+let blink ~time = 0.5 -. (0.5 *. Float.cos (time *. 2. *. Float.pi *. 2.5))
+
+(** The eyes of a blind zombie are still full of light. *)
+let draw_blindness canvas (scene : Scene.t) ~time =
+  if (Scene.player scene).is_blind
+  then
+    cover
+      canvas
+      ~color:(fun () -> Light.rgb 226 236 244)
+      (fun ~x ~y ->
+        let thick = cloud ((1.7 *. x) +. 5.) ((1.7 *. y) +. 5.) (0.4 *. time) in
+        let near_edge =
+          rise (Float.hypot x y +. (0.3 *. (thick -. 0.5))) ~low:0.05 ~high:0.75
+        in
+        0.85 *. near_edge)
+;;
+
 (** The scent of someone, that a zombie follows. *)
 let draw_scents canvas scene ~age ~time =
   scents scene ~age (fun ~strength arc -> draw_scent canvas ~time ~strength arc)
@@ -151,7 +172,7 @@ let draw_heartbeat canvas scene ~age ~time =
   let #(strength, squeeze) = heartbeat scene ~age ~time in
   if strength > 0.
   then
-    redden canvas (fun ~x ~y ->
+    cover canvas ~color:blood (fun ~x ~y ->
       let from_middle = Float.hypot x y in
       if from_middle <= 0.5
       then 0.

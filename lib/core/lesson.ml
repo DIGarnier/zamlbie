@@ -1,6 +1,6 @@
 (** A game for those who have never played: always the same, with one thing to do after the
     other. A zombie walks along behind a glass wall, and the exit is downstairs, as in all
-    games. *)
+    games. Another one guards it, but doesn't move. *)
 
 open struct
   let upstairs =
@@ -19,7 +19,7 @@ open struct
     [| "###########E######";
        "########.........#";
        "########.........#";
-       "########.......^.#";
+       "########...Z...^.#";
        "########.........#";
        "########.........#";
        "##################";
@@ -45,15 +45,17 @@ open struct
       | _ -> Empty)
   ;;
 
-  let find letter : Level.pos =
-    let y = Option.get (Array.find_index (fun row -> String.contains row letter) upstairs) in
-    { x = String.index upstairs.(y) letter; y; z = 1 }
+  let find ?(z = 1) letter : Level.pos =
+    let rows = storeys.(z) in
+    let y = Option.get (Array.find_index (fun row -> String.contains row letter) rows) in
+    { x = String.index rows.(y) letter; y; z }
   ;;
 
   let start = find '@'
   and door = find 'S'
 
   let zombie = 1
+  let guard = 2
 end
 
 let rules repair =
@@ -78,10 +80,12 @@ let player = 0
 let game repair () =
   Game.make_unsafe
     ~seed:7
+    ~have_flares:false
     (rules repair)
     level
     [ { id = player; role = Human; pos = start };
-      { id = zombie; role = Zombie; pos = find 'Z' }
+      { id = zombie; role = Zombie; pos = find 'Z' };
+      { id = guard; role = Zombie; pos = find ~z:0 'Z' }
     ]
 ;;
 
@@ -93,10 +97,10 @@ open struct
   ;;
 end
 
-(** Where the zombie goes: as close as the glass lets it. *)
+(** Where zombies go. The first one stays as close as the glass lets it. *)
 let zombie_moves game id : Game.move option =
   match (place game player, place game id) with
-  | Some human, Some pos when id <> player ->
+  | Some human, Some pos when id = zombie ->
     Some (if human.x > pos.x then `Right else if human.x < pos.x then `Left else `Down)
   | _ -> None
 ;;
@@ -108,9 +112,13 @@ type step =
   | Repair
   | Drop_shelf
   | Go_down
+  | Throw_flare
+  | Wait_for_light
   | Get_out
 
-let steps = [ Walk; Go_to_generator; Repair; Drop_shelf; Go_down; Get_out ]
+let steps =
+  [ Walk; Go_to_generator; Repair; Drop_shelf; Go_down; Throw_flare; Wait_for_light; Get_out ]
+;;
 
 let step (game : Game.t) =
   let pos = Option.value (place game player) ~default:start in
@@ -118,7 +126,12 @@ let step (game : Game.t) =
   then (
     let is_standing (shelf : Game.shelf) = shelf.state = Standing in
     if pos.z < start.z
-    then Get_out
+    then
+      if List.mem player game.with_flare
+      then Throw_flare
+      else if List.exists (fun (flare : Game.flare) -> flare.lights_at > game.ticks) game.flares
+      then Wait_for_light
+      else Get_out
     else if pos.x <= door.x && Iarray.exists is_standing game.shelves
     then Drop_shelf
     else Go_down)
@@ -131,6 +144,15 @@ let step (game : Game.t) =
   else if abs (pos.x - start.x) + abs (pos.y - start.y) >= 2
   then Go_to_generator
   else Walk
+;;
+
+(** They only get their flare in front of the zombie it is for, and another one if they waited
+    until it could see again. *)
+let help (game : Game.t) =
+  match place game player with
+  | Some { z; _ } when z < start.z && game.flares = [] && not (Game.is_blind game guard) ->
+    Game.give_flare game player
+  | Some _ | None -> game
 ;;
 
 (** What to tell the player, whether they have a keyboard or only their fingers. [can_act] is
@@ -151,10 +173,15 @@ let explain step ~(repair : Game_t.repair) ~has_fingers ~can_act ~is_open =
      | #Panel.kind -> "It has a panel above and one below. Stand right there")
   | Repair ->
     Repair.explain repair ~has_fingers ~is_open
+  | Drop_shelf when not can_act -> "Stand right beside the green shelf"
   | Drop_shelf ->
     with_ ~keys:"SPACE" ~fingers:"DROP"
-    ^ " by the shelf makes it fall. It stops zombies, but not you"
+    ^ " makes this shelf fall. It stops zombies, but not you"
   | Go_down -> "The exits are on floor 1: walk onto the stairs"
-  | Get_out ->
-    "Run for the daylight!"
+  | Throw_flare when not can_act -> "A zombie guards the exit. Go closer to the exit"
+  | Throw_flare ->
+    "A zombie guards the exit. "
+    ^ with_ ~keys:"SPACE throws your flare there" ~fingers:"FLARE throws your flare there"
+  | Wait_for_light -> "Wait! Zombies in the orange go blind when it lights"
+  | Get_out -> "It is blind and can't catch you. Run for the daylight!"
 ;;

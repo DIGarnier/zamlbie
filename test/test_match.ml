@@ -37,7 +37,7 @@ let cells view =
 
 let role view =
   match List.find (fun (x, y, _) -> (x, y) = (0, 0)) (cells view) with
-  | _, _, View.Zombie -> Game.Zombie
+  | _, _, (View.Zombie | Blind_zombie) -> Game.Zombie
   | _ -> Human
 ;;
 

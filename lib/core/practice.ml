@@ -7,6 +7,8 @@ include (struct
       new_game : unit -> Game.t;
       (* Where those who aren't the player go. *)
       others : Game.t -> int -> Game.move option;
+      (* What changes besides the rules. *)
+      help : Game.t -> Game.t;
       canvas : Game.canvas;
       mutable game : Game.t;
       mutable shown : Protocol.playing Protocol.event;
@@ -48,11 +50,11 @@ include (struct
            }
   ;;
 
-  let play ~others rules new_game =
+  let play ~others ?(help = Fun.id) rules new_game =
     let game = new_game ()
     and canvas = Game.canvas () in
     let t =
-      { rules; new_game; others; canvas; game; shown = Waiting nobody; place = None; ticks = 0; round = 1;
+      { rules; new_game; others; help; canvas; game; shown = Waiting nobody; place = None; ticks = 0; round = 1;
         points = 0; move = None; acts = false; panel = None }
     in
     show t;
@@ -64,7 +66,7 @@ include (struct
   ;;
 
   let start_lesson repair =
-    play ~others:Lesson.zombie_moves (Lesson.rules repair) (Lesson.game repair)
+    play ~others:Lesson.zombie_moves ~help:Lesson.help (Lesson.rules repair) (Lesson.game repair)
   let lesson t = Lesson.step t.game
 
   let now t = t.shown
@@ -85,7 +87,8 @@ include (struct
       let elapsed = float t.ticks *. (Rules.config t.rules).tick_delta in
       let is_player id = id = player in
       t.game
-      <- Game.step
+      <- t.help
+         @@ Game.step
            t.game
            ~moves:(fun id -> if is_player id then move else t.others t.game id)
            ~acts:(fun id -> is_player id && acts)

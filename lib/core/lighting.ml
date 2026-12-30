@@ -114,9 +114,10 @@ include (struct
     done
   ;;
 
-  let add_glows t scene =
-    let glow ~channel ~strength ~x ~y =
-      let fades = 0.09 in
+  (* Whether a flare shines in sight. *)
+  let add_glows t scene ~time =
+    let mutable has_flare = false in
+    let glow ~fades ~channel ~strength ~x ~y =
       spread t ~channel ~x:(float x) ~y:(float y) ~reach:(strength /. fades) (fun ~dx ~dy ->
         let far = Float.hypot (Unboxed.to_float dx) (Unboxed.to_float dy) in
         Unboxed.float (strength -. (fades *. far)))
@@ -125,14 +126,24 @@ include (struct
       for x = -Scene.reach to Scene.reach do
         match Scene.ground scene ~x ~y with
         | Some (Generator { lamps }) when Sides.works lamps ->
-          glow ~channel:1 ~strength:0.3 ~x ~y
-        | Some Exit_open -> glow ~channel:2 ~strength:0.15 ~x ~y
+          glow ~fades:0.09 ~channel:1 ~strength:0.3 ~x ~y
+        | Some Exit_open -> glow ~fades:0.09 ~channel:2 ~strength:0.15 ~x ~y
+        | Some Fuse_light ->
+          glow ~fades:0.2 ~channel:1 ~strength:(0.1 +. (0.25 *. Glow.blink ~time)) ~x ~y
+        | Some Flare_light ->
+          has_flare <- true;
+          let flicker = Glow.flicker ~time in
+          glow ~fades:0.3 ~channel:0 ~strength:(1.1 +. (0.3 *. flicker)) ~x ~y;
+          glow ~fades:0.2 ~channel:2 ~strength:(0.3 +. (0.15 *. flicker)) ~x ~y
         | Some _ | None -> ()
       done
-    done
+    done;
+    has_flare
   ;;
 
-  let turn_alarm t scene ~time =
+  (* It hardly shows in the light of a flare. *)
+  let turn_alarm t scene ~time ~has_flare =
+    let strength = if has_flare then 0.25 else 1. in
     let #(at_x, _) = Scene.place scene ~x:0 ~y:0 in
     for i = 0 to side - 1 do
       Unboxed.Small_array.set
@@ -142,7 +153,7 @@ include (struct
          then (
            let along = (place i +. float at_x) /. float View.pattern_width in
            let turn = Float.cos (2. *. Float.pi *. ((time /. 1.7) -. along)) in
-           Unboxed.float (0.3 +. (0.35 *. Float.max 0. turn)))
+           Unboxed.float (strength *. (0.3 +. (0.35 *. Float.max 0. turn))))
          else #0.)
     done
   ;;
@@ -150,8 +161,8 @@ include (struct
   let update t scene ~time ~player =
     start t ~player;
     add_tubes t scene ~time;
-    add_glows t scene;
-    turn_alarm t scene ~time
+    let has_flare = add_glows t scene ~time in
+    turn_alarm t scene ~time ~has_flare
   ;;
 
 
