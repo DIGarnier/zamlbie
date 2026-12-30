@@ -200,13 +200,18 @@ open struct
     (* What a key does, and what is left of it for the server. *)
     let obey t (command : Protocol.command) =
       let now = now t in
+      let opens =
+        match t.last with
+        | Some (Scene (scene, _), _) -> News.opens_panel scene
+        | Some ((Waiting _ | Standing _), _) | None -> true
+      in
       let board, command =
         match command with
         | Act ->
           let repeats, press = Repeats.press t.repeats ~now in
           t.repeats <- repeats;
           (match press with
-           | `Pressed -> Board.obey t.board Act ~now
+           | `Pressed -> Board.obey ~opens t.board Act ~now
            | `Held since -> Board.hold t.board ~since ~now
            | `Repeated -> (t.board, None))
         | command -> Board.obey t.board command ~now

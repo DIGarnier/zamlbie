@@ -61,7 +61,11 @@ let between ?(board = Board.none) (before : Scene.t option) now =
     else if role = Human && status.flare = No_flare && was.flare <> No_flare
     then Some "Flare! It lights in 3 s"
     else if role = Zombie && sees_fuse now && not (sees_fuse before)
-    then Some (if status.under = Fuse_light then "A flare! Run out of it" else "A flare! Keep out of it")
+    then
+      Some
+        (if status.under = Fuse_light
+         then "A flare! Run out of it"
+         else "A flare! Keep out of it")
     else if status.needed < was.needed
     then
       Some
@@ -100,15 +104,19 @@ let action scene =
   | Playing, Zombie -> if countdown > 0 then None else Some Lunge
   | Playing, Human ->
     (match task with
+     | (Breaker _ | Panel _) when flare = Urgent -> Some Throw_flare
      | Breaker _ -> Some Pull_breaker
      | Panel _ -> Some Open_panel
      | No_task ->
        if under <> Daylight && is_near scene ((0, 0) :: sides) ~what:(( = ) Scene.Shelf)
        then Some Drop_shelf
-       else if flare = In_range
+       else if flare = In_range || flare = Urgent
        then Some Throw_flare
        else None)
 ;;
+
+(** Whether the space bar is for the panel in front of the player, if there is one. *)
+let opens_panel scene = action scene <> Some Throw_flare
 
 (** The generator that the player can repair, with the side of it that they are on. *)
 let generator scene =
@@ -152,15 +160,21 @@ open struct
   ;;
 end
 
+open struct
+  let sees_zombie scene =
+    List.exists
+      (fun (who : Scene.character) -> who.role = Zombie && not who.is_blind)
+      (Scene.characters scene)
+  ;;
+end
+
 (** What the player is doing, or could do, where they are now. *)
 let advice scene =
   let is_barricade : Scene.ground -> bool = function
     | Barricade _ -> true
     | _ -> false
   in
-  let { View.stage; needed; under; countdown; scent; task; flare; danger; _ } =
-    Scene.status scene
-  in
+  let { View.stage; needed; under; countdown; scent; task; flare; _ } = Scene.status scene in
   let light scene =
     if is_near scene ((0, 0) :: sides) ~what:(( = ) Scene.Fuse_light)
     then Some "Get out of the flare"
@@ -199,8 +213,9 @@ let advice scene =
       | Some (lamps, _) when needed > 0 -> Some (what_is_left lamps)
       | None when is_near scene sides ~what:(( = ) Scene.Exit_closed) ->
         Some (Printf.sprintf "Exit shut: fix %d" needed)
-      | (Some _ | None) when flare = Kept && danger > 0 ->
-        Some (if needed = 0 then "Flares need an exit" else "Flares need a generator")
+      | (Some _ | None) when flare = Kept && sees_zombie scene ->
+        Some
+          (if needed = 0 then "Flares need an open exit" else "Flares need a broken generator")
       | Some _ | None -> None)
 ;;
 
@@ -232,7 +247,7 @@ let labels scene =
       (match flare with
        | No_flare -> []
        | Kept -> [ (Plain, "1 flare") ]
-       | In_range -> [ (Notice, "1 flare") ])
+       | In_range | Urgent -> [ (Notice, "1 flare") ])
   | Playing, Zombie ->
     [ time; (Danger, "Zombie"); floor;
       (if needed = 0 then (Danger, "Exits open") else (Plain, Printf.sprintf "%d to fix" needed))

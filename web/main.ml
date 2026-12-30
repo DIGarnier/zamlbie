@@ -315,7 +315,10 @@ open struct
     Option.iter (obey t) command
   ;;
 
-  let press t command = change t (Board.obey t.board command)
+  let press t command =
+    let opens = Option.fold t.scene ~none:true ~some:News.opens_panel in
+    change t (Board.obey ~opens t.board command)
+  ;;
 
   let touch t cell =
     Option.iter

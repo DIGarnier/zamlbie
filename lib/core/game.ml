@@ -552,46 +552,64 @@ include (struct
     else closest_exit t ~from Null 0
   ;;
 
-  (* When there is nothing else to do from where they are. *)
-  let throw_flares t ~acts =
+  (* Whether a zombie who is not blind is in sight, with nothing in between. *)
+  let[@zero_alloc] rec is_threatened t ~(from : Level.pos) = function
+    | [] -> false
+    | { id; role; pos; _ } :: others ->
+      let sight = (Rules.config t.rules).human_view_radius + 1 in
+      (role = Zombie
+       && pos.z = from.z
+       && 4 * squared_distance from pos <= sight * sight
+       && (not (is_blind t id))
+       && is_straight t.level ~x:from.x ~y:from.y ~z:from.z ~to_x:pos.x ~to_y:pos.y)
+      || is_threatened t ~from others
+  ;;
+
+  (* Who throws their flare: when there is nothing else to do from where they are. Repairs can
+     wait for zombies to be driven away. *)
+  let throwers t ~acts =
     let is_busy player =
-      (t.still_needed > 0
-       && Iarray.exists
-            (fun generator ->
-              sees t generator player
-              && List.exists (fun side -> is_at generator side player) Sides.all)
-            t.generators)
-      || Iarray.exists
-           (fun { shelf_place; state } ->
-             state = Standing
-             && (player.pos = shelf_place || is_next_to player.pos shelf_place))
-           t.shelves
+      if t.still_needed > 0
+         && Iarray.exists
+              (fun generator ->
+                sees t generator player
+                && List.exists (fun side -> is_at generator side player) Sides.all)
+              t.generators
+      then not (is_threatened t ~from:player.pos t.players)
+      else
+        Iarray.exists
+          (fun { shelf_place; state } ->
+            state = Standing
+            && (player.pos = shelf_place || is_next_to player.pos shelf_place))
+          t.shelves
     in
-    List.fold_left
-      (fun thrown player ->
-        if player.role = Human
-           && acts player.id
-           && List.mem player.id t.with_flare
-           && not (is_busy player)
-        then (
-          match target_from { t with flares = thrown.flares } player.pos with
-          | Null -> thrown
-          | This target ->
-            let lights_at = t.ticks + Rules.fuse t.rules in
-            let flare =
-              { target;
-                around = Level.distances t.level [ target ] ~up_to:Rules.flare_steps;
-                lights_at;
-                ends_at = lights_at + Rules.flare_lasts t.rules
-              }
-            in
-            { thrown with
-              flares = flare :: thrown.flares;
-              with_flare = List.filter (fun id -> id <> player.id) thrown.with_flare
-            })
-        else thrown)
-      t
+    List.filter
+      (fun player ->
+        player.role = Human
+        && acts player.id
+        && List.mem player.id t.with_flare
+        && (not (is_busy player))
+        && match target_from t player.pos with Null -> false | This _ -> true)
       t.players
+  ;;
+
+  let throw_flare t player =
+    match target_from t player.pos with
+    (* Someone was faster. *)
+    | Null -> t
+    | This target ->
+      let lights_at = t.ticks + Rules.fuse t.rules in
+      let flare =
+        { target;
+          around = Level.distances t.level [ target ] ~up_to:Rules.flare_steps;
+          lights_at;
+          ends_at = lights_at + Rules.flare_lasts t.rules
+        }
+      in
+      { t with
+        flares = flare :: t.flares;
+        with_flare = List.filter (fun id -> id <> player.id) t.with_flare
+      }
   ;;
 
   (* Once everyone is where they go. *)
@@ -661,7 +679,9 @@ include (struct
     and changed = List.map (fun id -> (id, panels id)) ids in
     let acts id = List.mem id acting
     and panels id = List.assoc id changed in
-    let t = drop_shelves (throw_flares t ~acts) ~acts in
+    let throwers = throwers t ~acts in
+    let acts id = acts id && not (List.exists (fun player -> player.id = id) throwers) in
+    let t = drop_shelves (List.fold_left throw_flare t throwers) ~acts in
     let exits_are_open = t.still_needed = 0 in
     let go_to player target =
       (* Staircases don't take those who just stand there. *)
@@ -928,6 +948,10 @@ sig
 
   (** What a human who stands there would throw a flare onto. *)
   val target_from : t -> Level.pos -> Level.pos or_null
+  [@@zero_alloc]
+
+  (** Whether a zombie who can see is in sight from there, with nothing in between. *)
+  val is_threatened : t -> from:Level.pos -> player list -> bool
   [@@zero_alloc]
 
   val is_blind : t -> int -> bool
@@ -1397,7 +1421,7 @@ open struct
     else (
       match target_from t viewer.pos with
       | Null -> Kept
-      | This _ -> In_range)
+      | This _ -> if is_threatened t ~from:viewer.pos t.players then Urgent else In_range)
   ;;
 
   let[@zero_alloc] draw_status builder t viewer (stage : View.stage) =

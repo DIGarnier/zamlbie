@@ -98,7 +98,7 @@ include (struct
     (y * Puzzle.size) + x
   ;;
 
-  let obey t (command : Protocol.command) ~now : t * Protocol.command option =
+  let obey ?(opens = true) t (command : Protocol.command) ~now : t * Protocol.command option =
     match (t, command) with
     | Some ({ opened = Some opened; _ } as board), Move move when is_open t ->
       let opened = Some { opened with cursor = steer opened.cursor move } in
@@ -109,6 +109,7 @@ include (struct
        | None -> (t, None))
     | Some board, Quit when Option.is_some (look t ~now) ->
       (Some { board with opened = None }, None)
+    | Some { panel; _ }, Act when not (opens || Panel.is_solved panel) -> (t, Some Act)
     | Some board, Act when not (Panel.is_solved board.panel) ->
       (Some { board with opened = Some { cursor = middle; since = now }; before = [] }, None)
     (* It is only there for them to see that it is solved. *)
@@ -139,8 +140,9 @@ sig
   (** When a view comes, with the panel that is in it. *)
   val next : t -> Panel.t option -> now:float -> t
 
-  (** What the player does, and what is left of it for the server. *)
-  val obey : t -> Protocol.command -> now:float -> t * Protocol.command option
+  (** What the player does, and what is left of it for the server. [opens] is whether [Act]
+      is for the panel, when it is not open yet. *)
+  val obey : ?opens:bool -> t -> Protocol.command -> now:float -> t * Protocol.command option
 
   (** They touch a cell, of a panel that is open. *)
   val press : t -> int -> now:float -> (t * Protocol.command) option

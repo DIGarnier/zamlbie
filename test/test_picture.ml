@@ -1286,7 +1286,14 @@ let test_news () =
       check "how to open it" (has "SPACE opens" (News.advice scene));
       let board = Board.next Board.none (Some panel) ~now:0. in
       check "only once it is open" (plan ~board scene = None);
+      check
+        "not when it is for the flare"
+        (let same, command = Board.obey ~opens:false board Act ~now:0. in
+         command = Some Act && not (Board.is_open same));
       let board, _ = Board.obey board Act ~now:0. in
+      check
+        "nor once it is open"
+        (snd (Board.obey ~opens:false board Act ~now:0.) <> Some Act);
       check "the panel" (plan ~board scene = Some (Panel { panel; cursor = Some 4 }));
       let picture ?cursor panel = shown (Panel { panel; cursor }) in
       for i = 0 to 8 do

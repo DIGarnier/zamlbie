@@ -157,7 +157,8 @@ let update_of_view view =
           (match status.flare with
            | No_flare -> 0
            | Kept -> 1
-           | In_range -> 2);
+           | In_range -> 2
+           | Urgent -> 3);
         number noise;
         number scent;
         stairs;
@@ -265,7 +266,7 @@ let random_view () =
   and countdown = int 256
   and under = tiles.(int 14) in
   View.Builder.set_status builder stage ~needed ~danger ~seconds_left ~catches ~countdown;
-  let flare = [| View.No_flare; Kept; In_range |].(int 3) in
+  let flare = [| View.No_flare; Kept; In_range; Urgent |].(int 4) in
   View.Builder.set_flare builder flare;
   let noise =
     let way = [| View.Straight; By_stairs_up; By_stairs_down |].(int 3) in

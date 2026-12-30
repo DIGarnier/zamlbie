@@ -1958,6 +1958,7 @@ let test_flares () =
   in
   let rec wait n game = if n = 0 then game else wait (n - 1) (step game []) in
   let make players = Game.make_unsafe rules level players in
+  let camper_at x y = player 2 Zombie x y in
   let far = player 1 Human 16 4
   and close = player 1 Human 15 4
   and camper = player 2 Zombie 11 4
@@ -1966,14 +1967,15 @@ let test_flares () =
   let game = make [ far; camper ] in
   check "too far" ((status game 1).flare = Kept && action game 1 = None);
   let advice game id = News.advice (Scene.of_view (Option.get (Game.view game canvas id))) in
-  check "why not" (advice game 1 = Some "Flares need a generator");
+  check "why not" (advice game 1 = Some "Flares need a broken generator");
   let repaired = Game.make_unsafe rules (Level.init ~width:24 ~height:9 ~floors:2 (fun _ -> Empty)) in
-  check "or an exit" (advice (repaired [ far; camper ]) 1 = Some "Flares need an exit");
+  check "or an exit" (advice (repaired [ far; camper ]) 1 = Some "Flares need an open exit");
   check "only when it matters" (advice (make [ far ]) 1 = None);
+  check "not for one nobody sees" (advice (make [ far; camper_at 23 4 ]) 1 = None);
   check "nothing is thrown" ((step ~acts:[ 1 ] game []).flares = []);
   check "never for zombies" ((status game 2).flare = No_flare);
   let game = make [ close; camper; beside; outside ] in
-  check "in range" ((status game 1).flare = In_range && action game 1 = Some Throw_flare);
+  check "in range" ((status game 1).flare = Urgent && action game 1 = Some Throw_flare);
   check "not from upstairs"
     ((status (make [ { close with pos = { close.pos with z = 1 } } ]) 1).flare = Kept);
   check "not through glass" ((status (make [ player 1 Human 12 8 ]) 1).flare = Kept);
@@ -1987,7 +1989,18 @@ let test_flares () =
     (fun id ->
       let is_there = (status by_panel id).task <> No_task in
       check "the panel first" (action by_panel id = Some (if is_there then Open_panel else Throw_flare));
-      check "nor both" ((step ~acts:[ id ] by_panel []).flares = [] = is_there))
+      check "nor both" ((step ~acts:[ id ] by_panel []).flares = [] = is_there);
+      (* Unless a zombie comes. *)
+      let { Level.x; y; _ } = place by_panel id in
+      let zombie = camper_at (x + (2 * (x - 10))) (y + (2 * (y - 4))) in
+      let raided_by zombie = Game.make_unsafe ~seed:3 rules level (zombie :: by_panel.players) in
+      let raided = raided_by zombie in
+      check "the flare first" ((status raided id).flare = Urgent && action raided id = Some Throw_flare);
+      let thrown = step ~acts:[ id ] raided [] in
+      check "it is thrown" (List.length thrown.flares = 1);
+      check "then the panel" (action thrown id = if is_there then Some Open_panel else None);
+      let upstairs = raided_by { zombie with pos = { zombie.pos with z = 1 } } in
+      check "not for those upstairs" ((status upstairs id).flare = In_range))
     [ 1; 5; 6; 7 ];
   let thrown = step ~acts:[ 1 ] game [] in
   check "only one each" ((status thrown 1).flare = No_flare && (step ~acts:[ 1 ] thrown []).flares = thrown.flares);
@@ -2177,10 +2190,11 @@ let test_objectives () =
       incr ticks;
       let before = !game in
       let were_open = before.still_needed = 0 in
-      (* Zombies are lazy, so that games last. *)
+      (* Zombies are lazy, so that games last, but not when there is a light to walk into. *)
+      let laziness = if before.flares = [] then 12 else 3 in
       let moves id =
         match find before id with
-        | Some { role = Zombie; _ } when int 12 > 0 -> None
+        | Some { role = Zombie; _ } when int laziness > 0 -> None
         | _ when int 3 > 0 -> None
         | _ -> Some (List.nth [ `Up; `Down; `Left; `Right ] (int 4))
       in
@@ -2195,6 +2209,10 @@ let test_objectives () =
           ~some:(fun view -> ((View.status view).task, Repairer.next view))
       in
       let tasks = List.init 9 task_of in
+      let is_urgent =
+        let is_urgent view = (View.status view).flare = Urgent in
+        Array.get (Array.map (Option.fold ~none:false ~some:is_urgent) !views)
+      in
       let wants =
         List.map
           (function
@@ -2243,15 +2261,18 @@ let test_objectives () =
       in
       let is_blind id = blind_until.(id) > !ticks in
       let was_lit = is_under_flare ~at:(!ticks - 1) in
+      let has_flare_before = Array.copy has_flare in
       let throwers =
         List.filter
           (fun (p : Game.player) ->
             p.role = Human && List.nth wants p.id && has_flare.(p.id)
-            && fst (List.nth tasks p.id) = No_task
-            && (not
-                  (List.exists
-                     (fun place -> is_near place p && not (List.mem place fallen_before))
-                     shelves))
+            && (if fst (List.nth tasks p.id) <> No_task
+                then is_urgent p.id
+                else
+                  not
+                    (List.exists
+                       (fun place -> is_near place p && not (List.mem place fallen_before))
+                       shelves))
             && Game.target_from before p.pos <> Null)
           before.players
       in
@@ -2384,7 +2405,9 @@ let test_objectives () =
       List.iter
         (fun (z : Game.player) ->
           let certain =
-            List.length (List.filter (fun (h : Game.player) -> h.pos = z.pos) new_zombies)
+            if was_blind z.id
+            then 0
+            else List.length (List.filter (fun (h : Game.player) -> h.pos = z.pos) new_zombies)
           and most = List.length (List.filter (fun h -> touches h z) new_zombies) in
           let all = (Game.result !game z.id).catches in
           let news = all - catches.(z.id) in
@@ -2393,6 +2416,7 @@ let test_objectives () =
           let was_zombie = (Option.get (find before z.id)).role = Zombie in
           check "catches" (news <= most && (news >= certain || not was_zombie));
           check "newcomers catch nobody" (was_zombie || news = 0);
+          check "nor do blind ones" (news = 0 || not (was_blind z.id));
           catches.(z.id) <- all)
         !game.players;
       List.iter
@@ -2483,7 +2507,8 @@ let test_objectives () =
                   who pull it are still there. *)
                let is_flipped ((cell, _) as lamp) =
                  let ids = List.map (fun (p : Game.player) -> p.id) (there lamp) in
-                 let wanted = List.filter (List.nth wants) ids in
+                 let throws id = has_flare_before.(id) && is_urgent id in
+                 let wanted = List.filter (fun id -> List.nth wants id && not (throws id)) ids in
                  match Hashtbl.find_opt pulled (place, cell) with
                  | Some by ->
                    Hashtbl.remove pulled (place, cell);
@@ -2659,12 +2684,22 @@ let test_objectives () =
            | This _ | Null -> ());
           check
             "its flare"
-            (status.flare
+            ((if status.flare = Urgent then View.In_range else status.flare)
              = if not has_flare.(p.id)
                then No_flare
                else if Game.target_from !game p.pos = Null
                then Kept
                else In_range);
+          let threats =
+            List.filter
+              (fun (q : Game.player) ->
+                q.role = Zombie && (not (is_blind q.id)) && q.pos.z = p.pos.z
+                && 2. *. distance q.pos <= float (config.human_view_radius + 1))
+              !game.players
+          in
+          if status.flare = Urgent then check "a zombie is there" (threats <> []);
+          if status.flare = In_range
+          then check "none is beside them" (List.for_all (fun (q : Game.player) -> distance q.pos > 1.) threats);
           if danger > 0 then incr beats;
           check "time" (status.seconds_left = config.time_limit - !ticks);
           let steps (q : Level.pos) = max (abs (q.x - p.pos.x)) (abs (q.y - p.pos.y)) in
@@ -2716,7 +2751,7 @@ let test_objectives () =
        !rested)
     (List.for_all (fun count -> !count > 50) [ opened; escaped; refused; drops; climbed; lunged; thrown; wandered ]
      && !broken > 0
-     && !kept_out > 0
+     && !kept_out > 5
      && !rested > 5
      && !right > 50
      && !wrong > 50

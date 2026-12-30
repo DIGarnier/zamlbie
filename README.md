@@ -209,7 +209,7 @@ writing and reading. In order:
   lights and stains, and the seed of the game.
 - What players know besides what they see: whether they play or watch, the generators to
   repair, how close danger is, the seconds left, how many humans they caught, in how many
-  seconds the daylight gets them out, whether they have a flare to throw, which way noise and a scent come from, how far the
+  seconds the daylight gets them out, whether they have a flare to throw and if it comes first, which way noise and a scent come from, how far the
   staircase to take is, for a lost zombie, and the breaker or panel in front of them. Most
   take a bit when there is nothing to tell.
 - The 21 by 21 cells around the player, row by row. Each is guessed from the one before it
@@ -297,7 +297,8 @@ opam install js_of_ocaml js_of_ocaml-ppx
 - Use arrow keys to move your character, or WASD in a browser
 - Press SPACE to open the panel in front of you, or drop the shelf next to you, behind you if
   you are clever. When there is neither, it throws your flare onto the generator or the open
-  exit you see nearby. As a zombie, press it to lunge
+  exit you see nearby, which also comes before the panel when a zombie is in sight. As a zombie,
+  press it to lunge
 - Press ENTER to start without waiting for a full game, and after a game to play again
 - Press ESC or Ctrl-C to exit the game at any time
 

@@ -146,8 +146,14 @@ let step (game : Game.t) =
   else Walk
 ;;
 
-(** They only get their flare on their way to the zombie it is for. *)
-let help game = if step game = Go_down then Game.give_flare game player else game
+(** They only get their flare in front of the zombie it is for, and another one if they waited
+    until it could see again. *)
+let help (game : Game.t) =
+  match place game player with
+  | Some { z; _ } when z < start.z && game.flares = [] && not (Game.is_blind game guard) ->
+    Game.give_flare game player
+  | Some _ | None -> game
+;;
 
 (** What to tell the player, whether they have a keyboard or only their fingers. [can_act] is
     whether the space bar would do something, and [is_open] whether they are at a panel. *)

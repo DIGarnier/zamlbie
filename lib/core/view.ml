@@ -73,6 +73,7 @@ type flare =
   | No_flare
   | Kept
   | In_range  (** There is something to throw it onto. *)
+  | Urgent  (** And zombies in sight: it comes before repairs. *)
 
 (** What the player knows besides what they see. *)
 type status =
@@ -253,9 +254,10 @@ include (struct
     | No_flare -> 0
     | Kept -> 1
     | In_range -> 2
+    | Urgent -> 3
   ;;
 
-  let flare_of_int = List.nth_opt [ No_flare; Kept; In_range ]
+  let flare_of_int = List.nth_opt [ No_flare; Kept; In_range; Urgent ]
 
   (* Of someone. A zombie has the first bit, and a blind one both. *)
   let human = 0
