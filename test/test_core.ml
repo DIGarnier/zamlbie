@@ -2367,7 +2367,11 @@ let test_objectives () =
         (fun place ->
           let is_dropper (p : Game.player) =
             p.role = Human && is_near place p && List.nth wants p.id
-            && (match fst (List.nth tasks p.id) with Breaker _ -> false | _ -> true)
+            && (match fst (List.nth tasks p.id) with
+                | Breaker _ -> false
+                (* They throw their flare instead. *)
+                | Panel _ -> not (is_urgent p.id)
+                | No_task -> true)
           and is_on (p : Game.player) = p.role = Zombie && p.pos = place in
           if List.exists is_dropper before.players
              && (not (List.exists is_on before.players))
@@ -2883,7 +2887,7 @@ let test_objectives () =
       (fun (r : Game.result) ->
         check
           "everyone is counted"
-          (count First_zombie = 2
+          (count First_zombie = 1
            && r.escaped = count Escaped
            && r.infected = count Infected
            && r.left_behind = count Left_behind
@@ -2929,6 +2933,7 @@ let test_lifecycle () =
   and turns = ref 0
   and pairs = ref 0 in
   for _ = 1 to 3000 do
+    let is_large = int 8 = 0 in
     (* The smallest map: they take the longest to make, and don't matter here. *)
     let config =
       { default with
@@ -2936,7 +2941,7 @@ let test_lifecycle () =
         height = 8;
         number_of_floor = 1;
         map = `Open;
-        max_player_count = (if int 4 = 0 then 6 + int 2 else 2 + int 3);
+        max_player_count = (if is_large then 12 + int 2 else 2 + int 3);
         time_limit = 6
       }
     in
@@ -2971,7 +2976,7 @@ let test_lifecycle () =
       check_state t;
       if steps > 0
       then (
-        let id = int 6 in
+        let id = int (if is_large then 14 else 6) in
         let continue : type state. state Lifecycle.next -> unit = function
           | Stay next ->
             check "same round" (next.round = t.round);
@@ -2981,7 +2986,7 @@ let test_lifecycle () =
             check "next round" (next.round = t.round + 1);
             check "starts" (List.length here >= 2 && List.length game.players = List.length here);
             let first = game.first_zombies in
-            let count = if List.length here < 6 then 1 else 2 in
+            let count = if List.length here < 12 then 1 else 2 in
             check "how many" (List.length first = count);
             if count = 2 then incr pairs;
             check "each once" (List.length (List.sort_uniq compare first) = count);

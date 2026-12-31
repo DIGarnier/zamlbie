@@ -81,18 +81,19 @@ let generators_needed t =
   if count < 3 then 2 else if count < 8 then 3 else 4
 ;;
 
-(** How many players are zombies from the start. In larger games a single flare would leave
-    humans alone. Who plays alone is there to practise. *)
+(** How many players are zombies from the start. Two of them are much more than twice as
+    strong, so it takes many humans. Who plays alone is there to practise. *)
 let first_zombies t =
   let count = (config t).max_player_count in
-  if count < 2 then 0 else if count < 6 then 1 else 2
+  if count < 2 then 0 else if count < 12 then 1 else 2
 ;;
 
 (** There are more, or else zombies would only have to guard the last ones, all the more
     when there are two of them. *)
 let generators t =
   let count = (config t).max_player_count in
-  generators_needed t + if count < 3 then 2 else if count < 6 then 3 else 6
+  let spare = if count < 3 then 2 else if count < 8 then 3 else if count < 12 then 4 else 8 in
+  generators_needed t + spare
 ;;
 
 (** How many shelves there are on a floor. A human can make each of them fall once, for it

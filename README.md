@@ -416,11 +416,11 @@ dune exec client -- join 123
 ![The same room at the start, later on, and once the exits are open: generator, shelves, stairs, a zombie coming](img/objectives.png)
 
 Everyone wins or loses for themselves: humans must get out, and the zombie that starts the
-game must not let them. There are two of them from 6 players on.
+game must not let them. There are two of them with 12 players.
 
 1. Two **generators** must be repaired to open the exits, three from 3 players on, and four
    from 8 on. There are more in the building, for zombies not to be able to guard them
-   all: 2 more, 3 from 3 players on, and 6 from 6 on
+   all: 4 with 2 players, then 6, 8 from 8 on, and 12 with 12
 2. Humans **repair** a generator from next to it. It works once its lamps are all lit, and
    those that are stay so. How they light them is chosen when the game is created, see
    [below](#repairs)
@@ -490,15 +490,11 @@ can't tell where they are on the map. Two who compare only learn how far apart t
 What happens is announced at the top: who you are, that a generator works, that you caught
 someone.
 
-How many generators there are is in `Rules`. Simulated players chose the number, when a repair
-took 8 seconds and humans were told the way, some with zombies that wait near the exits: when humans hesitate a quarter of
-the time they see a zombie, about a third of them escape. It is a quarter with 8 to 12
-players, and two fifths with 2 or 3.
-
-Others showed later that zombies who only guard generators won nearly always in large games:
-one human in seven got out with 8 to 12 players. With flares and more generators to choose
-from, it is about half, and two in five when zombies hunt. These players know where
-everything is and waste no flare, so people get out less often.
+How many generators and zombies there are is in `Rules`. Simulated players helped to choose:
+they only know what their screen has shown them, walk and repair as fast as people did in
+recorded games, and get lost like them. With one zombie, about two in five humans get out of
+games of 4 to 8 players, and half with 10. With 12 it would be three in five, and is again
+two in five with a second zombie and more generators.
 
 ### Repairs
 There are two ways, to try them out:
